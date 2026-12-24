@@ -95,14 +95,17 @@ while IFS= read -r key || [ -n "$key" ]; do
     key_type=${key%% *}
     key_data=${key#* }
     key_data=${key_data%% *}
+    log "Key: $key_type $key_data"
     if ! awk -v type="$key_type" -v data="$key_data" \
         '{ for (i = 1; i < NF; i++) if ($i == type && $(i + 1) == data) found = 1 }
         END { exit !found }' \
         "$managed_file"; then
         printf '%s\n' "$key" >> "$managed_file"
         added=$((added + 1))
+        log "Status: added"
     else
         already_present=$((already_present + 1))
+        log "Status: already present"
     fi
 done < "$key_file"
 

@@ -80,12 +80,15 @@ try {
     $added = 0
     $alreadyPresent = 0
     foreach ($key in $keysToAdd) {
+        Write-Host "Key: $($key.Identity)"
         if ($managedIdentities.Add($key.Identity)) {
             $managedLines.Add($key.Line)
             $added++
+            Write-Host 'Status: added'
         }
         else {
             $alreadyPresent++
+            Write-Host 'Status: already present'
         }
     }
 
