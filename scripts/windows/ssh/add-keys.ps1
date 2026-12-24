@@ -1,0 +1,132 @@
+# Adds Febkosq8's public SSH keys to the current user's authorized_keys without duplicates.
+# Usage: irm 'https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/windows/ssh/add-keys.ps1' | iex
+[CmdletBinding()]
+param()
+
+$ErrorActionPreference = 'Stop'
+
+$keysUrl = 'https://raw.githubusercontent.com/febkosq8/utils-scripts/main/common/ssh-keys.pub'
+$sshDirectory = Join-Path $HOME '.ssh'
+$authorizedKeysPath = Join-Path $sshDirectory 'authorized_keys'
+$downloadPath = [System.IO.Path]::GetTempFileName()
+$outputPath = $null
+$backupPath = $null
+
+try {
+    Write-Host 'Downloading Febkosq8 public SSH keys.'
+    Invoke-WebRequest -UseBasicParsing -Uri $keysUrl -OutFile $downloadPath
+
+    $downloadedKeys = [System.IO.File]::ReadAllLines($downloadPath)
+    $keysToAdd = [System.Collections.Generic.List[object]]::new()
+    $wantedIdentities = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+
+    foreach ($keyLine in $downloadedKeys) {
+        $fields = $keyLine -split '\s+'
+        if ($fields.Count -ge 2) {
+            $identity = "$($fields[0]) $($fields[1])"
+            if ($wantedIdentities.Add($identity)) {
+                $keysToAdd.Add([pscustomobject]@{
+                    Identity = $identity
+                    Line = $keyLine.Trim()
+                })
+            }
+        }
+    }
+
+    if ($keysToAdd.Count -eq 0) {
+        throw 'The downloaded public-key file is empty or contains no valid keys.'
+    }
+
+    $beginMarkerPrefix = '# <-- BEGIN '
+    $beginMarkerSuffix = " keys from $keysUrl -->"
+    $beginMarker = "$beginMarkerPrefix$($keysToAdd.Count)$beginMarkerSuffix"
+    $endMarkerPrefix = "# <-- END keys from $keysUrl | Last sync: "
+
+    $remainingLines = [System.Collections.Generic.List[string]]::new()
+    $managedLines = [System.Collections.Generic.List[string]]::new()
+    $managedIdentities = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+
+    if (Test-Path -LiteralPath $authorizedKeysPath) {
+        foreach ($line in [System.IO.File]::ReadAllLines($authorizedKeysPath)) {
+            if (
+                $line.StartsWith($beginMarkerPrefix, [System.StringComparison]::Ordinal) -and
+                $line.EndsWith($beginMarkerSuffix, [System.StringComparison]::Ordinal)
+            ) {
+                continue
+            }
+            if ($line.StartsWith($endMarkerPrefix, [System.StringComparison]::Ordinal)) {
+                continue
+            }
+
+            $fields = $line -split '\s+'
+            $isManaged = $false
+            for ($index = 0; $index -lt ($fields.Count - 1); $index++) {
+                $identity = "$($fields[$index]) $($fields[$index + 1])"
+                if ($wantedIdentities.Contains($identity)) {
+                    if ($managedIdentities.Add($identity)) {
+                        $managedLines.Add($line)
+                    }
+                    $isManaged = $true
+                    break
+                }
+            }
+
+            if (-not $isManaged) {
+                $remainingLines.Add($line)
+            }
+        }
+    }
+
+    $added = 0
+    $alreadyPresent = 0
+    foreach ($key in $keysToAdd) {
+        if ($managedIdentities.Add($key.Identity)) {
+            $managedLines.Add($key.Line)
+            $added++
+        }
+        else {
+            $alreadyPresent++
+        }
+    }
+
+    $finalLines = [System.Collections.Generic.List[string]]::new()
+    if ($remainingLines.Count -gt 0) {
+        $finalLines.AddRange($remainingLines)
+        $finalLines.Add('')
+    }
+
+    $finalLines.Add($beginMarker)
+    $finalLines.AddRange($managedLines)
+    $lastSync = [System.DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+    $finalLines.Add("$endMarkerPrefix$lastSync -->")
+
+    New-Item -ItemType Directory -Path $sshDirectory -Force | Out-Null
+    $outputPath = Join-Path $sshDirectory ".authorized_keys.$([System.Guid]::NewGuid().ToString('N')).tmp"
+    $utf8WithoutBom = [System.Text.UTF8Encoding]::new($false)
+    [System.IO.File]::WriteAllLines($outputPath, $finalLines, $utf8WithoutBom)
+
+    if (Test-Path -LiteralPath $authorizedKeysPath) {
+        $backupPath = Join-Path $sshDirectory ".authorized_keys.$([System.Guid]::NewGuid().ToString('N')).bak"
+        [System.IO.File]::Replace($outputPath, $authorizedKeysPath, $backupPath)
+        $outputPath = $null
+        Remove-Item -LiteralPath $backupPath
+        $backupPath = $null
+    }
+    else {
+        [System.IO.File]::Move($outputPath, $authorizedKeysPath)
+        $outputPath = $null
+    }
+
+    Write-Host "Finished: added $added key(s); $alreadyPresent already present."
+}
+finally {
+    if (Test-Path -LiteralPath $downloadPath) {
+        Remove-Item -LiteralPath $downloadPath
+    }
+    if ($null -ne $outputPath -and (Test-Path -LiteralPath $outputPath)) {
+        Remove-Item -LiteralPath $outputPath
+    }
+    if ($null -ne $backupPath -and (Test-Path -LiteralPath $backupPath)) {
+        Remove-Item -LiteralPath $backupPath
+    }
+}

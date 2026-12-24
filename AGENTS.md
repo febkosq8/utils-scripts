@@ -18,6 +18,8 @@ This repository is a public collection of utilities and scripts for setup, maint
 - Place scripts in directories that match their primary category.
 - Use clear, descriptive filenames.
 - Include a brief purpose and usage section in script comments or nearby documentation.
+- Make the main-branch download-and-run command the default usage when documenting a script, so users run the current repository version.
+- Use raw GitHub URLs that point to this repository's `main` branch for scripts and their public companion files.
 - Validate arguments and fail with useful errors.
 - Avoid unrelated changes and side effects outside the script's stated purpose.
 - Clean up temporary files created during execution.
@@ -31,6 +33,8 @@ Keep the Script index in `README.md` accurate:
 - Add a link to the script when one can be used.
 - Remove entries for scripts that are deleted or renamed.
 - Do not add placeholder entries.
+- Every script `README.md` must include a `What does this script do?` section describing the script's purpose.
+- The repository-level `README.md` must include a `What does this repository do?` section.
 
 ## Validation
 

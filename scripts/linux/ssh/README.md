@@ -1,5 +1,7 @@
 # SSH
 
+## What does this script do?
+
 Adds Febkosq8's public SSH keys to the current Linux or Unix-like user's `~/.ssh/authorized_keys` file without duplicates. Existing keys outside the managed block are preserved.
 
 ## Prerequisites

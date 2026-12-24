@@ -1,5 +1,7 @@
 # Utils Scripts
 
+## What does this repository do?
+
 A collection of utilities, scripts, and configuration files for setup, maintenance, and everyday development tasks.
 
 ## Script index
@@ -18,11 +20,9 @@ Platform indexes:
 
 ## Using a script
 
-Before running a script, review it and check its prerequisites. Run scripts from the repository root unless the script documents otherwise:
+Before running a script, review its source and check its prerequisites. Use its documented command to download and run the current version from the repository's `main` branch. Each script's index entry links to its usage instructions.
 
-- Unix-like shells: execute scripts according to their documented command or invocation.
-- Windows: launch PowerShell scripts from a PowerShell terminal.
-- Other runtimes: follow the prerequisites and usage notes in the script or its accompanying documentation.
+For scripts in a local checkout, follow the alternative usage documented with the script.
 
 ## Adding a script
 
