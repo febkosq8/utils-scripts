@@ -1,0 +1,42 @@
+# Agent Guidance
+
+## Purpose
+
+This repository is a public collection of utilities and scripts for setup, maintenance, development, and operations tasks.
+
+## Repository principles
+
+- Keep scripts small, focused, and easy to understand.
+- Prefer non-destructive behavior and make destructive actions explicit.
+- Never commit credentials, tokens, private keys, personal data, or environment-specific secrets.
+- Do not add hard-coded machine paths or assumptions when a portable equivalent is available.
+- Preserve cross-platform compatibility when practical.
+- Add prerequisites and usage instructions when they are needed to run a script safely.
+
+## Scripts
+
+- Place scripts in directories that match their primary category.
+- Use clear, descriptive filenames.
+- Include a brief purpose and usage section in script comments or nearby documentation.
+- Validate arguments and fail with useful errors.
+- Avoid unrelated changes and side effects outside the script's stated purpose.
+- Clean up temporary files created during execution.
+
+## README index
+
+Keep the Script index in `README.md` accurate:
+
+- Add each public script to the index.
+- Provide its name, category, and a concise description.
+- Add a link to the script when one can be used.
+- Remove entries for scripts that are deleted or renamed.
+- Do not add placeholder entries.
+
+## Validation
+
+Before finishing a script change:
+
+1. Review the script for accidental destructive behavior or secret exposure.
+2. Run the smallest relevant syntax check or test.
+3. Test documented usage with safe inputs.
+4. Update `README.md` if a script was added, renamed, or removed.
