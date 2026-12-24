@@ -15,7 +15,8 @@ This repository is a public collection of utilities and scripts for setup, maint
 
 ## Scripts
 
-- Place scripts in directories that match their primary category.
+- Place scripts under their primary category in `scripts/`, not in top-level platform folders.
+- Keep platform variants, shared files, and documentation together in a task-specific folder under the category; use the same task-oriented basename with platform-specific extensions when possible.
 - Use clear, descriptive filenames.
 - Include a brief purpose and usage section in script comments or nearby documentation.
 - Document downloading and running the current script from the repository's `main` branch as the default and only invocation; do not add local-checkout invocation instructions unless explicitly requested.
@@ -26,11 +27,11 @@ This repository is a public collection of utilities and scripts for setup, maint
 
 ## README index
 
-Keep the Script index in `README.md` accurate:
+Keep the category-based Script index in `README.md` accurate:
 
 - Add each public script to the index.
-- Provide its name, category, and a concise description.
-- Add a link to the script when one can be used.
+- Provide its name, supported platforms, and a concise description.
+- Link to the task README, which links to the individual files.
 - Remove entries for scripts that are deleted or renamed.
 - Do not add placeholder entries.
 - Every script `README.md` must include a `What does this script do?` section describing the script's purpose.

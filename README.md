@@ -6,17 +6,11 @@ A collection of utilities, scripts, and configuration files for setup, maintenan
 
 ## Script index
 
-Platform indexes:
+### Setup
 
-- [Linux scripts](./scripts/linux/INDEX.md)
-- [Windows scripts](./scripts/windows/INDEX.md)
-
-## Categories
-
-- **Setup:** Prepare machines, projects, dependencies, and development environments.
-- **Maintenance:** Clean, update, validate, and repair projects or local systems.
-- **Development:** Automate repetitive coding, testing, formatting, and build tasks.
-- **Operations:** Support deployment, backups, monitoring, and routine administration.
+| Task | Platforms | Description |
+| --- | --- | --- |
+| [SSH key setup](./scripts/setup/ssh/README.md) | Linux, Windows | Adds Febkosq8's public SSH keys to the current user's OpenSSH `authorized_keys` file. |
 
 ## Using a script
 
@@ -24,7 +18,7 @@ Before running a script, review its source and check its prerequisites. Use its 
 
 ## Adding a script
 
-1. Place the script in an appropriate category directory.
-2. Add usage notes and required prerequisites as comments or in a nearby README.
-3. Add a row to the [Script index](#script-index).
-4. Use a clear, descriptive filename and prefer non-destructive defaults.
+1. Place it under the appropriate category, such as `scripts/setup/` or `scripts/maintenance/`.
+2. Keep platform variants, shared files, and task documentation together in a task folder; identify platforms in filenames.
+3. Add usage notes and prerequisites to the task README, with a download-and-run command for the current `main` version.
+4. Add the task to the matching category in the Script index.
