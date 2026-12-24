@@ -1,6 +1,6 @@
 #!/bin/sh
 # Adds this repository's SSH keys to a marked block in ~/.ssh/authorized_keys without duplicates.
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/ssh/add-keys.sh | sh
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh | sh
 set -eu
 
 log() {
@@ -14,7 +14,7 @@ log_error() {
 umask 077
 key_file=$(mktemp)
 trap 'rm -f "$key_file"' 0
-keys_url='https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/ssh/ssh-keys.pub'
+keys_url='https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/ssh-keys.pub'
 
 log "Downloading public keys from GitHub."
 if ! curl -fsSL "$keys_url" -o "$key_file"; then

@@ -15,8 +15,8 @@ This repository is a public collection of utilities and scripts for setup, maint
 
 ## Scripts
 
-- Place scripts under their primary category in `scripts/`, not in top-level platform folders.
-- Keep platform variants, shared files, and documentation together in a task-specific folder under the category; use the same task-oriented basename with platform-specific extensions when possible.
+- Place scripts under their primary category in `scripts/` (for example, `scripts/ssh/`), not in top-level platform folders.
+- Keep platform variants, shared files, and documentation together in the category folder; use the same task-oriented basename with platform-specific extensions when possible.
 - Use clear, descriptive filenames.
 - Include a brief purpose and usage section in script comments or nearby documentation.
 - Document downloading and running the current script from the repository's `main` branch as the default and only invocation; do not add local-checkout invocation instructions unless explicitly requested.

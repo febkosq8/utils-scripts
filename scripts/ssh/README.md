@@ -17,7 +17,7 @@ Adds Febkosq8's public SSH keys to the current user's OpenSSH `authorized_keys` 
 Download and run the current script from `main`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/ssh/add-keys.sh | sh
+curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh | sh
 ```
 
 ## Windows
@@ -27,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts
 Download and run the current script from `main`:
 
 ```powershell
-irm "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/ssh/add-keys.ps1" | iex
+irm "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.ps1" | iex
 ```
 
 The PowerShell variant maintains a marked block in `.ssh\authorized_keys`. Windows OpenSSH configurations for administrator accounts may use a separate `administrators_authorized_keys` file; check the active `sshd_config` if the added keys are not used.

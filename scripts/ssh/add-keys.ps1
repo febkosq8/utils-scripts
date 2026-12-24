@@ -1,11 +1,11 @@
 # Adds Febkosq8's public SSH keys to the current user's authorized_keys without duplicates.
-# Usage: irm 'https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/ssh/add-keys.ps1' | iex
+# Usage: irm 'https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.ps1' | iex
 [CmdletBinding()]
 param()
 
 $ErrorActionPreference = 'Stop'
 
-$keysUrl = 'https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/ssh/ssh-keys.pub'
+$keysUrl = 'https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/ssh-keys.pub'
 $sshDirectory = Join-Path $HOME '.ssh'
 $authorizedKeysPath = Join-Path $sshDirectory 'authorized_keys'
 $downloadPath = [System.IO.Path]::GetTempFileName()
