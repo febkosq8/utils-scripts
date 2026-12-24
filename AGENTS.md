@@ -18,7 +18,7 @@ This repository is a public collection of utilities and scripts for setup, maint
 - Place scripts in directories that match their primary category.
 - Use clear, descriptive filenames.
 - Include a brief purpose and usage section in script comments or nearby documentation.
-- Make the main-branch download-and-run command the default usage when documenting a script, so users run the current repository version.
+- Document downloading and running the current script from the repository's `main` branch as the default and only invocation; do not add local-checkout invocation instructions unless explicitly requested.
 - Use raw GitHub URLs that point to this repository's `main` branch for scripts and their public companion files.
 - Validate arguments and fail with useful errors.
 - Avoid unrelated changes and side effects outside the script's stated purpose.
