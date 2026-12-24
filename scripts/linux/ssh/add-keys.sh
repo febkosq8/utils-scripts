@@ -90,22 +90,24 @@ awk -v keys="$key_file" -v managed="$managed_file" -v remaining="$remaining_file
 
 added=0
 already_present=0
+key_number=0
 while IFS= read -r key || [ -n "$key" ]; do
     [ -n "$key" ] || continue
+    key_number=$((key_number + 1))
     key_type=${key%% *}
     key_data=${key#* }
     key_data=${key_data%% *}
-    log "Key: $key_type $key_data"
+    log "Key #$key_number: $key_type $key_data"
     if ! awk -v type="$key_type" -v data="$key_data" \
         '{ for (i = 1; i < NF; i++) if ($i == type && $(i + 1) == data) found = 1 }
         END { exit !found }' \
         "$managed_file"; then
         printf '%s\n' "$key" >> "$managed_file"
         added=$((added + 1))
-        log "Status: added"
+        log "Status #$key_number: added"
     else
         already_present=$((already_present + 1))
-        log "Status: already present"
+        log "Status #$key_number: already present"
     fi
 done < "$key_file"
 
