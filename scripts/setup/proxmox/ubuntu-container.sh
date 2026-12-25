@@ -248,7 +248,8 @@ skipped() {
 # Usage: in_container COMMAND... Runs a command as root inside the container.
 in_container() {
     # pct passes on this host's language settings, which a new container lacks. C.UTF-8 is always there.
-    pct exec "$id" -- env -u LC_ALL -u LANGUAGE LANG=C.UTF-8 "$@" </dev/null
+    # It passes on the umask too. With 077, users in the container could not read the settings files the steps write.
+    (umask 022 && pct exec "$id" -- env -u LC_ALL -u LANGUAGE LANG=C.UTF-8 "$@" </dev/null)
 }
 
 # Usage: step_failed DIR. DIR is the folder in the container where the step keeps its state file.
@@ -607,7 +608,8 @@ main() {
         --cores "$cores" --memory "$memory" --swap "$swap" --rootfs "$storage:$disk" --net0 "$net" \
         --unprivileged "$((1 - privileged))" --features "$features" --onboot "$onboot"
     [ -z "$key_file" ] || set -- "$@" --ssh-public-keys "$key_file"
-    "$@" || fail "Proxmox did not create the container."
+    # With a umask of 077, Proxmox makes the container's /etc unreadable to its network service.
+    (umask 022 && "$@") || fail "Proxmox did not create the container."
     step='container start'
     unfinished=1
     write_note "The setup is still running."

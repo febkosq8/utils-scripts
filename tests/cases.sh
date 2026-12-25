@@ -71,7 +71,7 @@ store_build() {
     # The Proxmox fakes replace some of the ones above, so they live in their own folder.
     BIN=$STORE/bin-pve
     # Notes go to $TD/note-first and $TD/note, not to calls: other cases look for step names there.
-    fake pct 'if [ "$1 $3" = "set --description" ]; then echo "pct set $2 --description" >> "$TD/calls"; [ ! -f "$TD/flag.nonote" ] || exit 1; [ -f "$TD/note-first" ] || printf "%s\n" "$4" > "$TD/note-first"; printf "%s\n" "$4" > "$TD/note"; exit; fi; echo "pct $*" >> "$TD/calls"; [ "$1" != create ] || [ ! -f "$TD/flag.nocreate" ] || exit 1;[ "$1" = exec ] || exit 0; shift 3; [ "$1" != env ] || shift 6; case $1 in getent) if [ "$2" = passwd ]; then echo "$3:x:1000:1000::/home/$3:/bin/bash"; else [ ! -f "$TD/flag.nonet" ]; fi;; hostname) echo 10.0.0.5;; *) for a; do case $a in https://*) [ ! -f "$TD/flag.fail.${a##*/}" ] || exit 1;; esac; done;; esac'
+    fake pct 'if [ "$1 $3" = "set --description" ]; then echo "pct set $2 --description" >> "$TD/calls"; [ ! -f "$TD/flag.nonote" ] || exit 1; [ -f "$TD/note-first" ] || printf "%s\n" "$4" > "$TD/note-first"; printf "%s\n" "$4" > "$TD/note"; exit; fi; echo "pct $*" >> "$TD/calls"; echo "$1 $(umask)" >> "$TD/umasks"; [ "$1" != create ] || [ ! -f "$TD/flag.nocreate" ] || exit 1;[ "$1" = exec ] || exit 0; shift 3; [ "$1" != env ] || shift 6; case $1 in getent) if [ "$2" = passwd ]; then echo "$3:x:1000:1000::/home/$3:/bin/bash"; else [ ! -f "$TD/flag.nonet" ]; fi;; hostname) echo 10.0.0.5;; *) for a; do case $a in https://*) [ ! -f "$TD/flag.fail.${a##*/}" ] || exit 1;; esac; done;; esac'
     fake pveam 'case $1 in available) printf "system ubuntu-24.04-standard_24.04-2_amd64.tar.zst\nsystem ubuntu-24.10-standard_24.10-1_amd64.tar.zst\n";; list) ;; *) echo "pveam $*" >> "$TD/calls";; esac'
     fake pvesm 'case "$*" in *vztmpl) printf "Name Type Status\nlocal dir active\n";; *rootdir) printf "Name Type Status\nlocal dir active\nlocal-lvm lvmthin active\n";; esac'
     fake pvesh 'case "$*" in *"--vmid 101"*) exit 1;; *--vmid*) :;; *) echo 100;; esac'
@@ -100,7 +100,7 @@ reset() {
     rm -rf "${T:?}/root" "$T/bin" "$T/xdg"
     mkdir "$T/bin"; ln "$STORE/bin"/* "$T/bin"/
     mkdir -p "$T"/root/etc/{ssh/sshd_config.d,apt/apt.conf.d,systemd/system,sudoers.d,fail2ban/jail.d,sysctl.d,pam.d} "$T/root/run" "$T"/root/home/{me,ubuntu}/.ssh
-    : > "$T/calls"; rm -f "$T"/flag.* "$T"/note*
+    : > "$T/calls"; rm -f "$T"/flag.* "$T"/note* "$T/umasks"
     printf 'Include %s/root/etc/ssh/sshd_config.d/*.conf\nHostKey %s\nUsePAM yes\nX11Forwarding yes\n' "$T" "$T/hostkey" > "$T/root/etc/ssh/sshd_config"
     printf 'PasswordAuthentication yes\n' > "$T/root/etc/ssh/sshd_config.d/50-cloud-init.conf"
     echo 'ID=ubuntu' > "$T/root/etc/os-release"
@@ -252,8 +252,8 @@ reset; nodefake; N="$T/root/home/me"; printf 'mine\n' > "$N/.bashrc"; : > "$N/.z
 ok "node block, twice" '[ $rc = 0 ] && cmp -s "$N/.bashrc" "$T/b1" && [ "$(grep -c "^# <--Febkosq8 node - start-->$" "$N/.bashrc")" = 1 ] && [ "$(grep -c "^# <--Febkosq8 node - end-->$" "$N/.bashrc")" = 1 ] && [ "$(grep -c "^# <--Febkosq8 node - start-->$" "$N/.zshrc")" = 1 ] && grep -q "^mine$" "$N/.bashrc" && grep -q "npm install -g pnpm" "$T/calls" && ! grep -q "libatomic" "$T/calls"'
 
 #@ ubuntu-container
-reset; pve; run ubuntu-container.sh --defaults $P
-ok "container defaults" '[ $rc = 0 ] && grep -q "pct create 100 local:vztmpl/ubuntu-24.04-standard_24.04-2_amd64.tar.zst .*--rootfs local-lvm:8 .*ip=dhcp .*--unprivileged 1 --features nesting=1 --onboot 1 --ssh-public-keys" "$T/calls" && grep -q "pveam download local ubuntu-24.04" "$T/calls" && grep -q "pct start 100" "$T/calls"'
+reset; pve; umask 077; run ubuntu-container.sh --defaults $P; umask 022
+ok "container defaults" '[ $rc = 0 ] && [ "$(grep -E "^(create|exec) " "$T/umasks" | sort -u | tr "\n" " ")" = "create 0022 exec 0022 " ] && grep -q "pct create 100 local:vztmpl/ubuntu-24.04-standard_24.04-2_amd64.tar.zst .*--rootfs local-lvm:8 .*ip=dhcp .*--unprivileged 1 --features nesting=1 --onboot 1 --ssh-public-keys" "$T/calls" && grep -q "pveam download local ubuntu-24.04" "$T/calls" && grep -q "pct start 100" "$T/calls"'
 ok "container steps in order" '[ "$(grep -Eo "setup/[a-z0-9/-]+\.sh" "$T/calls" | tr "\n" " ")" = "setup/base-system.sh setup/create-user.sh setup/harden-ssh.sh setup/firewall.sh setup/fail2ban.sh setup/login-messages.sh setup/ubuntu/auto-updates.sh setup/ubuntu/quiet-messages.sh setup/shell-profile.sh " ]'
 ok "container step options" 'grep -q "base-system.sh --defaults --timezone Europe/London" "$T/calls" && grep -q "create-user.sh --defaults --user me --copy-keys-from root$" "$T/calls" && grep -q "harden-ssh.sh --defaults --port 22 --user me" "$T/calls" && grep -q "runuser -u me -- env HOME=/home/me" "$T/calls"'
 ok "container temp sudo removed" 'grep -q "99-ubuntu-container-setup" "$T/calls" && grep -q "rm -f .*99-ubuntu-container-setup" "$T/calls" && grep -q "ssh -p 22 me@10.0.0.5" "$T/out"'
