@@ -30,8 +30,32 @@ jobs:
 
       # The setup scripts are POSIX sh, so they are checked as sh.
       - name: ShellCheck
-        run: shellcheck -S warning -s sh $(find scripts -name '*.sh' | sort)
+        run: |
+          bad=0
+          for f in $(find scripts -name '*.sh' | sort); do
+            if shellcheck -S warning -s sh "$f"; then level=SUCCESS; else level=ERROR; bad=1; fi
+            echo "[$(date +%H:%M:%S)] [$level] $f"
+          done
+          exit "$bad"
 
-      - name: Tests
+      # The steps below are listed in STEPS in tests/lib/run.py. Each one runs even when an
+      # earlier one failed, and the job still ends red.
+      - name: Every script is in a test step
         if: ${{ !cancelled() }}
-        run: bash tests/run.sh
+        run: bash tests/run.sh --check-steps
+
+      - name: Test base system, users and Ubuntu
+        if: ${{ !cancelled() }}
+        run: bash tests/run.sh --step base
+
+      - name: Test SSH, firewall and remote access
+        if: ${{ !cancelled() }}
+        run: bash tests/run.sh --step network
+
+      - name: Test developer tools
+        if: ${{ !cancelled() }}
+        run: bash tests/run.sh --step tools
+
+      - name: Test Proxmox container
+        if: ${{ !cancelled() }}
+        run: bash tests/run.sh --step proxmox

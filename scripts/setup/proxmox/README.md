@@ -26,6 +26,8 @@ Add `--defaults` to skip the questions and use the default for everything you le
 
 Each run writes a state file on the host, and each step writes its own inside the container. The last lines name both places. See [State files](../README.md#state-files).
 
+The script also writes a note on the container's Summary page in Proxmox, with the command to make it again, the important details and whether the setup finished.
+
 The script never changes a container that already exists. If a step fails, the container is kept, and the error says how to remove it.
 
 ### Container options

@@ -47,7 +47,13 @@ Run only the cases for one script, named without the `.sh`:
 bash tests/run.sh firewall
 ```
 
-GitHub Actions runs the same command on every push to `main` and on every pull request.
+Both show every case by name, the output of each failed one, and a table per script.
+
+GitHub Actions runs the same cases on every push to `main` and on every pull request, split into steps by topic. The steps are listed in `STEPS` in `tests/lib/run.py`. Add a new script there and give it cases in `tests/cases.sh`, or the run fails. To check that nothing is left out:
+
+```sh
+bash tests/run.sh --check-steps
+```
 
 ## License
 

@@ -193,6 +193,7 @@ with_nvm() {
 update_block() {
     begin="# <--Febkosq8 $3 - start-->"
     end="# <--Febkosq8 $3 - end-->"
+    [ "$(head -n 1 "$2")" = "$begin" ] && [ "$(tail -n 1 "$2")" = "$end" ] || fail "The settings for $3 are incomplete."
     touch "$1"
 
     # Without a matching end line, removing the old block could remove your own settings.
@@ -202,17 +203,14 @@ update_block() {
         END { exit bad || inside }
     ' "$1" || fail "The \"$begin\" and \"$end\" lines in $1 do not match up. Fix them by hand first."
 
-    awk -v begin="$begin" -v end="$end" '
-        $0 == begin { inside = 1 }
-        !inside { lines[++count] = $0 }
+    # The block stays where it is, so running this again changes nothing else in the file.
+    awk -v begin="$begin" -v end="$end" -v block="$2" '
+        function add() { while ((getline line < block) > 0) print line; close(block); added = 1 }
+        $0 == begin { inside = 1; if (!added) add() }
+        !inside { print; last = $0 }
         $0 == end { inside = 0 }
-        END {
-            while (count > 0 && lines[count] == "") count--
-            for (i = 1; i <= count; i++) print lines[i]
-            if (count > 0) print ""
-        }
+        END { if (!added) { if (last != "") print ""; add() } }
     ' "$1" > "$work_dir/new"
-    { echo "$begin"; cat "$2"; echo "$end"; } >> "$work_dir/new"
     # Write into the file, so its owner, permissions and any link stay the same.
     cat "$work_dir/new" > "$1"
     success "Updated $1."
@@ -315,6 +313,7 @@ main() {
     fi
 
     cat > "$work_dir/block" <<'EOF'
+# <--Febkosq8 node - start-->
 export NVM_DIR="$HOME/.nvm"
 [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
 [ -s "$NVM_DIR/bash_completion" ] && . "$NVM_DIR/bash_completion"
@@ -323,6 +322,7 @@ case ":$PATH:" in
   *":$PNPM_HOME/bin:"*) ;;
   *) export PATH="$PNPM_HOME/bin:$PATH" ;;
 esac
+# <--Febkosq8 node - end-->
 EOF
     update_block "$HOME/.bashrc" "$work_dir/block" node
     if [ -f "$HOME/.zshrc" ] || command -v zsh >/dev/null 2>&1; then

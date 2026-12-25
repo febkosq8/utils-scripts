@@ -46,12 +46,17 @@ try {
     $managedLines = [System.Collections.Generic.List[string]]::new()
     $managedIdentities = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 
+    $afterLines = [System.Collections.Generic.List[string]]::new()
+    $isPlaced = $false
+
     if (Test-Path -LiteralPath $authorizedKeysPath) {
         foreach ($line in [System.IO.File]::ReadAllLines($authorizedKeysPath)) {
             if (
                 $line.StartsWith($beginMarkerPrefix, [System.StringComparison]::Ordinal) -and
                 $line.EndsWith($beginMarkerSuffix, [System.StringComparison]::Ordinal)
             ) {
+                # The block stays where it is: lines below its start line go after it.
+                $isPlaced = $true
                 continue
             }
             if ($line.StartsWith($endMarkerPrefix, [System.StringComparison]::Ordinal)) {
@@ -72,7 +77,12 @@ try {
             }
 
             if (-not $isManaged) {
-                $remainingLines.Add($line)
+                if ($isPlaced) {
+                    $afterLines.Add($line)
+                }
+                else {
+                    $remainingLines.Add($line)
+                }
             }
         }
     }
@@ -97,13 +107,16 @@ try {
     $finalLines = [System.Collections.Generic.List[string]]::new()
     if ($remainingLines.Count -gt 0) {
         $finalLines.AddRange($remainingLines)
-        $finalLines.Add('')
+        if (-not $isPlaced -and $remainingLines[$remainingLines.Count - 1] -ne '') {
+            $finalLines.Add('')
+        }
     }
 
     $finalLines.Add($beginMarker)
     $finalLines.AddRange($managedLines)
     $lastSync = [System.DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
     $finalLines.Add("$endMarkerPrefix$lastSync -->")
+    $finalLines.AddRange($afterLines)
 
     New-Item -ItemType Directory -Path $sshDirectory -Force | Out-Null
     $outputPath = Join-Path $sshDirectory ".authorized_keys.$([System.Guid]::NewGuid().ToString('N')).tmp"

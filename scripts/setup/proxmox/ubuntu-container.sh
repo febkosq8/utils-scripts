@@ -279,6 +279,7 @@ curl -fsSL "$1" -o "$f" || { rm -f "$f"; echo "Could not download $1" >&2; exit 
 shift; sh "$f" "$@"; rc=$?; rm -f "$f"; exit $rc' sh "$base_url/$script" "$@" ||
         step_failed "${state_given_dir:-$root_state}"
     success "$step finished in $(took "$step_t0")."
+    steps_done="$steps_done $step"
 }
 
 # Usage: user_step SCRIPT ARGS... Runs a setup script inside the container as the new user.
@@ -299,6 +300,81 @@ curl -fsSL "$1" -o "$f" || { rm -f "$f"; echo "Could not download $1" >&2; exit 
 shift; sh "$f" "$@"; rc=$?; rm -f "$f"; exit $rc' sh "$base_url/$script" "$@" ||
         step_failed "$user_state"
     success "$step finished in $(took "$step_t0")."
+    steps_done="$steps_done $step"
+}
+
+# Usage: shell_quote VALUE. Prints VALUE so that a shell reads it back as one word.
+shell_quote() {
+    case $1 in
+        ''|*[!A-Za-z0-9_./:@%+,=-]*) printf '%s\n' "$1" | sed "s/'/'\\\\''/g; 1s/^/'/; \$s/\$/'/" ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
+# Prints the README's command with every setting this run used, except the ID and a random host name.
+rerun_command() {
+    # --defaults answers no to what is off here, as most of those options have no "off" form.
+    set -- --defaults --user "$user"
+    [ "$hostname" = "$default_hostname" ] || set -- "$@" --hostname "$hostname"
+    set -- "$@" --ubuntu "$ubuntu" --template-storage "$template_storage" --storage "$storage" --disk "$disk" \
+        --cores "$cores" --memory "$memory" --swap "$swap" --bridge "$bridge" ${vlan:+--vlan "$vlan"} \
+        --ip "$ip" ${gateway:+--gateway "$gateway"}
+    [ "$privileged" -eq 0 ] || set -- "$@" --privileged
+    if [ "$onboot" -eq 1 ]; then set -- "$@" --start-on-boot; else set -- "$@" --no-start-on-boot; fi
+    case $key_file in
+        '') ;;
+        /*) set -- "$@" --ssh-key-file "$key_file" ;;
+        *) set -- "$@" --ssh-key-file "$PWD/$key_file" ;;
+    esac
+    [ "$add_keys" -eq 0 ] || set -- "$@" --add-keys
+    [ "$passwordless" -eq 0 ] || set -- "$@" --passwordless-sudo
+    set -- "$@" ${timezone:+--timezone "$timezone"} ${ssh_port:+--ssh-port "$ssh_port"}
+    for value in $skip; do set -- "$@" --skip "$value"; done
+    [ "$tailscale" -eq 0 ] || set -- "$@" --tailscale
+    [ "$docker" -eq 0 ] || set -- "$@" --docker
+    [ "$node" -eq 0 ] || set -- "$@" --node
+    [ "$pnpm" -eq 0 ] || set -- "$@" --pnpm
+    [ "$pm2" -eq 0 ] || set -- "$@" --pm2
+    [ "$cloudflared" -eq 0 ] || set -- "$@" --cloudflared
+    [ "$latest_git" -eq 0 ] || set -- "$@" --latest-git
+    [ "$zsh" -eq 0 ] || set -- "$@" --zsh
+    [ -z "$git_name" ] || set -- "$@" --git-name "$git_name" --git-email "$git_email"
+    [ "$verbose" -eq 0 ] || set -- "$@" --verbose
+    [ -z "$state_given_dir" ] || set -- "$@" --state-dir "$state_given_dir"
+    printf 'curl -fsSL %s/proxmox/ubuntu-container.sh | sh -s --' "$base_url"
+    for value in "$@"; do printf ' %s' "$(shell_quote "$value")"; done
+    printf '\n'
+}
+
+# Usage: note_text RESULT. Prints the container's note, in Markdown.
+note_text() {
+    printf '# %s\n\n**%s**\n\n' "$title" "$1"
+    printf -- '- %s\n' "Script: \`$state_script.sh\` $version" "Repo: [$repo]($repo)" "Made: $made"
+    # shellcheck disable=SC2016 # The backticks are Markdown.
+    printf '\n## Command\n\nMakes the same kind of container again, with a new ID.\n\n```sh\n%s\n```\n\n## Details\n\n' "$(rerun_command)"
+    # harden-ssh sets the port, so without it SSH stays on 22.
+    note_port=22
+    skipped harden-ssh || note_port=$ssh_port
+    note_dhcp=
+    [ "$ip" != dhcp ] || note_dhcp=' (the address comes from DHCP and can change)'
+    printf -- '- %s\n' "Host name: \`$hostname\`" "Ubuntu: $ubuntu" "User: \`$user\`" \
+        "SSH: \`ssh -p $note_port $user@${address:-ADDRESS}\`$note_dhcp" \
+        "Open a shell from the host: \`pct enter $id\`" \
+        "Time zone: ${timezone:-unchanged}" \
+        "Steps done:$steps_done" "Steps skipped:$skip" "Extras chosen:$extras" \
+        "Privileged: $( [ "$privileged" -eq 1 ] && echo yes || echo no)" |
+        sed 's/: *$/: none/; s/:  */: /'
+    [ "$passwordless" -eq 0 ] || printf -- '- Sudo without a password: yes\n'
+    # Double backticks, as a folder name can have a backtick in it.
+    printf -- '- State file on the host: `` %s ``\n' "${state_file:-none}"
+    printf -- '- State files in the container: `` %s ``\n' "${state_given_dir:-$root_state}" ${user_state:+"$user_state"}
+}
+
+# Usage: write_note RESULT. Sets the note of the new container. A note that fails never stops the setup.
+write_note() {
+    # Proxmox allows 8192 characters and keeps the line breaks.
+    pct set "$id" --description "$(note_text "$1")" ||
+        warn "Could not write the note of container $id."
 }
 
 cleanup() {
@@ -489,13 +565,15 @@ main() {
     [ "$latest_git" -eq 0 ] || extras="$extras latest-git"
     [ "$zsh" -eq 0 ] || extras="$extras zsh"
     [ -z "$git_name" ] || extras="$extras git"
+    ssh_keys=$key_file
+    [ "$add_keys" -eq 0 ] || ssh_keys="${key_file:+$key_file, }Febkosq8"
 
     printf '\n'
     printf '  %-16s %s\n' 'Container ID' "$id" 'Host name' "$hostname" 'Template' "$template_storage:vztmpl/$template" \
         'Disk' "$storage, ${disk} GB" 'CPU and memory' "$cores cores, $memory MB, swap $swap MB" \
         'Network' "$net" 'Privileged' "$( [ "$privileged" -eq 1 ] && echo yes || echo no)" \
         'Start on boot' "$( [ "$onboot" -eq 1 ] && echo yes || echo no)" 'User' "$user" \
-        'SSH keys' "${key_file:-none}$( [ "$add_keys" -eq 1 ] && echo ', Febkosq8')" \
+        'SSH keys' "${ssh_keys:-none}" \
         'Sudo password' "$( [ "$passwordless" -eq 1 ] && echo 'not needed' || echo needed)" \
         'Time zone' "${timezone:-unchanged}" 'SSH port' "${ssh_port:-unchanged}" \
         'Skipped steps' "${skip# }" 'Extras' "${extras# }"
@@ -508,7 +586,14 @@ main() {
     work_dir=$(mktemp -d)
     temp_sudo_added=0
     user_state=
-    trap 'state_rc=$?; cleanup; rm -rf "$work_dir"; state_end "$state_rc"' 0
+    steps_done=
+    address=
+    [ "$ip" = dhcp ] || address=${ip%/*}
+    made=$(state_stamp)
+    made=${made%_*}
+    # 1 from when the container exists until the setup is done, so the note is only ever set on the new container.
+    unfinished=0
+    trap 'state_rc=$?; cleanup; [ "$unfinished" -eq 0 ] || write_note "The setup did not finish. It stopped at: $step."; rm -rf "$work_dir"; state_end "$state_rc"' 0
 
     if pveam list "$template_storage" | awk '{ print $1 }' | grep -Fxq "$template_storage:vztmpl/$template"; then
         log "Template $template is already downloaded."
@@ -523,6 +608,9 @@ main() {
         --unprivileged "$((1 - privileged))" --features "$features" --onboot "$onboot"
     [ -z "$key_file" ] || set -- "$@" --ssh-public-keys "$key_file"
     "$@" || fail "Proxmox did not create the container."
+    step='container start'
+    unfinished=1
+    write_note "The setup is still running."
     if [ "$tailscale" -eq 1 ]; then
         # Tailscale needs the tunnel device. Proxmox 8.1 and newer can pass it through.
         pct set "$id" --dev0 /dev/net/tun ||
@@ -531,12 +619,15 @@ main() {
     pct start "$id" || fail "Container $id did not start."
 
     log "Waiting for the network."
+    step=network
     tries=0
     until in_container getent hosts raw.githubusercontent.com >/dev/null 2>&1; do
         tries=$((tries + 1))
         [ "$tries" -lt 60 ] || fail "Container $id has no working network or DNS. Check the bridge, VLAN and address."
         sleep 2
     done
+    address=$(in_container hostname -I 2>/dev/null | awk '{ print $1 }' || true)
+    step='curl install'
     # shellcheck disable=SC2016 # The container's shell expands these.
     in_container sh -c 'command -v curl >/dev/null 2>&1 || { apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y curl ca-certificates; }' ||
         fail "Could not install curl inside the container."
@@ -562,6 +653,7 @@ main() {
 
     # The user's steps call sudo with no one there to type a password, so allow it until they finish.
     if [ "$passwordless" -eq 0 ]; then
+        step='temporary sudo rule'
         temp_sudo_added=1
         # shellcheck disable=SC2016 # The container's shell expands these.
         in_container sh -c 'printf "%s ALL=(ALL:ALL) NOPASSWD: ALL\n" "$1" > "$2" && chmod 440 "$2"' sh "$user" "$temp_sudo" ||
@@ -579,6 +671,7 @@ main() {
     fi
     cleanup
     temp_sudo_added=0
+    step='user password'
 
     if [ "$passwordless" -eq 0 ]; then
         if ( : </dev/tty ) 2>/dev/null; then
@@ -591,6 +684,8 @@ main() {
     fi
 
     address=$(in_container hostname -I 2>/dev/null | awk '{ print $1 }' || true)
+    unfinished=0
+    write_note "The setup finished."
     success "Container $id is ready at ${address:-an unknown address}."
     log "Open a shell from this host: pct enter $id"
     skipped harden-ssh || log "Log in over SSH: ssh -p $ssh_port $user@${address:-ADDRESS}"

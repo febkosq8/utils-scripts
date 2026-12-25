@@ -4,9 +4,12 @@
 #   tests/run.sh            every case
 #   tests/run.sh firewall   only the cases for scripts/setup/firewall.sh
 #   tests/run.sh firewall harden-ssh
+#   tests/run.sh --step network   the cases of one test step on GitHub
+#   tests/run.sh --check-steps    fails when a script or a case is in no test step
 #
-# It exits 0 only when every case passed and every part finished. It exits 2 when a name is
-# not a setup script or has no cases of its own.
+# It shows every case by name, the output of each failed one, and a table per script. It exits
+# 0 only when every case passed and every part finished. It exits 2 when a name is not a
+# script or has no cases of its own.
 #
 # The cases live in tests/cases.sh and the runner in tests/lib/run.py. Needs bash, dash,
 # python3, ssh-keygen and sshd; nothing it does touches the real system.

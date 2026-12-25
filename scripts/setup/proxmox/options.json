@@ -20,6 +20,7 @@
       "notes": [
         "Run it as root on the Proxmox host.",
         "Before creating anything, it shows every setting and asks you to confirm.",
+        "It writes a note on the container's Summary page in Proxmox, with the command to make it again, the important details and whether the setup finished.",
         "It never changes a container that already exists."
       ],
       "options": [
