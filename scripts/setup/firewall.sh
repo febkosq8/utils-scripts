@@ -1,15 +1,15 @@
 #!/bin/sh
 # Turns on UFW. It blocks incoming traffic, except SSH and the ports you open, on the chosen network interfaces.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/firewall.sh | sudo sh -s -- [--firewall-interface NAME] [--firewall-allow-ports PORT,PORT] [--firewall-forward-tailscale] [--defaults] [--verbose] [--state-dir DIR]
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/firewall.sh | sudo sh -s -- [--firewall-interface <interfaceName>] [--firewall-allow-ports <port>,<port>] [--firewall-forward-tailscale] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.3.0'
+version='1.4.0'
 title='Firewall setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on UFW. It blocks incoming traffic, except SSH and the ports you open, on the chosen network interfaces.'
-usage='firewall.sh [--firewall-interface NAME] [--firewall-allow-ports PORT,PORT] [--firewall-forward-tailscale] [--defaults] [--verbose] [--state-dir DIR] [--help]'
+usage='firewall.sh [--firewall-interface <interfaceName>] [--firewall-allow-ports <port>,<port>] [--firewall-forward-tailscale] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 # The name in the log lines and of the state file.
 state_script='firewall'
@@ -81,16 +81,14 @@ install_packages() {
         DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" </dev/null
     elif command -v dnf >/dev/null 2>&1; then
         dnf install -y "$@" </dev/null
-    elif command -v pacman >/dev/null 2>&1; then
-        pacman -S --needed --noconfirm "$@" </dev/null
     else
-        fail "This script supports apt, dnf and pacman. Install this by hand: $*"
+        pacman -S --needed --noconfirm "$@" </dev/null
     fi
 }
 
 check_interfaces() {
     set -f
-    [ -n "$1" ] || echo "Choose at least one network interface. The option is --firewall-interface NAME."
+    [ -n "$1" ] || echo "Choose at least one network interface. The option is --firewall-interface <interfaceName>."
     for interface in $1; do
         ip link show dev "$interface" >/dev/null 2>&1 && continue
         printf 'Network interface %s does not exist. List them with: ip -br link\n' "$interface"
@@ -113,15 +111,24 @@ main() {
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
+            --no-state-file) shift ;;
             *) fail "Unknown option: $1. Usage: $usage" ;;
         esac
     done
 
-    [ "$(id -u)" -eq 0 ] || fail "Run this script as root (use sudo)."
-    command -v sshd >/dev/null 2>&1 || fail "OpenSSH server is not installed."
-    if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --quiet --state 2>/dev/null; then
-        fail "firewalld is already running. Two firewalls clash. To use UFW instead, run: sudo systemctl disable --now firewalld"
+    machine_start
+    machine_root
+    if [ "$machine_ok" -eq 1 ]; then
+        machine_sshd
+        machine_check "is firewalld off"
+        if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --quiet --state 2>/dev/null; then
+            machine_failed "firewalld is already running. Two firewalls clash. To use UFW instead, run: sudo systemctl disable --now firewalld"
+        else
+            machine_passed "firewalld is not running."
+        fi
+        machine_installs ufw UFW
     fi
+    machine_end
 
     default_interface=$(ip route show default | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
     default_interface=${default_interface%%@*}

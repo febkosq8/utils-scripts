@@ -1,15 +1,15 @@
 #!/bin/sh
 # Moves SSH to a chosen port and lets only chosen users log in, by default only with a key. Undoes itself if SSH does not come back.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh -s -- --ssh-port PORT --user NAME [--user NAME] [--ssh-allow-root-login] [--ssh-allow-password-login] [--defaults] [--verbose] [--state-dir DIR]
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh -s -- --ssh-port <sshPort> --user <userName> [--user <userName>] [--ssh-allow-root-login] [--ssh-allow-password-login] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.3.0'
+version='1.4.0'
 title='SSH hardening'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Moves SSH to a chosen port and lets only chosen users log in, by default only with a key. Undoes itself if SSH does not come back.'
-usage='harden-ssh.sh --ssh-port PORT --user NAME [--user NAME] [--ssh-allow-root-login] [--ssh-allow-password-login] [--defaults] [--verbose] [--state-dir DIR] [--help]'
+usage='harden-ssh.sh --ssh-port <sshPort> --user <userName> [--user <userName>] [--ssh-allow-root-login] [--ssh-allow-password-login] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 main_config=/etc/ssh/sshd_config
 config_dir=/etc/ssh/sshd_config.d
@@ -105,9 +105,12 @@ check_firewall() {
 }
 
 # SELinux, used by Fedora and similar systems, only lets SSH use ports marked for it.
+selinux_is_on() {
+    command -v getenforce >/dev/null 2>&1 && [ "$(getenforce)" = Enforcing ]
+}
+
 allow_port_in_selinux() {
-    command -v getenforce >/dev/null 2>&1 && [ "$(getenforce)" = Enforcing ] || return 0
-    command -v semanage >/dev/null 2>&1 || fail "SELinux needs the semanage tool. Run: sudo dnf install policycoreutils-python-utils"
+    selinux_is_on || return 0
     if ! semanage port -l | awk '$1 == "ssh_port_t"' | tr -d ',' | tr ' ' '\n' | grep -Fxq "$port"; then
         semanage port -a -t ssh_port_t -p tcp "$port" || fail "SELinux did not allow SSH on port $port. Choose another port."
         success "SELinux now allows SSH on port $port."
@@ -134,7 +137,7 @@ is_listening() {
 
 check_port() {
     case $1 in
-        '') echo "Give the SSH port. The option is --ssh-port PORT." ;;
+        '') echo "Give the SSH port. The option is --ssh-port <sshPort>." ;;
         0*|*[!0-9]*|??????*) printf 'Not a valid port: %s. Use a number from 1 to 65535.\n' "$1" ;;
         *) [ "$1" -le 65535 ] || printf 'Not a valid port: %s. Use a number from 1 to 65535.\n' "$1" ;;
     esac
@@ -148,7 +151,7 @@ has_password() {
 # Usage: check_users NAMES. Stops here if someone would be locked out.
 check_users() {
     set -f
-    [ -n "$1" ] || echo "Choose at least one user who may log in. The option is --user NAME."
+    [ -n "$1" ] || echo "Choose at least one user who may log in. The option is --user <userName>."
     for user in $1; do
         if ! printf '%s\n' "$user" | grep -Eq '^[a-z_][a-z0-9_-]*$'; then
             printf 'Not a valid user name: %s\n' "$user"
@@ -190,11 +193,34 @@ main() {
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
+            --no-state-file) shift ;;
             *) fail "Unknown option: $1. Usage: $usage" ;;
         esac
     done
 
-    [ "$(id -u)" -eq 0 ] || fail "Run this script as root (use sudo)."
+    machine_start
+    machine_root
+    if [ "$machine_ok" -eq 1 ]; then
+        machine_sshd
+        if [ "$machine_ok" -eq 1 ]; then
+            machine_check "does $main_config read $config_dir"
+            if grep -Eiq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$main_config"; then
+                machine_passed "$main_config includes $config_dir/*.conf."
+            else
+                machine_failed "$main_config does not include $config_dir/*.conf, so the new settings would be ignored."
+            fi
+        fi
+        machine_check "can the SSH port change under SELinux"
+        if ! selinux_is_on; then
+            machine_passed "SELinux does not limit the SSH port."
+        elif command -v semanage >/dev/null 2>&1; then
+            machine_passed "SELinux is on, and the semanage tool is there."
+        else
+            machine_failed "SELinux needs the semanage tool. Run: sudo dnf install policycoreutils-python-utils"
+        fi
+    fi
+    machine_end
+
     check_given check_port "$port"
     check_given check_users "${users# }"
     [ -n "$port" ] || { ask "SSH port to use" '' check_port; port=$answer; }
@@ -236,9 +262,6 @@ main() {
         [ "$allow_root" -eq 0 ] || root_login=yes
     fi
     debug "Port: $port. Users: ${users# }. Root login: $root_login. Password login: $password_login."
-    command -v sshd >/dev/null 2>&1 || fail "OpenSSH server is not installed. Install it first."
-    grep -Eiq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$main_config" ||
-        fail "$main_config does not include $config_dir/*.conf, so the new settings would be ignored."
 
     check_firewall
 
@@ -313,7 +336,7 @@ main() {
     else
         success "SSH uses port $port and accepts keys only."
     fi
-    warn "Keep this session open. Test from a new terminal: ssh -p $port ${users##* }@SERVER"
+    warn "Keep this session open. Test from a new terminal: ssh -p $port ${users##* }@<address>"
 }
 
 main "$@"

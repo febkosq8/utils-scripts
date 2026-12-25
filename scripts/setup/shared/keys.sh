@@ -2,7 +2,7 @@
 # Reads SSH keys and names from GitHub, the web and this machine. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.0.0
+# Version: 1.1.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Usage: github_name VALUE. Prints the account name in a name or github.com address, or nothing if it is neither.
@@ -231,7 +231,7 @@ private_key_read() {
         '(ECDSA-SK) '*) echo id_ecdsa_sk ;;
     esac >"$2/name"
     if [ ! -s "$2/name" ]; then
-        printf 'The type of the key in %s is not known. Only ED25519, ECDSA and RSA keys work. If it has a passphrase, this may help: ssh-keygen -p -f FILE\n' "$1"
+        printf 'The type of the key in %s is not known. Only ED25519, ECDSA and RSA keys work. If it has a passphrase, this may help: ssh-keygen -p -f <pathToPrivateKey>\n' "$1"
         return 0
     fi
     printf '%s' "$key_print" >"$2/print"

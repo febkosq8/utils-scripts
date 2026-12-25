@@ -1,15 +1,15 @@
 #!/bin/sh
 # Adds Febkosq8's shell settings to a marked block in the current user's .bashrc, and to .zshrc when asked.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shell-profile.sh | sh -s -- [--zsh] [--default-zsh] [--defaults] [--verbose] [--state-dir DIR]
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shell-profile.sh | sh -s -- [--zsh] [--default-zsh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.2.0'
+version='1.3.0'
 title='Shell profile setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Adds Febkosq8'\''s shell settings to a marked block in the current user'\''s .bashrc, and to .zshrc when asked.'
-usage='shell-profile.sh [--zsh] [--default-zsh] [--defaults] [--verbose] [--state-dir DIR] [--help]'
+usage='shell-profile.sh [--zsh] [--default-zsh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 files_url='https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup'
 
@@ -106,10 +106,15 @@ main() {
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
+            --no-state-file) shift ;;
             *) fail "Unknown option: $1. Usage: $usage" ;;
         esac
     done
-    [ -z "${SUDO_USER:-}" ] || fail "Run this script without sudo, so it changes your own files."
+
+    machine_start
+    machine_no_sudo "changes your own files"
+    machine_end
+
     [ -n "$zsh" ] || { ask_yes "Also set up zsh?" n; zsh=$answer; }
     if [ -z "$default_zsh" ]; then
         default_zsh=0

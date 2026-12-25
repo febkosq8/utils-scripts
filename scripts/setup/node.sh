@@ -1,15 +1,15 @@
 #!/bin/sh
 # Installs nvm and Node.js for the current user, and pnpm or PM2 when asked. A marked block in .bashrc and .zshrc loads them.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/node.sh | sh -s -- [--node-version VERSION] [--pnpm] [--pm2] [--defaults] [--verbose] [--state-dir DIR]
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/node.sh | sh -s -- [--node-version <nodeVersion>] [--pnpm] [--pm2] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.2.0'
+version='1.3.0'
 title='Node.js setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs nvm and Node.js for the current user, and pnpm or PM2 when asked. A marked block in .bashrc and .zshrc loads them.'
-usage='node.sh [--node-version VERSION] [--pnpm] [--pm2] [--defaults] [--verbose] [--state-dir DIR] [--help]'
+usage='node.sh [--node-version <nodeVersion>] [--pnpm] [--pm2] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 nvm_version=v0.42.0
 
@@ -97,15 +97,21 @@ main() {
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
+            --no-state-file) shift ;;
             *) fail "Unknown option: $1. Usage: $usage" ;;
         esac
     done
-    [ -z "${SUDO_USER:-}" ] || fail "Run this script without sudo, so it installs for your own user."
+
+    machine_start
+    machine_no_sudo "installs for your own user"
+    machine_check "is bash installed"
+    if command -v bash >/dev/null 2>&1; then machine_passed "bash is installed."; else machine_failed "nvm needs bash. Install it first."; fi
+    machine_end
+
     check_given check_version "$node_version"
     [ -n "$node_version" ] || { ask "Node.js version. lts/* is the newest long-term version" 'lts/*' check_version; node_version=$answer; }
     [ -n "$pnpm" ] || { ask_yes "Also install pnpm?" n; pnpm=$answer; }
     [ -n "$pm2" ] || { ask_yes "Also install PM2 and start it at boot?" n; pm2=$answer; }
-    command -v bash >/dev/null 2>&1 || fail "nvm needs bash. Install it first."
     debug "Node.js version: $node_version. pnpm: $pnpm. PM2: $pm2."
 
     work_dir=$(mktemp -d)

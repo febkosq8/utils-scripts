@@ -32,6 +32,9 @@ This repository is a public collection of utilities and scripts for setup, maint
 - The loader downloads from `main`, never from a local folder. Keep the last line of a shared file as it is, because the loader checks it.
 - Raise `# Version:` in a shared file when you change it, and `version` in a script when you change that.
 - A function in a shared file replaces one with the same name in a script, so do not reuse a name.
+- To add a check of the machine, put it between `machine_start` and `machine_end`: `machine_check "QUESTION"`, then `machine_passed` or `machine_failed` with the text. A check that two or more scripts need goes in `common.sh`. Checks of options and answers stay where they are.
+- In a README, put a bold label above each code block: **Interactive mode**, **With options**, **No questions**, **Run** or what it does.
+- Write each value the reader must replace as `<camelCase>`, with a name that says what goes there, such as `<userName>` or `<urlToPublicKeys>`. Use the same name for the same value in every README (inside code marks), in the help text and messages of the scripts (inside quotes) and in `options.json`.
 - Write every time in full and in UTC: `utc_time` for text, `state_stamp` for file names. Lines from shared parts have the tag `[core]`.
 
 ## Options files

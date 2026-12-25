@@ -1,15 +1,15 @@
 #!/bin/sh
 # Installs Docker, starts it, and can let a user run it without sudo.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/docker.sh | sudo sh -s -- [--user NAME] [--defaults] [--verbose] [--state-dir DIR]
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/docker.sh | sudo sh -s -- [--user <userName>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.2.0'
+version='1.3.0'
 title='Docker setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Docker, starts it, and can let a user run it without sudo.'
-usage='docker.sh [--user NAME] [--defaults] [--verbose] [--state-dir DIR] [--help]'
+usage='docker.sh [--user <userName>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 # The name in the log lines and of the state file.
 state_script='docker'
@@ -90,11 +90,16 @@ main() {
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
+            --no-state-file) shift ;;
             *) fail "Unknown option: $1. Usage: $usage" ;;
         esac
     done
 
-    [ "$(id -u)" -eq 0 ] || fail "Run this script as root (use sudo)."
+    # Docker's own installer decides which systems it supports, so that is not checked here.
+    machine_start
+    machine_root
+    machine_end
+
     check_given check_user "$user"
     if [ -z "$user" ]; then
         choose "User who may run Docker without sudo. This gives them root power" none "$(echo none; login_users)"

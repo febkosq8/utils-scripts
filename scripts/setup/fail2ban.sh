@@ -1,15 +1,15 @@
 #!/bin/sh
 # Installs Fail2Ban and bans addresses with too many failed SSH logins. By default for one hour, after three in ten minutes.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/fail2ban.sh | sudo sh -s -- [--fail2ban-never-ban ADDRESS] [--fail2ban-ban-after-failed-logins N] [--fail2ban-ban-duration TIME] [--defaults] [--verbose] [--state-dir DIR]
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/fail2ban.sh | sudo sh -s -- [--fail2ban-never-ban <addressOrRange>] [--fail2ban-ban-after-failed-logins <failedLoginCount>] [--fail2ban-ban-duration <banDuration>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.3.0'
+version='1.4.0'
 title='Fail2ban setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Fail2Ban and bans addresses with too many failed SSH logins. By default for one hour, after three in ten minutes.'
-usage='fail2ban.sh [--fail2ban-never-ban ADDRESS] [--fail2ban-ban-after-failed-logins N] [--fail2ban-ban-duration TIME] [--defaults] [--verbose] [--state-dir DIR] [--help]'
+usage='fail2ban.sh [--fail2ban-never-ban <addressOrRange>] [--fail2ban-ban-after-failed-logins <failedLoginCount>] [--fail2ban-ban-duration <banDuration>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 config_file=/etc/fail2ban/jail.d/zz-sshd.local
 
@@ -83,10 +83,8 @@ install_packages() {
         DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" </dev/null
     elif command -v dnf >/dev/null 2>&1; then
         dnf install -y "$@" </dev/null
-    elif command -v pacman >/dev/null 2>&1; then
-        pacman -S --needed --noconfirm "$@" </dev/null
     else
-        fail "This script supports apt, dnf and pacman. Install this by hand: $*"
+        pacman -S --needed --noconfirm "$@" </dev/null
     fi
 }
 
@@ -116,11 +114,17 @@ main() {
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
+            --no-state-file) shift ;;
             *) fail "Unknown option: $1. Usage: $usage" ;;
         esac
     done
 
-    [ "$(id -u)" -eq 0 ] || fail "Run this script as root (use sudo)."
+    machine_start
+    machine_root
+    [ "$machine_ok" -eq 0 ] || machine_sshd
+    machine_packages "this script supports apt, dnf and pacman. None of them was found." apt-get dnf pacman
+    machine_end
+
     check_given check_addresses "${extra# }"
     check check_failed_logins "$failed_logins"
     check check_duration "$duration"
@@ -129,7 +133,6 @@ main() {
         extra=$answer
     fi
     for address in $extra; do ignore="$ignore $address"; done
-    command -v sshd >/dev/null 2>&1 || fail "OpenSSH server is not installed."
 
     mkdir -p /run/sshd
     ports=$(sshd -T | awk 'tolower($1) == "port" { print $2 }' | sort -u | paste -sd, -)

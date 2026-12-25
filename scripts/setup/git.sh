@@ -1,15 +1,15 @@
 #!/bin/sh
 # Installs Git if it is missing and sets the current user's name, email and preferences.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh -s -- [--github-user NAME_OR_URL] [--git-name NAME] [--git-email EMAIL] [--git-gpg-signing-key ID] [--git-use-github-ssh] [--defaults] [--verbose] [--state-dir DIR]
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh -s -- [--github-user <githubNameOrUrl>] [--git-name <gitName>] [--git-email <gitEmail>] [--git-gpg-signing-key <gpgKeyId>] [--git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.3.0'
+version='1.4.0'
 title='Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Git if it is missing and sets the current user'\''s name, email and preferences.'
-usage='git.sh [--github-user NAME_OR_URL] [--git-name NAME] [--git-email EMAIL] [--git-gpg-signing-key ID] [--git-use-github-ssh] [--defaults] [--verbose] [--state-dir DIR] [--help]'
+usage='git.sh [--github-user <githubNameOrUrl>] [--git-name <gitName>] [--git-email <gitEmail>] [--git-gpg-signing-key <gpgKeyId>] [--git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 # The name in the log lines and of the state file.
 state_script='git'
@@ -83,21 +83,19 @@ install_packages() {
     elif command -v dnf >/dev/null 2>&1; then
         debug "Package manager: dnf."
         sudo dnf install -y "$@" </dev/null
-    elif command -v pacman >/dev/null 2>&1; then
+    else
         debug "Package manager: pacman."
         sudo pacman -S --needed --noconfirm "$@" </dev/null
-    else
-        fail "This script supports apt, dnf and pacman. Install this by hand: $*"
     fi
 }
 
 check_git_name() {
-    [ -n "$1" ] || echo "Give your name. The option is --git-name NAME."
+    [ -n "$1" ] || echo "Give your name. The option is --git-name <gitName>."
 }
 
 check_git_email() {
     if [ -z "$1" ]; then
-        echo "Give your email. The option is --git-email EMAIL."
+        echo "Give your email. The option is --git-email <gitEmail>."
     elif ! printf '%s\n' "$1" | grep -Eq '^[^@[:space:]]+@[^@[:space:]]+$'; then
         printf 'Not an email address: %s. Use one such as you@example.com.\n' "$1"
     fi
@@ -105,7 +103,7 @@ check_git_email() {
 
 check_signing_key() {
     gpg --list-secret-keys "$1" >/dev/null 2>&1 ||
-        printf 'Signing key %s is not on this system. Import it first: gpg --import KEY_FILE\n' "$1"
+        printf 'Signing key %s is not on this system. Import it first: gpg --import <pathToGpgKey>\n' "$1"
 }
 
 # Lists the GPG keys that can sign: the ID, then the name.
@@ -133,10 +131,16 @@ main() {
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
+            --no-state-file) shift ;;
             *) fail "Unknown option: $1. Usage: $usage" ;;
         esac
     done
-    [ -z "${SUDO_USER:-}" ] || fail "Run this script without sudo, so it changes your own settings."
+
+    machine_start
+    machine_no_sudo "changes your own settings"
+    machine_installs git Git
+    machine_end
+
     check_given check_github "$github_user"
     check_given check_git_name "$git_name"
     check_given check_git_email "$git_email"

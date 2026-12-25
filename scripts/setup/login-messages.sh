@@ -5,11 +5,11 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.2.0'
+version='1.3.0'
 title='Login messages setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Shows a warning banner before SSH login and a short system summary after it.'
-usage='login-messages.sh [--verbose] [--state-dir DIR] [--help]'
+usage='login-messages.sh [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 files_url='https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup'
 banner_file=/etc/ssh/login-banner.txt
@@ -87,12 +87,23 @@ main() {
         case $1 in
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
+            --no-state-file) shift ;;
             *) fail "Unknown option: $1. Usage: $usage" ;;
         esac
     done
-    [ "$(id -u)" -eq 0 ] || fail "Run this script as root (use sudo)."
-    command -v sshd >/dev/null 2>&1 || fail "OpenSSH server is not installed."
-    [ -d /etc/ssh/sshd_config.d ] || fail "/etc/ssh/sshd_config.d is missing. This script needs a newer OpenSSH setup."
+
+    machine_start
+    machine_root
+    [ "$machine_ok" -eq 0 ] || machine_sshd
+    if [ "$machine_ok" -eq 1 ]; then
+        machine_check "is there a folder for SSH settings"
+        if [ -d /etc/ssh/sshd_config.d ]; then
+            machine_passed "/etc/ssh/sshd_config.d is there."
+        else
+            machine_failed "/etc/ssh/sshd_config.d is missing. This script needs a newer OpenSSH setup."
+        fi
+    fi
+    machine_end
 
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0

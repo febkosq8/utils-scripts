@@ -2,13 +2,14 @@
 # Log lines, errors, run time and the state file. Also two helpers that keep files and firewall rules clean.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.0.0
+# Version: 1.1.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Lines look like [25-Dec-2026 17:05:04 UTC] [LEVEL] [script] message, with [core] for the shared parts. The loader block in
 # each script has say_as and utc_time for that. ERROR goes to stderr. DEBUG shows only with --verbose.
 # Everything a run prints is also copied to a state file, for debugging: /var/log/febkosq8-utils-scripts
 # as root, or ~/.local/state/febkosq8-utils-scripts otherwise. The last 10 runs of each script are kept.
+# With --no-state-file there is none.
 state_file=
 state_t0=$load_t0
 verbose=0
@@ -59,14 +60,27 @@ state_stamp() {
     LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC
 }
 
-# Usage: state_start "$@". Answers --help, reads --state-dir, starts the state file and prints the title.
+# Usage: state_takes_value OPTION. Reads from $usage if a value follows OPTION, as in [--user <userName>] but not in [--verbose].
+state_takes_value() {
+    case $1 in --*) ;; *) return 1 ;; esac
+    case $usage in
+        *"$1]"*|*"$1|"*) return 1 ;;
+        *"$1 "*) return 0 ;;
+    esac
+    return 1
+}
+
+# Usage: state_start "$@". Answers --help, reads --state-dir and --no-state-file, starts the state file and prints the title.
 state_start() {
     state_given_dir=
+    state_off=0
     state_prev=
     for state_arg in "$@"; do
         if [ "$state_prev" = --state-dir ]; then
             state_given_dir=$state_arg
             case $state_arg in ''|-*) core_fail "--state-dir needs a folder." ;; esac
+        elif [ "$state_arg" = --no-state-file ] && ! state_takes_value "$state_prev"; then
+            state_off=1
         elif [ "$state_arg" = -h ] || [ "$state_arg" = --help ]; then
             state_info
             printf '\nUsage: %s\n' "$usage"
@@ -75,10 +89,19 @@ state_start() {
         state_prev=$state_arg
     done
     [ "$state_prev" != --state-dir ] || core_fail "--state-dir needs a folder."
+    [ "$state_off" -eq 0 ] || [ -z "$state_given_dir" ] || core_fail "--no-state-file and --state-dir cannot be used together. Choose one."
     state_copying=0
-    state_open "$@"
+    [ "$state_off" -eq 1 ] || state_open "$@"
+    # Also without a state file, as state_end prints the run time.
+    trap state_end 0
+    trap 'exit 1' HUP INT TERM
     state_info
     printf '%-10s : %s\n' 'State file' "${state_file:-none}"
+    if [ "$state_off" -eq 1 ]; then
+        say_as core INFO "This run is not saved to a local state file."
+    elif [ -z "$state_file" ]; then
+        say_as core WARN "This run is not saved to a local state file, as it could not be made."
+    fi
     state_flush
 }
 
@@ -115,7 +138,7 @@ state_open() {
         state_dir=${XDG_STATE_HOME:-$HOME/.local/state}/febkosq8-utils-scripts
     fi
     if ! state_create; then
-        [ -z "$state_given_dir" ] || core_fail "Cannot write state files to $state_dir. Choose another folder with --state-dir DIR."
+        [ -z "$state_given_dir" ] || core_fail "Cannot write state files to $state_dir. Choose another folder with --state-dir <pathToStateFolder>."
         return 0
     fi
     state_tmp=$(mktemp -d) && mkfifo "$state_tmp/out" "$state_tmp/err" || return 0
@@ -131,8 +154,6 @@ state_open() {
     ls -t "$state_dir" | grep -x "$state_script-[0-9]\{2\}-[A-Z][a-z]\{2\}-[0-9]\{4\}_[0-9]\{2\}-[0-9]\{2\}-[0-9]\{2\}_UTC\.log" | tail -n +11 |
         while IFS= read -r state_old; do rm -f "$state_dir/$state_old" 2>/dev/null || :; done
     state_copy
-    trap state_end 0
-    trap 'exit 1' HUP INT TERM
 }
 
 # Copies all output from now on to the state file, through the two pipes in $state_tmp.
@@ -182,6 +203,113 @@ state_end() {
             "$(utc_time)" "$(took "$state_t0")" >>"$state_file"
     fi
     if [ "$state_rc" -eq 0 ]; then printf '%s\n' "$state_line"; else printf '%s\n' "$state_line" >&2; fi
+}
+
+# The checks of the machine, before the first question or change. A script calls machine_start, then for each check
+# machine_check and one of machine_passed and machine_failed, or a function below that does so. Then comes machine_end, which
+# stops the script when a check failed. $machine_ok is 1 when the last check passed, for a check that needs it.
+# Without root, tools such as sshd can look missing, so those checks come after a passed machine_root.
+machine_start() {
+    machine_count=0 machine_bad=0 machine_ok=1
+    log "Checking this machine."
+}
+
+# Usage: machine_check QUESTION. Call it before the work of the check, so the log shows a check that hangs.
+machine_check() {
+    machine_count=$((machine_count + 1))
+    machine_t0=$(date +%s)
+    debug "Check $machine_count starts: $1."
+}
+
+machine_passed() {
+    machine_ok=1
+    success "Check passed: $*"
+    debug "Check $machine_count finished in $(took "$machine_t0")."
+}
+
+machine_failed() {
+    machine_bad=$((machine_bad + 1)) machine_ok=0
+    # Errors take another way to the screen, so this keeps the lines in order.
+    state_flush
+    say ERROR "Check failed: $*" >&2
+    state_flush
+    debug "Check $machine_count finished in $(took "$machine_t0")."
+}
+
+machine_end() {
+    machine_s=s
+    [ "$machine_count" -gt 1 ] || machine_s=
+    if [ "$machine_bad" -gt 0 ]; then
+        state_flush
+        fail "$machine_bad of $machine_count check$machine_s failed. Nothing was changed."
+    fi
+    if [ "$machine_count" -gt 1 ]; then success "All $machine_count checks passed."; else success "The only check passed."; fi
+}
+
+# Usage: machine_root [HOW].
+machine_root() {
+    machine_check "is this running as root"
+    if [ "$(id -u)" -eq 0 ]; then
+        machine_passed "running as root."
+    else
+        machine_failed "not running as root. Run this script as root ${1:-(use sudo)}."
+    fi
+}
+
+# Usage: machine_no_sudo REASON.
+machine_no_sudo() {
+    machine_check "is this running without sudo"
+    if [ -z "${SUDO_USER:-}" ]; then
+        machine_passed "running without sudo."
+    else
+        machine_failed "running with sudo. Run this script without sudo, so it $1."
+    fi
+}
+
+machine_sshd() {
+    machine_check "is OpenSSH server installed"
+    if command -v sshd >/dev/null 2>&1; then
+        machine_passed "OpenSSH server is installed."
+    else
+        machine_failed "OpenSSH server is not installed."
+    fi
+}
+
+machine_ubuntu() {
+    machine_check "is this Ubuntu"
+    if grep -Eq '^ID="?ubuntu"?$' /etc/os-release; then
+        machine_os=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | tr -d '"')
+        machine_passed "${machine_os:-Ubuntu}."
+    else
+        machine_failed "this is not Ubuntu. This script is for Ubuntu only."
+    fi
+}
+
+# Usage: machine_packages PROBLEM COMMAND... Looks for the first package manager of COMMAND, such as apt-get.
+machine_packages() {
+    machine_check "is there a package manager this script supports"
+    machine_packages_find "$@"
+}
+
+machine_packages_find() {
+    machine_problem=$1
+    shift
+    for machine_tool in "$@"; do
+        command -v "$machine_tool" >/dev/null 2>&1 || continue
+        machine_passed "package manager is ${machine_tool%-get}."
+        return 0
+    done
+    machine_failed "$machine_problem"
+}
+
+# Usage: machine_installs COMMAND NAME. For a tool that the script installs when it is missing.
+machine_installs() {
+    machine_check "is $2 installed, or a package manager that can install it"
+    if command -v "$1" >/dev/null 2>&1; then
+        machine_passed "$2 is installed."
+    else
+        machine_packages_find "$2 is not installed. This script can install it with apt, dnf or pacman, but none of them was found." apt-get dnf pacman
+    fi
 }
 
 # Usage: update_block FILE SETTINGS NAME. Replaces the marked block in FILE, or adds it at the end.

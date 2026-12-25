@@ -12,24 +12,31 @@ You can run a script again. It updates its own settings and leaves the rest alon
 
 Every setting has an option. The script asks about each one you leave out, and Enter picks the default. It checks each answer at once, and asks again if something is wrong.
 
+In the commands and tables below, replace the parts in `< >`, with the brackets, by your own values.
+
 - A numbered list takes the number of one entry.
 - A checkbox list takes several. The arrow keys move, Space ticks and Enter accepts. On a simple terminal you type the numbers instead.
 
 To set options, add `-s --` and the options to the end of the command:
 
+**With options** - asks only for what is missing.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/base-system.sh | sudo sh -s -- --timezone Europe/London
 ```
 
-Add `--defaults` to skip the questions and use the default for everything you leave out. This also happens when there is no terminal, such as in automation. The script then stops if a required option is missing. A wrong option always stops it. Cloudflared, VS Code, Login messages, Latest Git and Quiet messages ask nothing, so they do not take `--defaults`.
+**No questions** - add `--defaults` to skip the questions and use the default for everything you leave out. This also happens when there is no terminal, such as in automation. The script then stops if a required option is missing. A wrong option always stops it. Cloudflared, VS Code, Login messages, Latest Git and Quiet messages ask nothing, so they do not take `--defaults`.
+
+Before it asks or changes anything, a script checks the machine and shows each check. If one fails, it stops there.
 
 Every script also takes these options:
 
-| Option | Meaning |
-| --- | --- |
-| `--verbose` | Also shows DEBUG lines. They always go into the state file. |
-| `--state-dir DIR` | Writes the state file to `DIR`. A new folder is open only to you. A folder that already exists keeps its permissions, so pick one that no other user controls. By default `/var/log/febkosq8-utils-scripts` as root, or `~/.local/state/febkosq8-utils-scripts` as a user. |
-| `-h`, `--help` | Shows the script name, version and options, then stops. |
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--verbose` | Also shows DEBUG lines. They always go into the state file. | Off |
+| `--state-dir <pathToStateFolder>` | Writes the state file to `<pathToStateFolder>`. A new folder is open only to you. A folder that already exists keeps its permissions, so pick one that no other user controls. | `/var/log/febkosq8-utils-scripts` as root, `~/.local/state/febkosq8-utils-scripts` as a user |
+| `--no-state-file` | Leaves no state file or other log on this machine. If a run fails, there is then nothing to look at afterwards. Cannot be used with `--state-dir`. | Off |
+| `-h`, `--help` | Shows the script name, version and options, then stops. | Off |
 
 ## Shared files
 
@@ -37,10 +44,10 @@ Code that several scripts need is in [`shared/`](./shared). A script first downl
 
 ## State files
 
-Each run writes a state file with everything it printed, the shared files it loaded, the options and answers it got, and its exit code. Use it to see what went wrong. The times are in UTC.
+Unless you give `--no-state-file`, each run writes a state file with everything it printed, the shared files it loaded, the options and answers it got, and its exit code. Use it to see what went wrong. The times are in UTC.
 
 - Where: `/var/log/febkosq8-utils-scripts/` as root, or `~/.local/state/febkosq8-utils-scripts/` as a user, unless you give `--state-dir`.
-- Name: `SCRIPT-DD-Mon-YYYY_HH-MM-SS_UTC.log`, such as `firewall-25-Dec-2026_17-05-04_UTC.log`. `SCRIPT-latest.log` points at the newest one.
+- Name: `<scriptName>-<dateAndTime>_UTC.log`, such as `firewall-25-Dec-2026_17-05-04_UTC.log`. `<scriptName>-latest.log` points at the newest one.
 - Kept: the last 10 runs of each script. Older ones are deleted.
 
 ## Order
@@ -66,17 +73,21 @@ The commands need `curl` and `sudo`. If you are logged in as root and `sudo` is 
 
 ## Base System
 
+**Interactive mode** - asks for the settings.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/base-system.sh | sudo sh
 ```
 
-Updates every installed package, installs `sudo`, `vim`, `ping`, `curl`, `wget` and `gnupg`, and turns on time sync. Containers skip time sync, because their host does it.
+Updates every installed package, installs `sudo`, `vim`, `ping`, `curl`, `wget`, `gnupg`, `htop`, `unzip`, `jq`, `rsync`, `tmux` and `dig`, and turns on time sync. Containers skip time sync, because their host does it. If your system does not offer one of `htop`, `unzip`, `jq`, `rsync`, `tmux` or `dig`, the script shows a warning and goes on without it.
 
-| Option | Meaning |
-| --- | --- |
-| `--timezone AREA/CITY` | The time zone. By default it stays the same. |
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--timezone <area>/<city>` | The time zone. | The current one |
 
 ## Create User
+
+**Interactive mode** - asks for the settings.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh | sudo sh
@@ -84,38 +95,44 @@ curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts
 
 Creates the user, or updates it if it exists. The user can use `sudo` and read system logs. If `sudo` needs a password and the user has none, the script asks for one.
 
-| Option | Meaning |
-| --- | --- |
-| `--user NAME` | The user to create. Required. |
-| `--github-user NAME_OR_URL` | The GitHub account for the option below, by name or `github.com` address. |
-| `--add-user-public-ssh-keys USER` | Also accept the public SSH keys of this existing user. |
-| `--add-github-user-public-ssh-keys` | Also accept the public SSH keys of the `--github-user` account. |
-| `--add-url-public-ssh-keys URL` | Also accept the public SSH keys in a text file on the web, one per line. The address must start with `https://`. |
-| `--add-febkosq8-public-ssh-keys` | Also accept Febkosq8's own public SSH keys, using the [SSH key setup](../ssh/README.md). Febkosq8 can then log in as this user. |
-| `--add-private-ssh-key FILE` | Copies this private SSH key to the user's `~/.ssh`, so the user can sign in to other places, such as GitHub. Repeat it for a key of another type. |
-| `--passwordless-sudo` | `sudo` never asks for a password. Any program this user runs can then become root. |
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--user <userName>` | The user to create. | None, required |
+| `--github-user <githubNameOrUrl>` | The GitHub account for the option below, by name or `github.com` address. | None |
+| `--add-user-public-ssh-keys <existingUserName>` | Also accept the public SSH keys of this existing user. | None |
+| `--add-github-user-public-ssh-keys` | Also accept the public SSH keys of the `--github-user` account. | Off |
+| `--add-url-public-ssh-keys <urlToPublicKeys>` | Also accept the public SSH keys in a text file on the web, one per line. The address must start with `https://`. | None |
+| `--add-febkosq8-public-ssh-keys` | Also accept Febkosq8's own public SSH keys, using the [SSH key setup](../ssh/README.md). Febkosq8 can then log in as this user. | Off |
+| `--add-private-ssh-key <pathToPrivateKey>` | Copies this private SSH key to the user's `~/.ssh`, so the user can sign in to other places, such as GitHub. Repeat it for a key of another type. | None |
+| `--passwordless-sudo` | `sudo` never asks for a password. Any program this user runs can then become root. | Off |
 
 Public keys let someone log in here. The private key lets your user log in elsewhere. The private key is saved under the usual name for its type, such as `id_ed25519`, so there can be one of each type. The script stops if another key has that name. Anyone with root on this system can read it.
 
 Without the option, the script offers to list the private keys in the `~/.ssh` of root and the login users, by path and public key. A key that can log in to this system as root is left out. If you give such a key yourself, you get a warning. A key with a passphrase is checked only as far as possible without that passphrase.
 
-To take the keys from a file on the web, put your own values in place of `your-name` and the address:
+To take the keys from a file on the web:
+
+**With options** - asks only for what is missing.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh | sudo sh -s -- --user your-name --add-url-public-ssh-keys https://example.com/keys.pub
+curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh | sudo sh -s -- --user <userName> --add-url-public-ssh-keys <urlToPublicKeys>
 ```
 
 Whoever owns the GitHub account, or controls the address when the script runs, decides who can log in. So check them first. The script shows the fingerprint of each key and asks before it adds them. With the options above it does not ask. Only plain public keys are used. Lines with anything in front of the key are left out.
 
 The keys from GitHub and from an address each sit in their own marked block, and running the script again replaces only that block. If they cannot be read, nothing changes. The log keeps the address, so do not use one with a secret in it.
 
-The script does not delete the old default user. First log in as the new user from another terminal and check that `sudo` works. Then run this, with the old name in place of `ubuntu`:
+The script does not delete the old default user. First log in as the new user from another terminal and check that `sudo` works. Then run this with the old name, such as `ubuntu`:
+
+**Remove** - deletes the old default user.
 
 ```sh
-sudo userdel ubuntu
+sudo userdel <oldUserName>
 ```
 
 ## Git
+
+**Interactive mode** - asks for the settings.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh
@@ -123,17 +140,19 @@ curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts
 
 Installs Git if it is missing, and sets your name and email.
 
-| Option | Meaning |
-| --- | --- |
-| `--github-user NAME_OR_URL` | Takes the name and email from this GitHub account, by name or `github.com` address. A hidden email becomes the account's noreply address. |
-| `--git-name NAME` | The name on your commits. Required without `--github-user`. |
-| `--git-email EMAIL` | The email on your commits. Required without `--github-user`. |
-| `--git-gpg-signing-key ID` | Signs every commit with this GPG key. Import the key first with `gpg --import KEY_FILE`. |
-| `--git-use-github-ssh` | Uses SSH for every GitHub address, even ones that start with `https://`. This system then needs an SSH key that GitHub knows. |
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--github-user <githubNameOrUrl>` | Takes the name and email from this GitHub account, by name or `github.com` address. A hidden email becomes the account's noreply address. | None |
+| `--git-name <gitName>` | The name on your commits. | The GitHub account's with `--github-user`, or else your current Git name. Required without either |
+| `--git-email <gitEmail>` | The email on your commits. | The GitHub account's with `--github-user`, or else your current Git email. Required without either |
+| `--git-gpg-signing-key <gpgKeyId>` | Signs every commit with this GPG key. Import the key first with `gpg --import <pathToGpgKey>`. | None |
+| `--git-use-github-ssh` | Uses SSH for every GitHub address, even ones that start with `https://`. This system then needs an SSH key that GitHub knows. | Off |
 
 `--git-name` and `--git-email` replace what the GitHub account has.
 
 ## Tailscale
+
+**Interactive mode** - asks for the settings.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/tailscale.sh | sudo sh
@@ -141,11 +160,11 @@ curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts
 
 Installs Tailscale, prints a sign-in link and turns on automatic updates.
 
-| Option | Meaning |
-| --- | --- |
-| `--tailscale-routes RANGE,RANGE` | Shares these networks with your other Tailscale devices. |
-| `--tailscale-exit-node` | Lets your other devices send all their internet traffic through this one. |
-| `--tailscale-accept-routes` | Uses networks that other devices share. |
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--tailscale-routes <networkRange>,<networkRange>` | Shares these networks with your other Tailscale devices. | None |
+| `--tailscale-exit-node` | Lets your other devices send all their internet traffic through this one. | Off |
+| `--tailscale-accept-routes` | Uses networks that other devices share. | Off |
 
 Shared networks and exit nodes also need your approval in the [Tailscale admin console](https://login.tailscale.com/admin/machines).
 
@@ -153,18 +172,20 @@ A Proxmox container needs `/dev/net/tun` first. In Proxmox, open the container, 
 
 ## Harden SSH
 
+**Interactive mode** - asks for the settings.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh
 ```
 
 Moves SSH to your port, and turns off root logins and password logins, unless you allow them. Only the users you name can log in.
 
-| Option | Meaning |
-| --- | --- |
-| `--ssh-port PORT` | The SSH port. Required. |
-| `--user NAME` | A user who may log in. Required. Repeat it for more users. |
-| `--ssh-allow-root-login` | Root can log in too, with an SSH key. With `--ssh-allow-password-login`, a password also works. |
-| `--ssh-allow-password-login` | Users can log in with a password too. Anyone who can reach the SSH port can then try passwords. |
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--ssh-port <sshPort>` | The SSH port. | None, required |
+| `--user <userName>` | A user who may log in. Repeat it for more users. | None, required. The list starts with the user who ran `sudo` ticked |
+| `--ssh-allow-root-login` | Root can log in too, with an SSH key. With `--ssh-allow-password-login`, a password also works. | Off |
+| `--ssh-allow-password-login` | Users can log in with a password too. Anyone who can reach the SSH port can then try passwords. | Off |
 
 Both are off by default, and running the script again without them turns them off again.
 
@@ -176,19 +197,23 @@ Keep your session open and test from a new terminal. The settings are in `/etc/s
 
 ## Firewall
 
+**Interactive mode** - asks for the settings.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/firewall.sh | sudo sh
 ```
 
 Installs UFW, blocks incoming traffic and allows SSH. It reads the port from SSH itself, so run it after you change the port. By default it allows SSH on the main network interface, and on Tailscale if that is installed.
 
-| Option | Meaning |
-| --- | --- |
-| `--firewall-interface NAME` | Allow SSH on this interface instead. Repeat it for more. |
-| `--firewall-allow-ports PORT,PORT` | Also opens these ports, such as `80,443,51820/udp`. A port is TCP, or UDP with `/udp` behind it. They open on the same interfaces as SSH. |
-| `--firewall-forward-tailscale` | Lets Tailscale devices reach the main network. Needed for `--tailscale-routes` and `--tailscale-exit-node`. |
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--firewall-interface <interfaceName>` | Allow SSH on this interface instead. Repeat it for more. | The main network interface, and `tailscale0` if Tailscale is installed |
+| `--firewall-allow-ports <port>,<port>` | Also opens these ports, such as `80,443,51820/udp`. A port is TCP, or UDP with `/udp` behind it. They open on the same interfaces as SSH. | None |
+| `--firewall-forward-tailscale` | Lets Tailscale devices reach the main network. Needed for `--tailscale-routes` and `--tailscale-exit-node`. | Off |
 
 Running it again replaces the rules it added before, so an old port or interface does not stay open. To close a port from `--firewall-allow-ports` again, run the script with only the ports you want to keep, or without the option to close them all. Other UFW rules stay. Allow any other service you use on another interface, such as the Proxmox dashboard, before you run this. For example:
+
+**Allow one port** - your own rule, here for the Proxmox dashboard.
 
 ```sh
 sudo ufw allow in on vmbr0 to any port 8006 proto tcp comment 'Proxmox dashboard'
@@ -198,21 +223,25 @@ UFW does not block ports that Docker containers publish.
 
 ## Fail2Ban
 
+**Interactive mode** - asks for the settings.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/fail2ban.sh | sudo sh
 ```
 
 Bans an address after too many failed SSH logins. By default that is one hour, after three failed logins. Only failed logins within 10 minutes count together. It reads the port from SSH, so run it again if you change the port.
 
-| Option | Meaning |
-| --- | --- |
-| `--fail2ban-never-ban ADDRESS` | Never ban this address or range, such as `192.168.1.0/24`. Repeat it for more. This computer and Tailscale devices are never banned. |
-| `--fail2ban-ban-after-failed-logins N` | Ban after this many failed logins. By default `3`. |
-| `--fail2ban-ban-duration TIME` | How long a ban lasts, such as `30m`, `1h` or `7d`. By default `1h`. |
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--fail2ban-never-ban <addressOrRange>` | Never ban this address or range, such as `192.168.1.0/24`. Repeat it for more. This computer and Tailscale devices are never banned. | None |
+| `--fail2ban-ban-after-failed-logins <failedLoginCount>` | Ban after this many failed logins. | `3` |
+| `--fail2ban-ban-duration <banDuration>` | How long a ban lasts, such as `30m`, `1h` or `7d`. | `1h` |
 
 [Harden SSH](#harden-ssh) also makes SSH end a connection after 3 wrong tries. That is a separate limit, and it bans no one.
 
 ## Shell Profile
+
+**Interactive mode** - asks for the settings.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shell-profile.sh | sh
@@ -220,12 +249,14 @@ curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts
 
 Adds the [Bash settings](./bashrc.bash) to `~/.bashrc`: longer history, Vim as the editor, and short commands such as `aup` to update the system. They sit in a marked block, and running the script again replaces only that block.
 
-| Option | Meaning |
-| --- | --- |
-| `--zsh` | Also installs zsh and adds the [zsh settings](./zshrc.zsh) to `~/.zshrc`. |
-| `--default-zsh` | Does the same, and makes zsh your default shell. |
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--zsh` | Also installs zsh and adds the [zsh settings](./zshrc.zsh) to `~/.zshrc`. | Off |
+| `--default-zsh` | Does the same, and makes zsh your default shell. | Off |
 
 ## Docker
+
+**Interactive mode** - asks for the settings.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/docker.sh | sudo sh
@@ -233,11 +264,13 @@ curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts
 
 Installs and starts Docker.
 
-| Option | Meaning |
-| --- | --- |
-| `--user NAME` | Lets this user run Docker without `sudo`. This gives them the same power as root. |
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--user <userName>` | Lets this user run Docker without `sudo`. This gives them the same power as root. | None |
 
 ## Node.js
+
+**Interactive mode** - asks for the settings.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/node.sh | sh
@@ -245,13 +278,15 @@ curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts
 
 Installs nvm and the newest long-term version of Node.js for your user. A marked block in `~/.bashrc`, and in `~/.zshrc` when zsh is installed, loads nvm. Running the script again replaces only that block. Run it after [Shell Profile](#shell-profile) if you use zsh.
 
-| Option | Meaning |
-| --- | --- |
-| `--node-version VERSION` | Installs this Node.js version instead, such as `24`. |
-| `--pnpm` | Also installs pnpm. |
-| `--pm2` | Also installs PM2 and starts it at boot. Run `pm2 save` after you start your apps. |
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--node-version <nodeVersion>` | Installs this Node.js version instead, such as `24`. | Newest LTS |
+| `--pnpm` | Also installs pnpm. | Off |
+| `--pm2` | Also installs PM2 and starts it at boot. Run `pm2 save` after you start your apps. | Off |
 
 ## Cloudflared
+
+**Run** - asks nothing.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/cloudflared.sh | sudo sh
@@ -261,6 +296,8 @@ Installs the program only. To sign in and make a tunnel, run `cloudflared tunnel
 
 ## Login Messages
 
+**Run** - asks nothing.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh | sudo sh
 ```
@@ -268,6 +305,8 @@ curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts
 Shows a [warning banner](./login-banner.txt) before login, and a [summary](./login-summary.sh) of the system and its recent alerts after login. If `/etc/ssh/sshrc` already has other content, a dated copy is kept next to it.
 
 ## VS Code
+
+**Run** - asks nothing.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode.sh | sudo sh
@@ -277,16 +316,18 @@ Installs VS Code on `apt` and `dnf` systems. To open this computer from a browse
 
 ## Remote Desktop
 
+**Interactive mode** - asks for the settings.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/remote-desktop.sh | sudo sh
 ```
 
 Installs xRDP on `apt` and `dnf` systems, so you can open a new desktop session with Remote Desktop on port 3389. The desktop itself must already be installed. Running it again with another interface removes the old firewall rule.
 
-| Option | Meaning |
-| --- | --- |
-| `--user NAME` | The user who opens the desktop. Required. |
-| `--remote-desktop-session NAME` | `xfce`, `gnome` or `kde`. Required. |
-| `--remote-desktop-interface NAME` | The only network interface that may connect. Required. Everyone on that network sees the login screen, so `tailscale0` is the safest choice. |
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--user <userName>` | The user who opens the desktop. | None, required |
+| `--remote-desktop-session <desktopName>` | `xfce`, `gnome` or `kde`. | None, required |
+| `--remote-desktop-interface <interfaceName>` | The only network interface that may connect. Everyone on that network sees the login screen, so `tailscale0` is the safest choice. | None, required |
 
 The script stops if the firewall is off, because xRDP listens on every interface.

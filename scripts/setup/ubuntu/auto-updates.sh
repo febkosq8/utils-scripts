@@ -1,15 +1,15 @@
 #!/bin/sh
 # Turns on daily automatic updates. Package lists refresh at 02:00 and updates install at 03:00, server time.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/ubuntu/auto-updates.sh | sudo sh -s -- [--auto-updates-reboot-at HH:MM] [--defaults] [--verbose] [--state-dir DIR]
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/ubuntu/auto-updates.sh | sudo sh -s -- [--auto-updates-reboot-at <hour>:<minute>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.3.0'
+version='1.4.0'
 title='Automatic updates setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on daily automatic updates. Package lists refresh at 02:00 and updates install at 03:00, server time.'
-usage='auto-updates.sh [--auto-updates-reboot-at HH:MM] [--defaults] [--verbose] [--state-dir DIR] [--help]'
+usage='auto-updates.sh [--auto-updates-reboot-at <hour>:<minute>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 # The name in the log lines and of the state file.
 state_script='auto-updates'
@@ -97,13 +97,16 @@ main() {
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
+            --no-state-file) shift ;;
             *) fail "Unknown option: $1. Usage: $usage" ;;
         esac
     done
 
-    [ "$(id -u)" -eq 0 ] || fail "Run this script as root (use sudo)."
-    grep -Eq '^ID="?ubuntu"?$' /etc/os-release || fail "This script is for Ubuntu only."
-    debug "OS: $(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | tr -d '"')."
+    machine_start
+    machine_root
+    machine_ubuntu
+    machine_end
+
     check_given check_time "$reboot_at"
     [ -n "$reboot_at" ] || { ask "Time to restart when an update needs it, such as 03:30. Leave empty for never" '' check_time; reboot_at=$answer; }
     reboot=false

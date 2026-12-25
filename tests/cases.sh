@@ -259,7 +259,17 @@ sed "s/ comment \(.*\)/ comment '\1'/" "$T/a1" > "$T/flag.added"; : > "$T/calls"
 expect "one rule each for 80, 443 and 51820/udp and none more for the SSH port, a rerun with only 443 deletes the other two, and a list with a bad port changes nothing"; ok "firewall --firewall-allow-ports. Not refused:$b" '[ $one = 00 ] && [ "$(sed "s/ comment.*//" "$T/a1" | paste -sd "|" -)" = "ufw allow in on eth0 to any port 80 proto tcp|ufw allow in on eth0 to any port 443 proto tcp|ufw allow in on eth0 to any port 51820 proto udp" ] && [ "$(paste -sd "|" "$T/a2")" = "ufw delete allow in on eth0 to any port 80 proto tcp|ufw delete allow in on eth0 to any port 51820 proto udp" ] && [ -z "$b" ]'
 
 #@ firewall
-reset; fake firewall-cmd ':'; run firewall.sh; expect "exit code 1, and ufw is never called when firewalld is there"; ok "firewalld clash refused" '[ $rc = 1 ] && ! grep -q ufw "$T/calls"'
+reset; fake firewall-cmd ':'; run firewall.sh; expect "exit code 1, the failed check names firewalld, and ufw is never called"; ok "firewalld clash refused" '[ $rc = 1 ] && grep -q "\[ERROR\] \[firewall\] Check failed: firewalld is already running" "$T/out" && ! grep -q ufw "$T/calls"'
+
+#@ firewall
+reset; run firewall.sh --verbose; L="$S/$(readlink "$S/firewall-latest.log")"; sed -E "s/^\[$TIMEPAT\] //" "$T/out" > "$T/now"; sed -E "s/^\[$TIMEPAT\] //" "$L" > "$T/a1"
+printf '%s\n' '[DEBUG] [firewall] Check 2 starts: is OpenSSH server installed.' '[SUCCESS] [firewall] Check passed: OpenSSH server is installed.' '[DEBUG] [firewall] Check 2 finished in Ns.' > "$T/a2"
+expect "exit code 0, all 4 checks pass before the first ufw line, and check 2 has its start, result and end in this order, on the screen and in the state file"; ok "machine checks: each one is shown, with start and end" '[ $rc = 0 ] && [ "$(grep -c "Check passed: " "$T/now")" = 4 ] && grep -qxF "[SUCCESS] [firewall] All 4 checks passed." "$T/now" && for f in now a1; do grep -A2 "Check 2 starts" "$T/$f" | sed -E "s/in [0-9]+s/in Ns/" | cmp -s - "$T/a2" || exit 1; done'
+run firewall.sh; L="$S/$(readlink "$S/firewall-latest.log")"; expect "no DEBUG line on the screen, the result is, and the start and end are in the state file"; ok "machine checks: start and end only with --verbose" '! grep -q "DEBUG" "$T/out" && grep -q "Check passed: running as root\." "$T/out" && grep -q "\[DEBUG\] \[firewall\] Check 1 starts: " "$L" && grep -q "\[DEBUG\] \[firewall\] Check 1 finished in " "$L"'
+
+#@ firewall
+reset; own_fakes; rm "$T/bin/sshd"; fake firewall-cmd ':'; b=; for a in '' --no-state-file; do run firewall.sh $a; [ $rc = 1 ] && [ "$(sed -nE "s/^\[$TIMEPAT\] //; /Check(ing| )|checks/p" "$T/out" | cut -c1-61 | paste -sd "|" -)" = "[INFO] [firewall] Checking this machine.|[SUCCESS] [firewall] Check passed: running as root.|[ERROR] [firewall] Check failed: OpenSSH server is not instal|[ERROR] [firewall] Check failed: firewalld is already running|[SUCCESS] [firewall] Check passed: UFW is installed.|[ERROR] [firewall] 2 of 4 checks failed. Nothing was changed." ] || b="$b ${a:-default}"; done
+expect "exit code 1, all 4 checks are shown in their order with both failures, then the count, with and without a state file, and no system command is called"; ok "machine checks: two failures are both shown:$b" '[ -z "$b" ] && [ ! -s "$T/calls" ]'
 
 #@ fail2ban
 reset; run fail2ban.sh --fail2ban-never-ban 192.168.1.0/24 --fail2ban-never-ban fd00::/8; expect "exit code 0, the port is 22, and both given ranges are on the ignore line after the Tailscale range"; ok "fail2ban" '[ $rc = 0 ] && grep -q "^port = 22$" "$F" && grep -q "100.64.0.0/10 192.168.1.0/24 fd00::/8$" "$F"'
@@ -280,6 +290,12 @@ run create-user.sh --user new --add-user-public-ssh-keys ubuntu; expect "exit co
 
 #@ base-system
 reset; run base-system.sh --timezone Europe/London; expect "exit code 0, a full upgrade runs, time sync is on, and the time zone is Europe/London"; ok "base" '[ $rc = 0 ] && grep -q "full-upgrade" "$T/calls" && grep -q "set-ntp true" "$T/calls" && grep -q "set-timezone Europe/London" "$T/calls"'
+
+#@ base-system
+for p in "apt-get bind9-dnsutils" "dnf bind-utils" "pacman bind"; do
+    d=${p#* }; p=${p%% *}; reset; own_fakes; rm "$T/bin/apt-get"; fake $p "echo \"$p \$*\" >> $T/calls; case \"\$*\" in *' htop') exit 1;; esac"; run base-system.sh --timezone Europe/London
+    expect "exit code 0 when $p has no htop, one WARN line that names htop, the other five tools are installed, and the time zone is still set"; ok "base tools on $p, one missing" '[ $rc = 0 ] && [ "$(grep -c "\[WARN\].*Could not install" "$T/out")" = 1 ] && grep -q "\[WARN\].*Could not install htop\." "$T/out" && [ "$(grep -Eo " (unzip|jq|rsync|tmux|$d)$" "$T/calls" | tr -d "\n")" = " unzip jq rsync tmux $d" ] && grep -q "set-timezone Europe/London" "$T/calls"'
+done
 
 #@ base-system
 for p in dnf pacman; do reset; own_fakes; rm "$T/bin/apt-get"; fake $p "echo \"$p \$*\" >> $T/calls"; run base-system.sh; expect "exit code 0, and $p is called on a system without apt-get"; ok "base on $p" '[ $rc = 0 ] && grep -q "^$p " "$T/calls"'; done
@@ -325,7 +341,7 @@ reset; mkdir -p "$T/root/usr/share/keyrings" "$T/root/etc/apt/sources.list.d"; r
 reset; mkdir -p "$T/root/usr/share/keyrings" "$T/root/etc/apt/sources.list.d"; run vscode.sh; expect "exit code 0, and the package source names its signing key"; ok "vscode" '[ $rc = 0 ] && grep -q "Signed-By" "$T/root/etc/apt/sources.list.d/vscode.sources"'
 
 #@ remote-desktop
-reset; fake xfce4-session :; run remote-desktop.sh --user me --remote-desktop-session xfce --remote-desktop-interface eth0; expect "exit code 1, and nothing is installed while the firewall is off"; ok "rdp needs firewall" '[ $rc = 1 ] && ! grep -q apt-get "$T/calls"'
+reset; fake xfce4-session :; run remote-desktop.sh --user me --remote-desktop-session xfce --remote-desktop-interface eth0; expect "exit code 1, the failed check names UFW, and nothing is installed while the firewall is off"; ok "rdp needs firewall" '[ $rc = 1 ] && grep -q "Check failed: UFW must be on" "$T/out" && ! grep -q apt-get "$T/calls"'
 fake ufw 'echo "ufw $*" >> '"$T"'/calls; [ "$1" != status ] || echo "Default: deny (incoming), allow (outgoing)"'; run remote-desktop.sh --user me --remote-desktop-session xfce --remote-desktop-interface eth0; expect "exit code 0, port 3389 is opened on eth0, and the session file starts Xfce"; ok "rdp" '[ $rc = 0 ] && grep -q "allow in on eth0 to any port 3389" "$T/calls" && grep -q "exec xfce4-session" "$T/root/home/me/.xsession"'
 
 #@ remote-desktop
@@ -339,7 +355,7 @@ expect "exit code 0, a second run changes nothing, 1 Node block in the Bash and 
 # A note that cannot be written must not change anything else.
 reset; pve; touch "$T/flag.nonote"; umask 077; run ubuntu-container.sh --defaults $P; umask 022
 expect "exit code 0, a warning about the note of container 100, and the output says the container is ready at 10.0.0.5"; ok "note: failed write only warns" '[ $rc = 0 ] && grep -q "\[WARN\].*Could not write the note of container 100" "$T/out" && grep -q "is ready at 10.0.0.5" "$T/out"'
-expect "exit code 0, umask 0022 for every create and exec, container 100 is made from the newest long-term Ubuntu with the default options, the template is downloaded, and the container starts"; ok "container defaults" '[ $rc = 0 ] && [ "$(grep -E "^(create|exec) " "$T/umasks" | sort -u | tr "\n" " ")" = "create 0022 exec 0022 " ] && grep -q "pct create 100 local:vztmpl/ubuntu-24.04-standard_24.04-2_amd64.tar.zst .*--rootfs local-lvm:8 .*ip=dhcp .*--unprivileged 1 --features nesting=1 --onboot 1 --ssh-public-keys" "$T/calls" && grep -q "pveam download local ubuntu-24.04" "$T/calls" && grep -q "pct start 100" "$T/calls"'
+expect "exit code 0, umask 0022 for every create and exec, container 100 is made from the newest long-term Ubuntu with the default options and a host name of ubuntu- and 8 random letters or digits, the template is downloaded, and the container starts"; ok "container defaults" '[ $rc = 0 ] && grep -Eq "pct create 100 .*--hostname ubuntu-[a-z0-9]{8} " "$T/calls" && [ "$(grep -E "^(create|exec) " "$T/umasks" | sort -u | tr "\n" " ")" = "create 0022 exec 0022 " ] && grep -q "pct create 100 local:vztmpl/ubuntu-24.04-standard_24.04-2_amd64.tar.zst .*--rootfs local-lvm:8 .*ip=dhcp .*--unprivileged 1 --features nesting=1 --onboot 1 --ssh-public-keys" "$T/calls" && grep -q "pveam download local ubuntu-24.04" "$T/calls" && grep -q "pct start 100" "$T/calls"'
 expect "the 9 default steps run once each, from base-system to auto-updates, in the fixed order"; ok "container steps in order" '[ "$(grep -Eo "setup/[a-z0-9/-]+\.sh" "$T/calls" | tr "\n" " ")" = "setup/base-system.sh setup/create-user.sh setup/harden-ssh.sh setup/firewall.sh setup/fail2ban.sh setup/shell-profile.sh setup/login-messages.sh setup/ubuntu/quiet-messages.sh setup/ubuntu/auto-updates.sh " ]'
 expect "base-system gets the time zone, create-user the user and the keys of root, harden-ssh the port and user, and user steps run as me in the home folder of me"; ok "container step options" 'grep -q "base-system.sh --defaults --timezone Europe/London" "$T/calls" && grep -q "create-user.sh --defaults --user me --add-user-public-ssh-keys root$" "$T/calls" && grep -q "harden-ssh.sh --defaults --ssh-port 22 --user me" "$T/calls" && grep -q "runuser -u me -- env HOME=/home/me" "$T/calls"'
 expect "sudo without a password is on only during the shell-profile step, and the output shows the SSH command"; ok "container temp sudo only around the user step" '[ "$(awk "/NOPASSWD/ { print \"on\" } /rm -f .*99-ubuntu-container-setup/ { print \"off\" } /setup\/(fail2ban|shell-profile|login-messages)\.sh/ { print \"step\" }" "$T/calls" | tr "\n" " ")" = "step on step off step " ] && grep -q "ssh -p 22 me@10.0.0.5" "$T/out"'
@@ -400,6 +416,29 @@ expect "exit code 0 and a usage line from all 18 scripts, no state file, and no 
 
 #@ firewall
 reset; run firewall.sh --state-dir "$T/mystate"; expect "exit code 0, 1 state file and the latest link in the given folder with mode 0700, the output shows that path, and nothing is in the default folder"; ok "--state-dir puts the file there" '[ $rc = 0 ] && grep -Eq "^State file : $T/mystate/firewall-$NAMEPAT$" "$T/out" && [ -f "$(sed -n "s/^State file : //p" "$T/out")" ] && [ "$(logs "$T/mystate" firewall)" = 1 ] && [ -L "$T/mystate/firewall-latest.log" ] && [ ! -e "$S" ] && [ "$(mode "$T/mystate")" = 0700 ] && grep -q "State file: $T/mystate/firewall-" "$T/out"'
+
+#@ firewall
+reset; run firewall.sh --no-state-file; expect "exit code 0, the head says none, the next line says the run is not saved, the last line has the run time, and there is no state file or folder"; ok "--no-state-file leaves nothing" '[ $rc = 0 ] && grep -A1 -x "State file : none" "$T/out" | tail -1 | grep -Eq "^\[$TIMEPAT\] \[INFO\] \[core\] This run is not saved to a local state file\.$" && tail -1 "$T/out" | grep -Eq "\[SUCCESS\] \[core\] Finished in [0-9]+s\.$" && [ ! -e "$S" ] && [ ! -e "$T/xdg" ]'
+rm -rf "$T/d"; run firewall.sh --no-state-file --state-dir "$T/d"; one=$rc$(grep -c "\[ERROR\]" "$T/out"); : > "$T/calls"; run firewall.sh --state-dir "$T/d" --no-state-file
+expect "exit code 1 and one error in both orders, no folder is made, and no system command is called"; ok "--no-state-file with --state-dir is refused" '[ $one$rc = 111 ] && grep -q "\[ERROR\] \[core\] --no-state-file and --state-dir cannot be used together" "$T/out" && [ ! -e "$T/d" ] && [ ! -e "$S" ] && [ ! -s "$T/calls" ]'
+run firewall.sh --firewall-allow-ports --no-state-file; expect "exit code 1, and there is a state file, as the text is the value of another option here"; ok "--no-state-file as a value is not the switch" '[ $rc = 1 ] && [ "$(logs "$S" firewall)" = 1 ]'
+
+#@ auto-updates base-system cloudflared create-user docker fail2ban firewall git harden-ssh latest-git login-messages node quiet-messages remote-desktop shell-profile tailscale ubuntu-container vscode
+reset; b=
+for n in auto-updates base-system cloudflared create-user docker fail2ban firewall git harden-ssh latest-git login-messages node quiet-messages remote-desktop shell-profile tailscale ubuntu-container vscode; do
+  run $n.sh --no-state-file --wrong; [ $rc = 1 ] && grep -q "Unknown option: --wrong" "$T/out" && tail -1 "$T/out" | grep -Eq "\[ERROR\] \[core\] Failed after [0-9]+s, exit code 1\.$" || b="$b $n"; done
+expect "all 18 scripts take the switch, refuse only the wrong option next to it, end with the failure line, and leave no state file or folder"; ok "--no-state-file on every script, in a failed run:$b" '[ -z "$b" ] && [ ! -e "$S" ] && [ ! -e "$T/xdg" ]'
+
+#@ git
+reset; typed git.sh '|A B|a@b.c|y' --no-state-file; expect "exit code 0, the typed Git name is set, and there is no state file or folder"; ok "--no-state-file with questions" '[ $rc = 0 ] && [ "$(HOME=$T/root/home/me git config --global user.name)" = "A B" ] && [ ! -e "$S" ] && [ ! -e "$T/xdg" ]'
+
+#@ create-user
+reset; rm -f "$T/k2" "$T/k2.pub"; ssh-keygen -q -t ed25519 -N '' -C mine -f "$T/k2"; run create-user.sh --user me --add-private-ssh-key $(cat "$T/k2") --no-state-file
+expect "exit code 1, no line of the key is on the screen, and there is no state file"; ok "--no-state-file after a pasted private key" '[ $rc = 1 ] && grep -qx "State file : none" "$T/out" && ! grep -qFf "$T/k2" "$T/out" && [ ! -e "$S" ]'
+
+#@ ubuntu-container
+reset; pve; run ubuntu-container.sh --defaults $P $O --no-state-file; note_rows
+expect "exit code 0, all 9 root steps and 3 user steps get the switch, the command in the note has it, the note names no log files, and nothing is left on the host"; ok "container: --no-state-file goes to every step" '[ $rc = 0 ] && [ "$(grep -c "setup/.*\.sh .*--no-state-file$" "$T/calls")" = 12 ] && [ "$(grep -c "setup/.*\.sh" "$T/calls")" = 12 ] && note_args | grep -qx "<--no-state-file>" && grep -qx "On the host: <samp>none</samp>" "$T/rows" && grep -qx "In the container: <samp>none</samp>" "$T/rows" && [ ! -e "$S" ] && [ ! -e "$T/xdg" ]'
 
 #@ firewall
 reset; : > "$T/notadir"; run firewall.sh --state-dir "$T/notadir/x"; expect "exit code 1, an error that it cannot write there, and ufw is never called"; ok "--state-dir that cannot be written fails" '[ $rc = 1 ] && grep -Eq "\[ERROR\] \[core\] Cannot write state files to " "$T/out" && ! grep -q "ufw " "$T/calls"'

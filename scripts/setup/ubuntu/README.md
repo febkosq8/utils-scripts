@@ -12,20 +12,24 @@ This folder has the setup steps that only work on Ubuntu. Run Latest Git before 
 
 ## Automatic Updates
 
+**Interactive mode** - asks for the settings.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/ubuntu/auto-updates.sh | sudo sh
 ```
 
 Looks for updates at 02:00 and installs them at 03:00, in the server's time zone. Each can start up to 15 minutes later.
 
-| Option | Meaning |
-| --- | --- |
-| `--auto-updates-reboot-at HH:MM` | Restarts the server at this time when an update needs it, such as `03:30`. By default it never restarts by itself. |
-| `--defaults` | Skips the question. |
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--auto-updates-reboot-at <hour>:<minute>` | Restarts the server at this time when an update needs it, such as `03:30`. | Never |
+| `--defaults` | Skips the question. | Off |
 
 The settings are in `/etc/apt/apt.conf.d/52auto-updates`.
 
 ## Quiet Messages
+
+**Run** - asks nothing.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/ubuntu/quiet-messages.sh | sudo sh
@@ -34,6 +38,8 @@ curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts
 Hides the `Welcome to Ubuntu` text at SSH login, and the Ubuntu Pro news that `apt` shows.
 
 ## Latest Git
+
+**Run** - asks nothing.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/ubuntu/latest-git.sh | sudo sh

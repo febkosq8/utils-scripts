@@ -1,15 +1,15 @@
 #!/bin/sh
 # Installs xRDP, so a Linux desktop can be opened with Remote Desktop, and allows it on one network interface only.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/remote-desktop.sh | sudo sh -s -- --user NAME --remote-desktop-session xfce|gnome|kde --remote-desktop-interface NAME [--defaults] [--verbose] [--state-dir DIR]
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/remote-desktop.sh | sudo sh -s -- --user <userName> --remote-desktop-session xfce|gnome|kde --remote-desktop-interface <interfaceName> [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.3.0'
+version='1.4.0'
 title='Remote desktop setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs xRDP, so a Linux desktop can be opened with Remote Desktop, and allows it on one network interface only.'
-usage='remote-desktop.sh --user NAME --remote-desktop-session xfce|gnome|kde --remote-desktop-interface NAME [--defaults] [--verbose] [--state-dir DIR] [--help]'
+usage='remote-desktop.sh --user <userName> --remote-desktop-session xfce|gnome|kde --remote-desktop-interface <interfaceName> [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 # The name in the log lines and of the state file.
 state_script='remote-desktop'
@@ -86,7 +86,7 @@ desktop_session() {
 
 check_user() {
     if [ -z "$1" ]; then
-        echo "Give the desktop user. The option is --user NAME."
+        echo "Give the desktop user. The option is --user <userName>."
     elif ! id "$1" >/dev/null 2>&1; then
         printf 'User %s does not exist.\n' "$1"
     fi
@@ -103,7 +103,7 @@ check_desktop() {
 
 check_interface() {
     if [ -z "$1" ]; then
-        echo "Give the network interface to allow with --remote-desktop-interface NAME. List them with: ip -br link"
+        echo "Give the network interface to allow with --remote-desktop-interface <interfaceName>. List them with: ip -br link"
     elif ! ip link show dev "$1" >/dev/null 2>&1; then
         printf 'Network interface %s does not exist. List them with: ip -br link\n' "$1"
     fi
@@ -124,11 +124,36 @@ main() {
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
+            --no-state-file) shift ;;
             *) fail "Unknown option: $1. Usage: $usage" ;;
         esac
     done
 
-    [ "$(id -u)" -eq 0 ] || fail "Run this script as root (use sudo)."
+    machine_start
+    machine_root
+    if [ "$machine_ok" -eq 1 ]; then
+        # xRDP listens on every interface, so only a firewall keeps other networks out.
+        machine_check "is UFW on and blocking incoming traffic"
+        if command -v ufw >/dev/null 2>&1 && ufw status verbose | grep -q '^Default: deny (incoming)'; then
+            machine_passed "UFW is on and blocks incoming traffic."
+        else
+            machine_failed "UFW must be on and block incoming traffic. Run firewall.sh first."
+        fi
+    fi
+    machine_check "is there a desktop to open"
+    installed=
+    for name in xfce gnome kde; do
+        ! command -v "$(desktop_session "$name")" >/dev/null 2>&1 || installed="$installed${installed:+
+}$name"
+    done
+    if [ -n "$installed" ]; then
+        machine_passed "desktops found: $(printf '%s\n' "$installed" | paste -sd ' ' -)."
+    else
+        machine_failed "no desktop was found. Install xfce, gnome or kde first."
+    fi
+    machine_packages "xRDP is only packaged for apt and dnf systems." apt-get dnf
+    machine_end
+
     check_given check_user "$user"
     check_given check_desktop "$desktop"
     check_given check_interface "$interface"
@@ -140,12 +165,6 @@ main() {
         check check_user "$user"
     fi
     if [ -z "$desktop" ]; then
-        installed=
-        for name in xfce gnome kde; do
-            ! command -v "$(desktop_session "$name")" >/dev/null 2>&1 || installed="$installed${installed:+
-}$name"
-        done
-        [ -n "$installed" ] || fail "No desktop was found. Install xfce, gnome or kde first."
         choose "Desktop to open" '' "$installed"
         desktop=$answer
         check check_desktop "$desktop"
@@ -158,20 +177,14 @@ main() {
     session=$(desktop_session "$desktop")
     debug "User: $user. Desktop: $desktop ($session). Interface: $interface."
 
-    # xRDP listens on every interface, so only a firewall keeps other networks out.
-    command -v ufw >/dev/null 2>&1 && ufw status verbose | grep -q '^Default: deny (incoming)' ||
-        fail "UFW must be on and block incoming traffic. Run firewall.sh first."
-
     log "Installing xRDP."
     if command -v apt-get >/dev/null 2>&1; then
         debug "Package manager: apt."
         DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
         DEBIAN_FRONTEND=noninteractive apt-get install -y xrdp xorgxrdp </dev/null
-    elif command -v dnf >/dev/null 2>&1; then
+    else
         debug "Package manager: dnf."
         dnf install -y xrdp xorgxrdp </dev/null
-    else
-        fail "xRDP is only packaged for apt and dnf systems."
     fi
 
     work_dir=$(mktemp -d)

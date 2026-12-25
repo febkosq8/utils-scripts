@@ -1,15 +1,15 @@
 #!/bin/sh
 # Creates a sudo user and gives it SSH keys. An existing user is kept and updated.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh | sudo sh -s -- --user NAME [--add-user-public-ssh-keys USER] [--github-user NAME_OR_URL] [--add-github-user-public-ssh-keys] [--add-url-public-ssh-keys URL] [--add-febkosq8-public-ssh-keys] [--add-private-ssh-key FILE] [--passwordless-sudo] [--defaults] [--verbose] [--state-dir DIR]
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh | sudo sh -s -- --user <userName> [--add-user-public-ssh-keys <existingUserName>] [--github-user <githubNameOrUrl>] [--add-github-user-public-ssh-keys] [--add-url-public-ssh-keys <urlToPublicKeys>] [--add-febkosq8-public-ssh-keys] [--add-private-ssh-key <pathToPrivateKey>] [--passwordless-sudo] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.3.0'
+version='1.4.0'
 title='User setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates a sudo user and gives it SSH keys. An existing user is kept and updated.'
-usage='create-user.sh --user NAME [--add-user-public-ssh-keys USER] [--github-user NAME_OR_URL] [--add-github-user-public-ssh-keys] [--add-url-public-ssh-keys URL] [--add-febkosq8-public-ssh-keys] [--add-private-ssh-key FILE] [--passwordless-sudo] [--defaults] [--verbose] [--state-dir DIR] [--help]
+usage='create-user.sh --user <userName> [--add-user-public-ssh-keys <existingUserName>] [--github-user <githubNameOrUrl>] [--add-github-user-public-ssh-keys] [--add-url-public-ssh-keys <urlToPublicKeys>] [--add-febkosq8-public-ssh-keys] [--add-private-ssh-key <pathToPrivateKey>] [--passwordless-sudo] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
   --add-febkosq8-public-ssh-keys lets Febkosq8 log in as the user, with the SSH keys Febkosq8 owns.'
 
 add_keys_url='https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh'
@@ -80,7 +80,7 @@ load_shared() {
 
 check_user() {
     if [ -z "$1" ]; then
-        echo "Give the user to create, such as alex. The option is --user NAME."
+        echo "Give the user to create, such as alex. The option is --user <userName>."
     elif [ "$1" = root ]; then
         echo "Choose a user other than root."
     elif ! printf '%s\n' "$1" | grep -Eq '^[a-z_][a-z0-9_-]{0,31}$'; then
@@ -242,6 +242,7 @@ main() {
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
+            --no-state-file) shift ;;
             *)
                 # The unknown option can then be a line of the key.
                 [ "$mask_on" -eq 0 ] || fail "The value of --add-private-ssh-key is not a file."
@@ -249,7 +250,16 @@ main() {
         esac
     done
 
-    [ "$(id -u)" -eq 0 ] || fail "Run this script as root (use sudo)."
+    machine_start
+    machine_root
+    if [ "$machine_ok" -eq 1 ]; then
+        for tool in useradd visudo runuser; do
+            machine_check "is $tool there"
+            if command -v "$tool" >/dev/null 2>&1; then machine_passed "$tool is there."; else machine_failed "$tool is missing. Run base-system.sh first."; fi
+        done
+    fi
+    machine_end
+
     check_given check_user "$user"
     check_given check_copy_from "$copy_from"
     private_keys_check "$private_keys"
@@ -258,11 +268,8 @@ main() {
     if [ "$add_github" -eq 0 ]; then
         [ -z "$github_from" ] || fail "--github-user needs --add-github-user-public-ssh-keys here. Without it, it does nothing."
     elif [ -z "$github_from" ] && ! can_ask; then
-        fail "--add-github-user-public-ssh-keys needs an account. The option is --github-user NAME_OR_URL."
+        fail "--add-github-user-public-ssh-keys needs an account. The option is --github-user <githubNameOrUrl>."
     fi
-    for tool in useradd visudo runuser; do
-        command -v "$tool" >/dev/null 2>&1 || fail "$tool is missing. Run base-system.sh first."
-    done
     if [ -n "$github_from" ]; then
         github_fetch "$github_from"
         [ -z "$problem" ] || fail "$problem"

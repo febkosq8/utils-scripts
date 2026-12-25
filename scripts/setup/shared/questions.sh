@@ -2,7 +2,7 @@
 # Questions, lists to choose from, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.0.0
+# Version: 1.1.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
@@ -282,7 +282,7 @@ check_ports() {
 
 check_time() {
     [ -z "$1" ] || printf '%s\n' "$1" | grep -Eq '^([01][0-9]|2[0-3]):[0-5][0-9]$' ||
-        printf 'Not a time: %s. Use HH:MM, for example 03:30.\n' "$1"
+        printf 'Not a time: %s. Use <hour>:<minute>, for example 03:30.\n' "$1"
 }
 
 check_version() {

@@ -27,7 +27,7 @@
         {
           "flag": "--id",
           "type": "number",
-          "valueName": "ID",
+          "valueName": "<containerId>",
           "group": "Container",
           "description": "The container ID.",
           "default": "the next free ID",
@@ -36,17 +36,17 @@
         {
           "flag": "--hostname",
           "type": "string",
-          "valueName": "NAME",
+          "valueName": "<hostName>",
           "group": "Container",
           "description": "The host name.",
-          "default": "ubuntu- and 4 random letters or digits, new each run",
+          "default": "ubuntu- and 8 random letters or digits, new each run",
           "pattern": "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$",
-          "example": "ubuntu-k3f9"
+          "example": "ubuntu-k3f9x2ab"
         },
         {
           "flag": "--ubuntu",
           "type": "string",
-          "valueName": "VERSION",
+          "valueName": "<ubuntuVersion>",
           "group": "Container",
           "description": "The Ubuntu version.",
           "default": "the newest LTS version Proxmox offers",
@@ -56,23 +56,23 @@
         {
           "flag": "--template-storage",
           "type": "string",
-          "valueName": "NAME",
+          "valueName": "<templateStorageName>",
           "group": "Container",
           "description": "Where the template is kept.",
-          "default": "local"
+          "default": "local, or else the first one that can hold templates"
         },
         {
           "flag": "--storage",
           "type": "string",
-          "valueName": "NAME",
+          "valueName": "<diskStorageName>",
           "group": "Container",
           "description": "Where the disk is kept.",
-          "default": "local-lvm"
+          "default": "local-lvm, or else the first one that can hold disks"
         },
         {
           "flag": "--disk",
           "type": "number",
-          "valueName": "GB",
+          "valueName": "<sizeInGb>",
           "group": "Container",
           "description": "The disk size in GB.",
           "default": 8,
@@ -81,7 +81,7 @@
         {
           "flag": "--cores",
           "type": "number",
-          "valueName": "N",
+          "valueName": "<coreCount>",
           "group": "Container",
           "description": "CPU cores.",
           "default": 2,
@@ -91,7 +91,7 @@
         {
           "flag": "--memory",
           "type": "number",
-          "valueName": "MB",
+          "valueName": "<sizeInMb>",
           "group": "Container",
           "description": "Memory in MB.",
           "default": 2048,
@@ -100,7 +100,7 @@
         {
           "flag": "--swap",
           "type": "number",
-          "valueName": "MB",
+          "valueName": "<sizeInMb>",
           "group": "Container",
           "description": "Swap in MB. 0 for none.",
           "default": 512,
@@ -109,15 +109,15 @@
         {
           "flag": "--bridge",
           "type": "string",
-          "valueName": "NAME",
+          "valueName": "<bridgeName>",
           "group": "Container",
           "description": "The network bridge.",
-          "default": "vmbr0"
+          "default": "vmbr0, or else the first one"
         },
         {
           "flag": "--vlan",
           "type": "number",
-          "valueName": "TAG",
+          "valueName": "<vlanTag>",
           "group": "Container",
           "description": "The VLAN tag.",
           "default": "none",
@@ -127,7 +127,7 @@
         {
           "flag": "--ip",
           "type": "string",
-          "valueName": "dhcp|ADDRESS/BITS",
+          "valueName": "dhcp|<address>/<bits>",
           "group": "Container",
           "description": "The address: dhcp, or a fixed address such as 192.168.1.50/24.",
           "default": "dhcp",
@@ -136,18 +136,19 @@
         {
           "flag": "--gateway",
           "type": "string",
-          "valueName": "ADDRESS",
+          "valueName": "<gatewayAddress>",
           "group": "Container",
           "description": "The gateway. Required with a fixed address.",
           "requires": [
             "--ip"
           ],
-          "example": "192.168.1.1"
+          "example": "192.168.1.1",
+          "default": "none, required with a fixed address"
         },
         {
           "flag": "--dns",
           "type": "string",
-          "valueName": "ADDRESS",
+          "valueName": "<dnsAddress>",
           "group": "Container",
           "description": "The DNS server.",
           "default": "the same as the host",
@@ -184,7 +185,7 @@
         {
           "flag": "--user",
           "type": "string",
-          "valueName": "NAME",
+          "valueName": "<userName>",
           "group": "Setup",
           "description": "The user to create inside the container.",
           "required": true,
@@ -193,7 +194,7 @@
         {
           "flag": "--github-user",
           "type": "string",
-          "valueName": "NAME_OR_URL",
+          "valueName": "<githubNameOrUrl>",
           "group": "Setup",
           "description": "Your GitHub account, by name or github.com address. Git gets its public name and email, unless you give them. It adds no SSH keys by itself.",
           "default": "none",
@@ -203,10 +204,11 @@
         {
           "flag": "--add-file-public-ssh-keys",
           "type": "string",
-          "valueName": "FILE",
+          "valueName": "<pathToPublicKeys>",
           "group": "Setup",
           "description": "A file on the host with public SSH keys. Root and the user both get them.",
-          "example": "/root/your-keys.pub"
+          "example": "/root/your-keys.pub",
+          "default": "none"
         },
         {
           "flag": "--add-github-user-public-ssh-keys",
@@ -222,7 +224,7 @@
         {
           "flag": "--add-url-public-ssh-keys",
           "type": "string",
-          "valueName": "URL",
+          "valueName": "<urlToPublicKeys>",
           "group": "Setup",
           "description": "The public SSH keys in a text file on the web, one per line. The address must start with https://. Root and the user both get them.",
           "default": "none",
@@ -241,7 +243,7 @@
         {
           "flag": "--add-private-ssh-key",
           "type": "string",
-          "valueName": "FILE",
+          "valueName": "<pathToPrivateKey>",
           "group": "Setup",
           "description": "Copies this private SSH key from the host to the user's ~/.ssh in the container, so the user can sign in to other places, such as GitHub. It does not let anyone log in to the container. Repeat it for a key of another type.",
           "default": "none",
@@ -260,7 +262,7 @@
         {
           "flag": "--timezone",
           "type": "string",
-          "valueName": "AREA/CITY",
+          "valueName": "<area>/<city>",
           "group": "Setup",
           "description": "The time zone.",
           "default": "the same as the host",
@@ -269,7 +271,7 @@
         {
           "flag": "--ssh-port",
           "type": "number",
-          "valueName": "PORT",
+          "valueName": "<sshPort>",
           "group": "Setup",
           "description": "The SSH port.",
           "default": 22,
@@ -295,7 +297,7 @@
         {
           "flag": "--skip",
           "type": "choice",
-          "valueName": "STEP",
+          "valueName": "<stepName>",
           "group": "Setup",
           "description": "Skips a step. Repeat it for more.",
           "repeatable": true,
@@ -307,12 +309,13 @@
             "login-messages",
             "quiet-messages",
             "auto-updates"
-          ]
+          ],
+          "default": "none"
         },
         {
           "flag": "--firewall-allow-ports",
           "type": "string",
-          "valueName": "PORT,PORT",
+          "valueName": "<port>,<port>",
           "group": "Setup",
           "description": "Also opens these ports in the firewall. A port is TCP, or UDP with /udp behind it. Needs the firewall step.",
           "default": "none",
@@ -322,7 +325,7 @@
         {
           "flag": "--fail2ban-never-ban",
           "type": "string",
-          "valueName": "ADDRESS",
+          "valueName": "<addressOrRange>",
           "group": "Setup",
           "description": "Fail2Ban never bans this address or range. Repeat it for more. Needs the fail2ban step.",
           "default": "none",
@@ -332,7 +335,7 @@
         {
           "flag": "--auto-updates-reboot-at",
           "type": "string",
-          "valueName": "HH:MM",
+          "valueName": "<hour>:<minute>",
           "group": "Setup",
           "description": "Restarts the container at this time when an update needs it. Needs the auto-updates step.",
           "default": "never",
@@ -374,7 +377,7 @@
         {
           "flag": "--node-version",
           "type": "string",
-          "valueName": "VERSION",
+          "valueName": "<nodeVersion>",
           "group": "Extras",
           "description": "The Node.js version. Needs --node, --pnpm or --pm2.",
           "default": "the newest long-term version",
@@ -424,16 +427,18 @@
         {
           "flag": "--git-name",
           "type": "string",
-          "valueName": "NAME",
+          "valueName": "<gitName>",
           "group": "Extras",
-          "description": "The name on the user's commits. With --github-user, the default is the name on that GitHub profile. Without it, Git is set up only when you give this and --git-email."
+          "description": "The name on the user's commits. With --github-user, the default is the name on that GitHub profile. Without it, Git is set up only when you give this and --git-email.",
+          "default": "the name of --github-user, or else none"
         },
         {
           "flag": "--git-email",
           "type": "string",
-          "valueName": "EMAIL",
+          "valueName": "<gitEmail>",
           "group": "Extras",
-          "description": "The email on the user's commits. With --github-user, the default is the public email of that GitHub account, or its noreply address. Without it, --git-name is needed too."
+          "description": "The email on the user's commits. With --github-user, the default is the public email of that GitHub account, or its noreply address. Without it, --git-name is needed too.",
+          "default": "the email of --github-user, or else none"
         },
         {
           "flag": "--git-use-github-ssh",
@@ -459,11 +464,24 @@
         {
           "flag": "--state-dir",
           "type": "string",
-          "valueName": "DIR",
+          "valueName": "<pathToStateFolder>",
           "group": "Run",
-          "description": "Writes the state files to DIR, on the host and, for the steps that run as root, inside the container. The new user's steps use that user's default folder.",
+          "description": "Writes the state files to <pathToStateFolder>, on the host and, for the steps that run as root, inside the container. The new user's steps use that user's default folder.",
           "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
-          "example": "/root/setup-logs"
+          "example": "/root/setup-logs",
+          "conflicts": [
+            "--no-state-file"
+          ]
+        },
+        {
+          "flag": "--no-state-file",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Leaves no state files or other logs, on the host or inside the container. If a run fails, there is then nothing to look at afterwards.",
+          "default": false,
+          "conflicts": [
+            "--state-dir"
+          ]
         }
       ]
     }

@@ -1,15 +1,15 @@
 #!/bin/sh
 # Updates the system, installs basic tools and turns on time sync.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/base-system.sh | sudo sh -s -- [--timezone AREA/CITY] [--defaults] [--verbose] [--state-dir DIR]
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/base-system.sh | sudo sh -s -- [--timezone <area>/<city>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.2.0'
+version='1.3.0'
 title='Base system setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Updates the system, installs basic tools and turns on time sync.'
-usage='base-system.sh [--timezone AREA/CITY] [--defaults] [--verbose] [--state-dir DIR] [--help]'
+usage='base-system.sh [--timezone <area>/<city>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 # The name in the log lines and of the state file.
 state_script='base-system'
@@ -81,6 +81,20 @@ apt_get() {
         -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" </dev/null
 }
 
+# Usage: install_tools PACKAGE... One at a time, so one that this system does not offer, such as htop on RHEL without EPEL,
+# does not stop the others or the script.
+install_tools() {
+    for tool in "$@"; do
+        if command -v apt-get >/dev/null 2>&1; then
+            apt_get install -y "$tool"
+        elif command -v dnf >/dev/null 2>&1; then
+            dnf install -y "$tool" </dev/null
+        else
+            pacman -S --needed --noconfirm "$tool" </dev/null
+        fi || warn "Could not install $tool. Going on without it."
+    done
+}
+
 check_timezone() {
     # Some systems leave their own current zone out of the list.
     [ -z "$1" ] || [ "$1" = "$current" ] || timedatectl list-timezones | grep -Fxq -e "$1" ||
@@ -98,11 +112,16 @@ main() {
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
+            --no-state-file) shift ;;
             *) fail "Unknown option: $1. Usage: $usage" ;;
         esac
     done
 
-    [ "$(id -u)" -eq 0 ] || fail "Run this script as root (use sudo)."
+    machine_start
+    machine_root
+    machine_packages "this script supports apt, dnf and pacman. None of them was found." apt-get dnf pacman
+    machine_end
+
     current=$(timedatectl show --property=Timezone --value || true)
     check_given check_timezone "$timezone"
     if [ -z "$timezone" ]; then
@@ -117,16 +136,19 @@ main() {
         apt_get update
         apt_get full-upgrade -y
         apt_get install -y sudo vim iputils-ping curl wget gnupg ca-certificates
+        dig_package=bind9-dnsutils
     elif command -v dnf >/dev/null 2>&1; then
         debug "Package manager: dnf."
         dnf upgrade --refresh -y </dev/null
         dnf install -y sudo vim-enhanced iputils curl wget gnupg2 ca-certificates </dev/null
-    elif command -v pacman >/dev/null 2>&1; then
+        dig_package=bind-utils
+    else
         debug "Package manager: pacman."
         pacman -Syu --needed --noconfirm sudo vim iputils curl wget gnupg ca-certificates </dev/null
-    else
-        fail "This script supports apt, dnf and pacman. None of them was found."
+        dig_package=bind
     fi
+    log "Installing more tools."
+    install_tools htop unzip jq rsync tmux "$dig_package"
 
     # A container takes its clock from the host.
     if systemd-detect-virt --container --quiet; then

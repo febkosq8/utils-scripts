@@ -16,6 +16,8 @@ Adds Febkosq8's public SSH keys to the current user's OpenSSH `authorized_keys` 
 
 Download and run the current script from `main`:
 
+**Run** - asks nothing.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh | sh
 ```
@@ -25,6 +27,8 @@ curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts
 - Prerequisites: Windows PowerShell 5.1 or later and Windows OpenSSH.
 
 Download and run the current script from `main`:
+
+**Run** - asks nothing.
 
 ```powershell
 irm "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.ps1" | iex

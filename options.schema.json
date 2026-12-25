@@ -43,7 +43,7 @@
           "enum": ["boolean", "string", "number", "choice"],
           "description": "boolean: the flag alone, no value. string, number, choice: the flag followed by one value."
         },
-        "valueName": { "type": "string", "description": "Placeholder for the value, such as NAME or PORT." },
+        "valueName": { "type": "string", "description": "Placeholder for the value, as the README and --help write it, such as <userName> or <port>,<port>." },
         "description": { "type": "string" },
         "group": { "type": "string", "description": "UI section heading, such as Container or Setup." },
         "default": { "description": "What the script uses when the option is left out. A string for a description such as 'next free ID'." },

@@ -5,11 +5,11 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.2.0'
+version='1.3.0'
 title='Quiet login messages setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Hides the Ubuntu welcome text at SSH login and the news that apt shows.'
-usage='quiet-messages.sh [--verbose] [--state-dir DIR] [--help]'
+usage='quiet-messages.sh [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 pam_file=/etc/pam.d/sshd
 
@@ -84,12 +84,15 @@ main() {
         case $1 in
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
+            --no-state-file) shift ;;
             *) fail "Unknown option: $1. Usage: $usage" ;;
         esac
     done
-    [ "$(id -u)" -eq 0 ] || fail "Run this script as root (use sudo)."
-    grep -Eq '^ID="?ubuntu"?$' /etc/os-release || fail "This script is for Ubuntu only."
-    debug "OS: $(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | tr -d '"')."
+
+    machine_start
+    machine_root
+    machine_ubuntu
+    machine_end
 
     if [ ! -f "$pam_file" ]; then
         warn "OpenSSH server is not installed. Skipping the welcome text."

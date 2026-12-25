@@ -1,26 +1,28 @@
 #!/bin/sh
 # Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh -s -- --user NAME [options] [--defaults] [--verbose] [--state-dir DIR]
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh -s -- --user <userName> [options] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # Run it as root on the Proxmox host. Every option is listed in the README next to this script.
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.3.0'
+version='1.4.0'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
-usage='ubuntu-container.sh --user NAME [--id ID] [--hostname NAME] [--ubuntu VERSION]
-  [--template-storage NAME] [--storage NAME] [--disk GB] [--cores N] [--memory MB] [--swap MB]
-  [--bridge NAME] [--vlan TAG] [--ip dhcp|ADDRESS/BITS] [--gateway ADDRESS] [--dns ADDRESS] [--privileged] [--start-on-boot|--no-start-on-boot]
-  [--github-user NAME_OR_URL] [--add-file-public-ssh-keys FILE] [--add-github-user-public-ssh-keys]
-  [--add-url-public-ssh-keys URL] [--add-febkosq8-public-ssh-keys]
-  [--add-private-ssh-key FILE] [--passwordless-sudo] [--timezone AREA/CITY] [--ssh-port PORT]
-  [--ssh-allow-root-login] [--ssh-allow-password-login] [--skip STEP]
-  [--firewall-allow-ports PORT,PORT] [--fail2ban-never-ban ADDRESS] [--auto-updates-reboot-at HH:MM]
-  [--tailscale] [--docker] [--docker-without-sudo] [--node] [--node-version VERSION] [--pnpm] [--pm2]
+usage='ubuntu-container.sh --user <userName> [--id <containerId>] [--hostname <hostName>] [--ubuntu <ubuntuVersion>]
+  [--template-storage <templateStorageName>] [--storage <diskStorageName>]
+  [--disk <sizeInGb>] [--cores <coreCount>] [--memory <sizeInMb>] [--swap <sizeInMb>]
+  [--bridge <bridgeName>] [--vlan <vlanTag>] [--ip dhcp|<address>/<bits>] [--gateway <gatewayAddress>]
+  [--dns <dnsAddress>] [--privileged] [--start-on-boot|--no-start-on-boot]
+  [--github-user <githubNameOrUrl>] [--add-file-public-ssh-keys <pathToPublicKeys>] [--add-github-user-public-ssh-keys]
+  [--add-url-public-ssh-keys <urlToPublicKeys>] [--add-febkosq8-public-ssh-keys]
+  [--add-private-ssh-key <pathToPrivateKey>] [--passwordless-sudo] [--timezone <area>/<city>] [--ssh-port <sshPort>]
+  [--ssh-allow-root-login] [--ssh-allow-password-login] [--skip <stepName>]
+  [--firewall-allow-ports <port>,<port>] [--fail2ban-never-ban <addressOrRange>] [--auto-updates-reboot-at <hour>:<minute>]
+  [--tailscale] [--docker] [--docker-without-sudo] [--node] [--node-version <nodeVersion>] [--pnpm] [--pm2]
   [--cloudflared] [--latest-git] [--zsh]
-  [--git-name NAME] [--git-email EMAIL] [--git-use-github-ssh] [--defaults] [--verbose] [--state-dir DIR] [--help]
+  [--git-name <gitName>] [--git-email <gitEmail>] [--git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
   --add-febkosq8-public-ssh-keys lets Febkosq8 log in as the user, with the SSH keys Febkosq8 owns.'
 
 base_url='https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup'
@@ -173,13 +175,13 @@ check_ip() {
     if [ "$1" = dhcp ]; then
         [ -z "$gateway" ] || echo "A gateway needs a fixed address, such as 192.168.1.50/24, not dhcp."
     elif ! is_ipv4 "${1%/*}" || ! in_range "${1##*/}" 1 32; then
-        printf 'Not a valid address: %s. Use ADDRESS/BITS, such as 192.168.1.50/24, or dhcp.\n' "$1"
+        printf 'Not a valid address: %s. Use <address>/<bits>, such as 192.168.1.50/24, or dhcp.\n' "$1"
     fi
 }
 
 check_gateway() {
     if [ -z "$1" ]; then
-        echo "A fixed address needs a gateway, such as 192.168.1.1. The option is --gateway ADDRESS."
+        echo "A fixed address needs a gateway, such as 192.168.1.1. The option is --gateway <gatewayAddress>."
     elif ! is_ipv4 "$1"; then
         printf 'Not a valid gateway: %s. Use an address such as 192.168.1.1.\n' "$1"
     elif [ "$1" = "${ip%/*}" ]; then
@@ -193,7 +195,7 @@ check_dns() {
 
 check_user() {
     if [ -z "$1" ]; then
-        echo "Give the user to create, such as alex. The option is --user NAME."
+        echo "Give the user to create, such as alex. The option is --user <userName>."
     elif [ "$1" = root ]; then
         echo "Choose a user other than root."
     elif ! printf '%s\n' "$1" | grep -Eq '^[a-z_][a-z0-9_-]{0,31}$'; then
@@ -205,7 +207,7 @@ check_user() {
 check_unused() {
     [ "$docker_no_sudo" -eq 0 ] || [ "$docker" -eq 1 ] || fail "--docker-without-sudo needs Docker. The option is --docker."
     [ -z "$node_version" ] || [ "$node" -eq 1 ] || fail "--node-version needs Node.js. The option is --node."
-    [ "$github_ssh" -eq 0 ] || [ -n "$git_name" ] || fail "--git-use-github-ssh needs Git. The options are --git-name NAME and --git-email EMAIL, or --github-user NAME."
+    [ "$github_ssh" -eq 0 ] || [ -n "$git_name" ] || fail "--git-use-github-ssh needs Git. The options are --git-name <gitName> and --git-email <gitEmail>, or --github-user <githubNameOrUrl>."
     [ -z "$open_ports" ] || ! skipped firewall || fail "--firewall-allow-ports needs the firewall step."
     [ -z "$never_ban" ] || ! skipped fail2ban || fail "--fail2ban-never-ban needs the fail2ban step."
     [ -z "$reboot_at" ] || ! skipped auto-updates || fail "--auto-updates-reboot-at needs the auto-updates step."
@@ -246,11 +248,11 @@ check_key_file() {
 check_sources() {
     ! skipped harden-ssh || return 0
     if [ -z "$1$key_file$github$url" ] && [ "$add_febkosq8_ssh_keys" != 1 ]; then
-        printf 'With harden-ssh, %s needs an SSH key. Choose where it comes from. The options are --add-file-public-ssh-keys FILE, --github-user NAME with --add-github-user-public-ssh-keys, --add-url-public-ssh-keys URL and --add-febkosq8-public-ssh-keys, or --skip harden-ssh.\n' "$user"
+        printf 'With harden-ssh, %s needs an SSH key. Choose where it comes from. The options are --add-file-public-ssh-keys <pathToPublicKeys>, --github-user <githubNameOrUrl> with --add-github-user-public-ssh-keys, --add-url-public-ssh-keys <urlToPublicKeys> and --add-febkosq8-public-ssh-keys, or --skip harden-ssh.\n' "$user"
     elif [ "$allow_root" = 1 ] && [ -z "$key_file$github$url" ]; then
         case " $1 " in
             *' file '*|*' github '*|*' url '*) ;;
-            *) echo "With --ssh-allow-root-login, root needs an SSH key. The options are --add-file-public-ssh-keys FILE, --github-user NAME with --add-github-user-public-ssh-keys and --add-url-public-ssh-keys URL." ;;
+            *) echo "With --ssh-allow-root-login, root needs an SSH key. The options are --add-file-public-ssh-keys <pathToPublicKeys>, --github-user <githubNameOrUrl> with --add-github-user-public-ssh-keys and --add-url-public-ssh-keys <urlToPublicKeys>." ;;
         esac
     fi
 }
@@ -265,12 +267,12 @@ check_ssh_port() {
 }
 
 check_git_name() {
-    [ -n "$1" ] || [ -z "$git_email" ] || echo "Git needs a name too. The option is --git-name NAME."
+    [ -n "$1" ] || [ -z "$git_email" ] || echo "Git needs a name too. The option is --git-name <gitName>."
 }
 
 check_git_email() {
     if [ -z "$1" ]; then
-        echo "Git needs an email too. The option is --git-email EMAIL."
+        echo "Git needs an email too. The option is --git-email <gitEmail>."
     elif ! printf '%s\n' "$1" | grep -Eq '^[^@[:space:]]+@[^@[:space:]]+$'; then
         printf 'Not an email address: %s. Use one such as you@example.com.\n' "$1"
     fi
@@ -327,6 +329,7 @@ root_step() {
     shift
     [ "$verbose" -eq 0 ] || set -- "$@" --verbose
     [ -z "$state_given_dir" ] || set -- "$@" --state-dir "$state_given_dir"
+    [ "$state_off" -eq 0 ] || set -- "$@" --no-state-file
     # shellcheck disable=SC2016 # The container's shell expands these.
     in_container sh -c 'f=$(mktemp) || exit 1
 curl -fsSL "$1" -o "$f" || { rm -f "$f"; echo "Could not download $1" >&2; exit 1; }
@@ -345,6 +348,7 @@ user_step() {
     step_t0=$(date +%s)
     shift
     [ "$verbose" -eq 0 ] || set -- "$@" --verbose
+    [ "$state_off" -eq 0 ] || set -- "$@" --no-state-file
     # No --state-dir here, as root owns that folder. The user's steps use the user's default folder.
     user_state=$user_home/.local/state/febkosq8-utils-scripts
     # The step may call sudo with no one there to type a password, so allow it until the step ends.
@@ -423,6 +427,7 @@ EOF
     [ "$github_ssh" -eq 0 ] || set -- "$@" --git-use-github-ssh
     [ "$verbose" -eq 0 ] || set -- "$@" --verbose
     [ -z "$state_given_dir" ] || set -- "$@" --state-dir "$state_given_dir"
+    [ "$state_off" -eq 0 ] || set -- "$@" --no-state-file
     # The Notes box fits about 68 characters, and one longer line makes the whole note wider than the box.
     # So the address is split too. Its next lines start at the left edge, as a space there would break it.
     printf 'curl -fsSL %s/\\\n%s/\\\nproxmox/ubuntu-container.sh | sh -s --' \
@@ -522,10 +527,12 @@ note_text() {
     } | note_fold 'What was set up'
     # shellcheck disable=SC2016 # The backticks are Markdown.
     printf '```sh\n%s\n```\n' "$(rerun_command)" | note_fold 'Make another one like it'
+    container_state="<samp>$(note_html "${state_given_dir:-$root_state}")</samp>${user_state:+<br><samp>$(note_html "$user_state")</samp>}"
+    [ "$state_off" -eq 0 ] || container_state='<samp>none</samp>'
     {
         printf '<table width="100%%">\n'
         note_row 'On the host' "<samp>$(note_html "${state_file:-none}")</samp>"
-        note_row 'In the container' "<samp>$(note_html "${state_given_dir:-$root_state}")</samp>${user_state:+<br><samp>$(note_html "$user_state")</samp>}"
+        note_row 'In the container' "$container_state"
         printf '</table>\n'
     } | note_fold 'Log files'
     # A div has no gap below it, so the closed note fits the box without scrolling.
@@ -623,6 +630,7 @@ main() {
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
+            --no-state-file) shift ;;
             *)
                 # The unknown option can then be a line of the key.
                 [ "$mask_on" -eq 0 ] || fail "The value of --add-private-ssh-key is not a file."
@@ -630,27 +638,60 @@ main() {
         esac
     done
 
-    [ "$(id -u)" -eq 0 ] || fail "Run this script as root on the Proxmox host."
-    for tool in pct pveam pvesm pvesh; do
-        command -v "$tool" >/dev/null 2>&1 || fail "$tool is missing. Run this script on a Proxmox host."
-    done
+    machine_start
+    machine_root "on the Proxmox host"
+    if [ "$machine_ok" -eq 1 ]; then
+        machine_check "is this a Proxmox host"
+        missing=
+        for tool in pct pveam pvesm pvesh; do
+            command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+        done
+        if [ -z "$missing" ]; then
+            machine_passed "this is a Proxmox host, with pct, pveam, pvesm and pvesh."
+        else
+            machine_failed "missing:$missing. Run this script on a Proxmox host."
+        fi
+    fi
+    # The other checks need these tools.
+    if [ "$machine_ok" -eq 1 ]; then
+        machine_check "which Ubuntu templates does Proxmox have"
+        pveam update >/dev/null 2>&1 || warn "Could not update the template list. Using the list from before."
+        available=$(pveam available --section system | awk '{ print $2 }' | grep -E '^ubuntu-[0-9]+\.[0-9]+-standard_' || true)
+        versions=$(printf '%s\n' "$available" | sed -E 's/^ubuntu-([0-9.]+)-.*/\1/' | sort -un)
+        if [ -n "$available" ]; then
+            machine_passed "Ubuntu templates: $(one_line "$versions")."
+        else
+            machine_failed "Proxmox lists no Ubuntu templates. Check that this host can reach the internet."
+        fi
+        machine_check "which storages can hold templates"
+        template_storages=$(storages vztmpl)
+        if [ -n "$template_storages" ]; then
+            machine_passed "storages for templates: $(one_line "$template_storages")."
+        else
+            machine_failed "no active storage can hold container templates."
+        fi
+        machine_check "which storages can hold container disks"
+        disk_storages=$(storages rootdir)
+        if [ -n "$disk_storages" ]; then
+            machine_passed "storages for container disks: $(one_line "$disk_storages")."
+        else
+            machine_failed "no active storage can hold container disks."
+        fi
+        machine_check "which network bridges are there"
+        bridges=$(bridges_list)
+        if [ -n "$bridges" ]; then
+            machine_passed "network bridges: $(one_line "$bridges")."
+        else
+            machine_failed "this host has no network bridge."
+        fi
+    fi
+    machine_end
 
-    log "Reading the Proxmox host."
-    pveam update >/dev/null 2>&1 || warn "Could not update the template list. Using the list from before."
-    available=$(pveam available --section system | awk '{ print $2 }' | grep -E '^ubuntu-[0-9]+\.[0-9]+-standard_' || true)
-    [ -n "$available" ] || fail "Proxmox lists no Ubuntu templates. Check that this host can reach the internet."
-    versions=$(printf '%s\n' "$available" | sed -E 's/^ubuntu-([0-9.]+)-.*/\1/' | sort -un)
     # The newest long-term version: an even year with .04.
     newest_lts=$(printf '%s\n' "$versions" | awk -F. '$1 % 2 == 0 && $2 == "04"' | tail -n 1)
-    # A new random host name each run, such as ubuntu-k3f9.
-    # Reads exactly 4 bytes: an endless tr </dev/urandom | head pipe can hang when SIGPIPE is ignored.
-    default_hostname="ubuntu-$(od -An -N4 -tu1 /dev/urandom | awk '{ for (i = 1; i <= NF; i++) printf "%s", substr("abcdefghijklmnopqrstuvwxyz0123456789", $i % 36 + 1, 1) }')"
-    template_storages=$(storages vztmpl)
-    disk_storages=$(storages rootdir)
-    [ -n "$template_storages" ] || fail "No active storage can hold container templates."
-    [ -n "$disk_storages" ] || fail "No active storage can hold container disks."
-    bridges=$(bridges_list)
-    [ -n "$bridges" ] || fail "This host has no network bridge."
+    # A new random host name each run, such as ubuntu-k3f9x2ab.
+    # Reads exactly 8 bytes: an endless tr </dev/urandom | head pipe can hang when SIGPIPE is ignored.
+    default_hostname="ubuntu-$(od -An -N8 -tu1 /dev/urandom | awk '{ for (i = 1; i <= NF; i++) printf "%s", substr("abcdefghijklmnopqrstuvwxyz0123456789", $i % 36 + 1, 1) }')"
     host_timezone=$(timedatectl show --property=Timezone --value 2>/dev/null || true)
 
     # The options, before any question.
@@ -686,7 +727,7 @@ main() {
         github_fetch "$github_user"
         [ -z "$problem" ] || fail "$problem"
     elif [ "$add_github" -eq 1 ] && ! can_ask; then
-        fail "--add-github-user-public-ssh-keys needs an account. The option is --github-user NAME_OR_URL."
+        fail "--add-github-user-public-ssh-keys needs an account. The option is --github-user <githubNameOrUrl>."
     fi
     if [ -n "$url_from" ]; then
         url_fetch "$url_from"
@@ -705,7 +746,7 @@ main() {
     [ -n "$swap" ] || { ask "Swap in MB. 0 for none" 512 check_swap; swap=$answer; }
     [ -n "$bridge" ] || { choose "Network bridge" "$(pick_default "$bridges" vmbr0)" "$bridges"; bridge=$answer; }
     [ -n "$vlan" ] || { ask "VLAN tag. Leave empty for none" '' check_vlan; vlan=$answer; }
-    [ -n "$ip" ] || { ask "IP address as ADDRESS/BITS, or dhcp" dhcp check_ip; ip=$answer; }
+    [ -n "$ip" ] || { ask "IP address as <address>/<bits>, or dhcp" dhcp check_ip; ip=$answer; }
     [ "$ip" = dhcp ] || [ -n "$gateway" ] || { ask "Gateway address" '' check_gateway; gateway=$answer; }
     [ -n "$privileged" ] || { ask_yes "Make it a privileged container? Root inside is then root on this host" n; privileged=$answer; }
     [ -n "$onboot" ] || { ask_yes "Start it when Proxmox starts?" y; onboot=$answer; }
@@ -1036,8 +1077,8 @@ main() {
     write_note finished
     success "Container $id is ready at ${address:-an unknown address}."
     log "Open a shell from this host: pct enter $id"
-    skipped harden-ssh || log "Log in over SSH: ssh -p $ssh_port $user@${address:-ADDRESS}"
-    log "State files of the steps, inside the container: ${state_given_dir:-$root_state}${user_state:+ and $user_state}"
+    skipped harden-ssh || log "Log in over SSH: ssh -p $ssh_port $user@${address:-<address>}"
+    [ "$state_off" -eq 1 ] || log "State files of the steps, inside the container: ${state_given_dir:-$root_state}${user_state:+ and $user_state}"
 }
 
 main "$@"

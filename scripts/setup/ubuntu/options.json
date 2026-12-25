@@ -26,7 +26,7 @@
         {
           "flag": "--auto-updates-reboot-at",
           "type": "string",
-          "valueName": "HH:MM",
+          "valueName": "<hour>:<minute>",
           "group": "Updates",
           "description": "Restarts the server at this time when an update needs it.",
           "default": "never",
@@ -50,11 +50,24 @@
         {
           "flag": "--state-dir",
           "type": "string",
-          "valueName": "DIR",
+          "valueName": "<pathToStateFolder>",
           "group": "Run",
-          "description": "Writes the state file of this run to DIR.",
+          "description": "Writes the state file of this run to <pathToStateFolder>.",
           "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
-          "example": "/root/setup-logs"
+          "example": "/root/setup-logs",
+          "conflicts": [
+            "--no-state-file"
+          ]
+        },
+        {
+          "flag": "--no-state-file",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Leaves no state file or other log on this machine. If a run fails, there is then nothing to look at afterwards.",
+          "default": false,
+          "conflicts": [
+            "--state-dir"
+          ]
         }
       ]
     },
@@ -85,11 +98,24 @@
         {
           "flag": "--state-dir",
           "type": "string",
-          "valueName": "DIR",
+          "valueName": "<pathToStateFolder>",
           "group": "Run",
-          "description": "Writes the state file of this run to DIR.",
+          "description": "Writes the state file of this run to <pathToStateFolder>.",
           "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
-          "example": "/root/setup-logs"
+          "example": "/root/setup-logs",
+          "conflicts": [
+            "--no-state-file"
+          ]
+        },
+        {
+          "flag": "--no-state-file",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Leaves no state file or other log on this machine. If a run fails, there is then nothing to look at afterwards.",
+          "default": false,
+          "conflicts": [
+            "--state-dir"
+          ]
         }
       ]
     },
@@ -120,11 +146,24 @@
         {
           "flag": "--state-dir",
           "type": "string",
-          "valueName": "DIR",
+          "valueName": "<pathToStateFolder>",
           "group": "Run",
-          "description": "Writes the state file of this run to DIR.",
+          "description": "Writes the state file of this run to <pathToStateFolder>.",
           "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
-          "example": "/root/setup-logs"
+          "example": "/root/setup-logs",
+          "conflicts": [
+            "--no-state-file"
+          ]
+        },
+        {
+          "flag": "--no-state-file",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Leaves no state file or other log on this machine. If a run fails, there is then nothing to look at afterwards.",
+          "default": false,
+          "conflicts": [
+            "--state-dir"
+          ]
         }
       ]
     }

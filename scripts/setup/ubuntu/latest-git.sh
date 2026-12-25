@@ -5,11 +5,11 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.2.0'
+version='1.3.0'
 title='Latest Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs the newest Git from the Git team'\''s own Ubuntu package source (PPA).'
-usage='latest-git.sh [--verbose] [--state-dir DIR] [--help]'
+usage='latest-git.sh [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 # The name in the log lines and of the state file.
 state_script='latest-git'
@@ -82,12 +82,15 @@ main() {
         case $1 in
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
+            --no-state-file) shift ;;
             *) fail "Unknown option: $1. Usage: $usage" ;;
         esac
     done
-    [ "$(id -u)" -eq 0 ] || fail "Run this script as root (use sudo)."
-    grep -Eq '^ID="?ubuntu"?$' /etc/os-release || fail "This script is for Ubuntu only."
-    debug "OS: $(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | tr -d '"')."
+
+    machine_start
+    machine_root
+    machine_ubuntu
+    machine_end
 
     export DEBIAN_FRONTEND=noninteractive
     apt-get update </dev/null

@@ -37,21 +37,23 @@ The setup scripts share code in [`scripts/setup/shared/`](./scripts/setup/shared
 
 The setup scripts have tests in `tests/`. They run copies of the scripts in a temp folder with fake system commands, so they change nothing on your machine. They work on macOS and Linux, and need `bash`, `dash`, `python3`, `ssh-keygen` and `sshd`.
 
-Run every case:
+**All cases**
 
 ```sh
 bash tests/run.sh
 ```
 
-Run only the cases for one script, named without the `.sh`:
+**One script** - only its cases. Replace `<scriptName>`, with the brackets, by its name without `.sh`, such as `firewall`.
 
 ```sh
-bash tests/run.sh firewall
+bash tests/run.sh <scriptName>
 ```
 
 Both show every case by name, the output of each failed one, and a table per script.
 
 GitHub Actions runs the same cases on every push to `main` and on every pull request, split into steps by topic. The steps are listed in `STEPS` in `tests/lib/run.py`. Add a new script there and give it cases in `tests/cases.sh`, or the run fails. To check that nothing is left out:
+
+**Check the steps**
 
 ```sh
 bash tests/run.sh --check-steps

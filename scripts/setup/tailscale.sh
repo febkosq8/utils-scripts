@@ -1,15 +1,15 @@
 #!/bin/sh
 # Installs Tailscale, signs in and turns on automatic updates. It can also share networks or act as an exit node.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/tailscale.sh | sudo sh -s -- [--tailscale-routes RANGE,RANGE] [--tailscale-exit-node] [--tailscale-accept-routes] [--defaults] [--verbose] [--state-dir DIR]
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/tailscale.sh | sudo sh -s -- [--tailscale-routes <networkRange>,<networkRange>] [--tailscale-exit-node] [--tailscale-accept-routes] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.3.0'
+version='1.4.0'
 title='Tailscale setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Tailscale, signs in and turns on automatic updates. It can also share networks or act as an exit node.'
-usage='tailscale.sh [--tailscale-routes RANGE,RANGE] [--tailscale-exit-node] [--tailscale-accept-routes] [--defaults] [--verbose] [--state-dir DIR] [--help]'
+usage='tailscale.sh [--tailscale-routes <networkRange>,<networkRange>] [--tailscale-exit-node] [--tailscale-accept-routes] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 # The name in the log lines and of the state file.
 state_script='tailscale'
@@ -103,19 +103,28 @@ main() {
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
+            --no-state-file) shift ;;
             *) fail "Unknown option: $1. Usage: $usage" ;;
         esac
     done
 
-    [ "$(id -u)" -eq 0 ] || fail "Run this script as root (use sudo)."
+    machine_start
+    machine_root
+    machine_check "can Tailscale make its network device"
+    if ! systemd-detect-virt --container --quiet; then
+        machine_passed "this is not a container, so it needs no /dev/net/tun from a host."
+    elif [ -c /dev/net/tun ]; then
+        machine_passed "this container has /dev/net/tun."
+    else
+        machine_failed "this container has no /dev/net/tun. In Proxmox, add it under Resources > Add > Device Passthrough, then restart the container."
+    fi
+    machine_end
+
     check_given check_routes "$routes"
     [ -n "$routes" ] || { ask "Networks to share, separated by commas. Leave empty for none" '' check_routes; routes=$answer; }
     [ -n "$exit_node" ] || { ask_yes "Offer this device as an exit node?" n; exit_node=$answer; }
     [ -n "$accept_routes" ] || { ask_yes "Use networks shared by your other devices?" n; accept_routes=$answer; }
     debug "Routes: ${routes:-none}. Exit node: $exit_node. Accept routes: $accept_routes."
-    if systemd-detect-virt --container --quiet && [ ! -c /dev/net/tun ]; then
-        fail "This container has no /dev/net/tun. In Proxmox, add it under Resources > Add > Device Passthrough, then restart the container."
-    fi
 
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0

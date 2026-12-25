@@ -5,11 +5,11 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.2.0'
+version='1.3.0'
 title='VS Code setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Visual Studio Code from Microsoft'\''s package source.'
-usage='vscode.sh [--verbose] [--state-dir DIR] [--help]'
+usage='vscode.sh [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 key_url='https://packages.microsoft.com/keys/microsoft.asc'
 
@@ -84,10 +84,15 @@ main() {
         case $1 in
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
+            --no-state-file) shift ;;
             *) fail "Unknown option: $1. Usage: $usage" ;;
         esac
     done
-    [ "$(id -u)" -eq 0 ] || fail "Run this script as root (use sudo)."
+
+    machine_start
+    machine_root
+    machine_packages "Microsoft only offers packages for apt and dnf systems." apt-get dnf
+    machine_end
 
     if command -v apt-get >/dev/null 2>&1; then
         debug "Package manager: apt-get."
@@ -108,7 +113,7 @@ EOF
         echo 'code code/add-microsoft-repo boolean false' | debconf-set-selections
         DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
         DEBIAN_FRONTEND=noninteractive apt-get install -y code </dev/null
-    elif command -v dnf >/dev/null 2>&1; then
+    else
         debug "Package manager: dnf."
         cat > /etc/yum.repos.d/vscode.repo <<EOF
 [code]
@@ -120,8 +125,6 @@ gpgkey=$key_url
 EOF
         debug "Wrote /etc/yum.repos.d/vscode.repo."
         dnf install -y code </dev/null
-    else
-        fail "Microsoft only offers packages for apt and dnf systems."
     fi
     warn "To reach this computer from a browser, run as your own user: code tunnel"
 }

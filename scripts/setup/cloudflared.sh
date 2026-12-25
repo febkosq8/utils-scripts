@@ -5,11 +5,11 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.2.0'
+version='1.3.0'
 title='Cloudflare Tunnel setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs cloudflared, the Cloudflare Tunnel program. It does not create or start a tunnel.'
-usage='cloudflared.sh [--verbose] [--state-dir DIR] [--help]'
+usage='cloudflared.sh [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 # The name in the log lines and of the state file.
 state_script='cloudflared'
@@ -82,10 +82,15 @@ main() {
         case $1 in
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
+            --no-state-file) shift ;;
             *) fail "Unknown option: $1. Usage: $usage" ;;
         esac
     done
-    [ "$(id -u)" -eq 0 ] || fail "Run this script as root (use sudo)."
+
+    machine_start
+    machine_root
+    machine_packages "this script supports apt, dnf and pacman. None of them was found." apt-get dnf pacman
+    machine_end
 
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
@@ -105,11 +110,9 @@ main() {
         install -m 644 "$work_dir/repo" /etc/yum.repos.d/cloudflared.repo
         debug "Wrote /etc/yum.repos.d/cloudflared.repo."
         dnf install -y cloudflared </dev/null
-    elif command -v pacman >/dev/null 2>&1; then
+    else
         debug "Package manager: pacman."
         pacman -S --needed --noconfirm cloudflared </dev/null
-    else
-        fail "This script supports apt, dnf and pacman. None of them was found."
     fi
     success "Installed: $(cloudflared --version)"
     warn "To sign in, run: cloudflared tunnel login"
