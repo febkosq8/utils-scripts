@@ -6,18 +6,19 @@ This folder has one small script for each step of setting up a Linux system. Run
 
 They work on systems that use systemd and `apt`, `dnf` or `pacman`, such as Debian, Ubuntu, Kali, Proxmox, Fedora and Arch. Scripts that only make sense on Ubuntu are in [Ubuntu](./ubuntu/README.md). To create an Ubuntu container on Proxmox and run all of this inside it, see [Proxmox](./proxmox/README.md).
 
-You can run a script again. It updates its own settings and leaves the rest alone.
+> [!TIP]
+> You can run a script again. It updates its own settings and leaves the rest alone.
 
 ## Options
 
-Every setting has an option. The script asks about each one you leave out, and Enter picks the default. It checks each answer at once, and asks again if something is wrong.
+Every setting has an option. The script checks each answer at once, and asks again if something is wrong.
 
-In the commands and tables below, replace the parts in `< >`, with the brackets, by your own values.
-
-- A numbered list takes the number of one entry.
-- A checkbox list takes several. The arrow keys move, Space ticks and Enter accepts. On a simple terminal you type the numbers instead.
-
-To set options, add `-s --` and the options to the end of the command:
+> [!TIP]
+> - The script asks about each option you leave out. Enter picks the default.
+> - A numbered list takes the number of one entry.
+> - A checkbox list takes several. The arrow keys move, Space ticks and Enter accepts. On a simple terminal you type the numbers instead.
+> - To set options, add `-s --` and the options to the end of the command.
+> - Replace the parts in `< >`, with the brackets, by your own values.
 
 **With options** - asks only for what is missing.
 
@@ -29,18 +30,32 @@ curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts
 
 Before it asks or changes anything, a script checks the machine and shows each check. If one fails, it stops there.
 
-Every script also takes these options:
+These options are shared:
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--verbose` | Also shows DEBUG lines. They always go into the state file. | Off |
+| `--defaults` | Skips the questions and uses the defaults. Only for scripts that ask something. | Off |
+| `-h`, `--help` | Shows the script name, version and options, then stops. | Off |
+
+## Log options
+
+Every script takes these:
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--verbose` | Shows more detail on screen, such as when each check starts and ends. The state file always has it. | Off |
 | `--state-dir <pathToStateFolder>` | Writes the state file to `<pathToStateFolder>`. A new folder is open only to you. A folder that already exists keeps its permissions, so pick one that no other user controls. | `/var/log/febkosq8-utils-scripts` as root, `~/.local/state/febkosq8-utils-scripts` as a user |
 | `--no-state-file` | Leaves no state file or other log on this machine. If a run fails, there is then nothing to look at afterwards. Cannot be used with `--state-dir`. | Off |
-| `-h`, `--help` | Shows the script name, version and options, then stops. | Off |
+
+**With more detail** - shows more on screen, here for Base system.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/base-system.sh | sudo sh -s -- --verbose
+```
 
 ## Shared files
 
-Code that several scripts need is in [`shared/`](./shared). A script first downloads the files it needs from this repository into a private temp folder, loads them and deletes them. If one is missing or incomplete, the script stops before it asks or changes anything. So every script needs `curl` and access to GitHub.
+Code that several scripts need is in [`shared/`](./shared). A script first downloads the files it needs from this repository into a private temp folder, loads them and deletes them. If one is missing or incomplete, the script stops before it asks or changes anything.
 
 ## State files
 
@@ -69,7 +84,8 @@ Unless you give `--no-state-file`, each run writes a state file with everything 
 | 13 | [VS Code](#vs-code) | Code editor | root |
 | 14 | [Remote desktop](#remote-desktop) | Open the desktop from another computer | root |
 
-The commands need `curl` and `sudo`. If you are logged in as root and `sudo` is missing, leave the word `sudo` out.
+> [!IMPORTANT]
+> The commands need `curl`, `sudo` and access to GitHub. If you are logged in as root and `sudo` is missing, leave the word `sudo` out.
 
 ## Base System
 
@@ -104,9 +120,12 @@ Creates the user, or updates it if it exists. The user can use `sudo` and read s
 | `--add-url-public-ssh-keys <urlToPublicKeys>` | Also accept the public SSH keys in a text file on the web, one per line. The address must start with `https://`. | None |
 | `--add-febkosq8-public-ssh-keys` | Also accept Febkosq8's own public SSH keys, using the [SSH key setup](../ssh/README.md). Febkosq8 can then log in as this user. | Off |
 | `--add-private-ssh-key <pathToPrivateKey>` | Copies this private SSH key to the user's `~/.ssh`, so the user can sign in to other places, such as GitHub. Repeat it for a key of another type. | None |
-| `--passwordless-sudo` | `sudo` never asks for a password. Any program this user runs can then become root. | Off |
+| `--passwordless-sudo` | `sudo` never asks for a password. | Off |
 
-Public keys let someone log in here. The private key lets your user log in elsewhere. The private key is saved under the usual name for its type, such as `id_ed25519`, so there can be one of each type. The script stops if another key has that name. Anyone with root on this system can read it.
+Public keys let someone log in here. The private key lets your user log in elsewhere. The private key is saved under the usual name for its type, such as `id_ed25519`, so there can be one of each type. The script stops if another key has that name.
+
+> [!WARNING]
+> Anyone with root on this system can read the private key. With `--passwordless-sudo`, any program this user runs can become root.
 
 Without the option, the script offers to list the private keys in the `~/.ssh` of root and the login users, by path and public key. A key that can log in to this system as root is left out. If you give such a key yourself, you get a warning. A key with a passphrase is checked only as far as possible without that passphrase.
 
@@ -118,11 +137,17 @@ To take the keys from a file on the web:
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh | sudo sh -s -- --user <userName> --add-url-public-ssh-keys <urlToPublicKeys>
 ```
 
-Whoever owns the GitHub account, or controls the address when the script runs, decides who can log in. So check them first. The script shows the fingerprint of each key and asks before it adds them. With the options above it does not ask. Only plain public keys are used. Lines with anything in front of the key are left out.
+> [!CAUTION]
+> Whoever owns the GitHub account, or controls the web address when the script runs, decides who can log in. So check them first.
+
+The script shows the fingerprint of each key and asks before it adds them. With the options above it does not ask. Only plain public keys are used. Lines with anything in front of the key are left out.
 
 The keys from GitHub and from an address each sit in their own marked block, and running the script again replaces only that block. If they cannot be read, nothing changes. The log keeps the address, so do not use one with a secret in it.
 
-The script does not delete the old default user. First log in as the new user from another terminal and check that `sudo` works. Then run this with the old name, such as `ubuntu`:
+The script does not delete the old default user. To do that, run the command below with the old name, such as `ubuntu`.
+
+> [!CAUTION]
+> First log in as the new user from another terminal and check that `sudo` works. Otherwise you can lock yourself out.
 
 **Remove** - deletes the old default user.
 
@@ -146,7 +171,10 @@ Installs Git if it is missing, and sets your name and email.
 | `--git-name <gitName>` | The name on your commits. | The GitHub account's with `--github-user`, or else your current Git name. Required without either |
 | `--git-email <gitEmail>` | The email on your commits. | The GitHub account's with `--github-user`, or else your current Git email. Required without either |
 | `--git-gpg-signing-key <gpgKeyId>` | Signs every commit with this GPG key. Import the key first with `gpg --import <pathToGpgKey>`. | None |
-| `--git-use-github-ssh` | Uses SSH for every GitHub address, even ones that start with `https://`. This system then needs an SSH key that GitHub knows. | Off |
+| `--git-use-github-ssh` | Uses SSH for every GitHub address, even ones that start with `https://`. | Off |
+
+> [!IMPORTANT]
+> With `--git-use-github-ssh`, this system needs an SSH key that GitHub knows.
 
 `--git-name` and `--git-email` replace what the GitHub account has.
 
@@ -168,9 +196,13 @@ Installs Tailscale, prints a sign-in link and turns on automatic updates.
 
 Shared networks and exit nodes also need your approval in the [Tailscale admin console](https://login.tailscale.com/admin/machines).
 
-A Proxmox container needs `/dev/net/tun` first. In Proxmox, open the container, then **Resources** > **Add** > **Device Passthrough**, and enter `/dev/net/tun`.
+> [!IMPORTANT]
+> A Proxmox container needs `/dev/net/tun` first. In Proxmox, open the container, then **Resources** > **Add** > **Device Passthrough**, and enter `/dev/net/tun`.
 
 ## Harden SSH
+
+> [!CAUTION]
+> Keep your session open and test from a new terminal, or you can lock yourself out. If your cloud provider has its own firewall, open the port there first, because the script cannot see that one.
 
 **Interactive mode** - asks for the settings.
 
@@ -185,17 +217,21 @@ Moves SSH to your port, and turns off root logins and password logins, unless yo
 | `--ssh-port <sshPort>` | The SSH port. | None, required |
 | `--user <userName>` | A user who may log in. Repeat it for more users. | None, required. The list starts with the user who ran `sudo` ticked |
 | `--ssh-allow-root-login` | Root can log in too, with an SSH key. With `--ssh-allow-password-login`, a password also works. | Off |
-| `--ssh-allow-password-login` | Users can log in with a password too. Anyone who can reach the SSH port can then try passwords. | Off |
+| `--ssh-allow-password-login` | Users can log in with a password too. | Off |
 
-Both are off by default, and running the script again without them turns them off again.
+> [!CAUTION]
+> With `--ssh-allow-password-login`, anyone who can reach the SSH port can try passwords.
+
+Root logins and password logins are off by default, and running the script again without these options turns them off again.
 
 The script stops before changing anything if a user has no SSH key, or if a firewall on the system blocks the port. If SSH does not come back on the new port, it puts the old settings back. With `--ssh-allow-password-login`, a user with a password needs no key.
 
-If your cloud provider has its own firewall, open the port there first. The script cannot see that one.
-
-Keep your session open and test from a new terminal. The settings are in `/etc/ssh/sshd_config.d/00-harden-ssh.conf`.
+The settings are in `/etc/ssh/sshd_config.d/00-harden-ssh.conf`.
 
 ## Firewall
+
+> [!CAUTION]
+> Keep your session open and test SSH from a new terminal. The wrong interface can lock you out.
 
 **Interactive mode** - asks for the settings.
 
@@ -219,7 +255,8 @@ Running it again replaces the rules it added before, so an old port or interface
 sudo ufw allow in on vmbr0 to any port 8006 proto tcp comment 'Proxmox dashboard'
 ```
 
-UFW does not block ports that Docker containers publish.
+> [!WARNING]
+> UFW does not block ports that Docker containers publish.
 
 ## Fail2Ban
 
@@ -237,7 +274,8 @@ Bans an address after too many failed SSH logins. By default that is one hour, a
 | `--fail2ban-ban-after-failed-logins <failedLoginCount>` | Ban after this many failed logins. | `3` |
 | `--fail2ban-ban-duration <banDuration>` | How long a ban lasts, such as `30m`, `1h` or `7d`. | `1h` |
 
-[Harden SSH](#harden-ssh) also makes SSH end a connection after 3 wrong tries. That is a separate limit, and it bans no one.
+> [!NOTE]
+> [Harden SSH](#harden-ssh) also makes SSH end a connection after 3 wrong tries. That is a separate limit, and it bans no one.
 
 ## Shell Profile
 
@@ -266,7 +304,10 @@ Installs and starts Docker.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--user <userName>` | Lets this user run Docker without `sudo`. This gives them the same power as root. | None |
+| `--user <userName>` | Lets this user run Docker without `sudo`. | None |
+
+> [!WARNING]
+> Running Docker without `sudo` gives this user the same power as root.
 
 ## Node.js
 
@@ -276,7 +317,10 @@ Installs and starts Docker.
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/node.sh | sh
 ```
 
-Installs nvm and the newest long-term version of Node.js for your user. A marked block in `~/.bashrc`, and in `~/.zshrc` when zsh is installed, loads nvm. Running the script again replaces only that block. Run it after [Shell Profile](#shell-profile) if you use zsh.
+Installs nvm and the newest long-term version of Node.js for your user. A marked block in `~/.bashrc`, and in `~/.zshrc` when zsh is installed, loads nvm. Running the script again replaces only that block.
+
+> [!IMPORTANT]
+> If you use zsh, run this after [Shell Profile](#shell-profile).
 
 | Option | Meaning | Default |
 | --- | --- | --- |
@@ -328,6 +372,9 @@ Installs xRDP on `apt` and `dnf` systems, so you can open a new desktop session 
 | --- | --- | --- |
 | `--user <userName>` | The user who opens the desktop. | None, required |
 | `--remote-desktop-session <desktopName>` | `xfce`, `gnome` or `kde`. | None, required |
-| `--remote-desktop-interface <interfaceName>` | The only network interface that may connect. Everyone on that network sees the login screen, so `tailscale0` is the safest choice. | None, required |
+| `--remote-desktop-interface <interfaceName>` | The only network interface that may connect. | None, required |
+
+> [!WARNING]
+> Everyone on the network you pick sees the login screen, so `tailscale0` is the safest choice.
 
 The script stops if the firewall is off, because xRDP listens on every interface.

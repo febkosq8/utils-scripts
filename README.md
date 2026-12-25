@@ -22,9 +22,15 @@ A collection of utilities, scripts, and configuration files for setup, maintenan
 
 ## Using a script
 
-Before running a script, review its source and check its prerequisites. Use its documented command to download and run the current version from the repository's `main` branch. Each script's index entry links to its usage instructions.
+> [!IMPORTANT]
+> Before running a script, review its source and check its prerequisites.
+
+Use its documented command to download and run the current version from the repository's `main` branch. Each script's index entry links to its usage instructions.
 
 The setup scripts share code in [`scripts/setup/shared/`](./scripts/setup/shared). Each one downloads the parts it needs when it starts.
+
+> [!TIP]
+> Every setup script takes `--verbose` to show more detail. See [Log options](./scripts/setup/README.md#log-options).
 
 ## Adding a script
 

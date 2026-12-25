@@ -2,13 +2,26 @@
 
 ## What does this script do?
 
-This folder has the setup steps that only work on Ubuntu. Run Latest Git before [Git](../README.md#git), and the other two after the general [Linux setup](../README.md) scripts. Each one stops without changes on any other system. They also take the [options every script takes](../README.md#options) and write [state files](../README.md#state-files).
+This folder has the setup steps that only work on Ubuntu. Each one stops without changes on any other system. They also take the [shared options](../README.md#options) and write [state files](../README.md#state-files).
+
+> [!IMPORTANT]
+> Run Latest Git before [Git](../README.md#git), and the other two after the general [Linux setup](../README.md) scripts.
 
 | Script | What it does |
 | --- | --- |
 | [Automatic updates](#automatic-updates) | Installs updates every day |
 | [Quiet messages](#quiet-messages) | Hides the welcome text and apt news |
 | [Latest Git](#latest-git) | Installs a newer Git than Ubuntu ships |
+
+## Log options
+
+All three take `--verbose`, `--state-dir` and `--no-state-file`. See the [Log options table](../README.md#log-options).
+
+**With more detail** - shows more on screen, here for Automatic updates.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/ubuntu/auto-updates.sh | sudo sh -s -- --verbose
+```
 
 ## Automatic Updates
 
