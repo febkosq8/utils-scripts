@@ -2,6 +2,9 @@
 #
 # The tests run copies of the real scripts in a temp folder with fake system commands, so
 # they change nothing on the runner. To run them on your own computer: bash tests/run.sh
+#
+# Checks and the areas run side by side, each with a summary of its own. Summary comes last and
+# puts them in one table. tests/run.sh --check-steps fails when this file misses an area.
 name: Tests
 
 on:
@@ -12,59 +15,80 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels its older run. A run on main has a group of its own, so
+# every commit there gets a result.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
-  tests:
+  checks:
+    name: Checks
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # dash runs the scripts the way "curl | sh" does, sshd and ssh-keygen are needed by the
-      # SSH cases, and zsh by the shell-profile ones. shellcheck is already on the runner.
+      # One step for both, so they share one summary page. shellcheck is already on the runner.
+      - name: ShellCheck, and every script and case is in one area
+        run: bash tests/run.sh --checks
+
+  # One job for each area in STEPS in tests/lib/run.py, with the same name as there.
+  areas:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - area: base
+            name: Base system, users and Ubuntu
+          - area: network
+            name: SSH, firewall and remote access
+          - area: tools
+            name: Developer tools
+          - area: proxmox
+            name: Proxmox container
+    # The jobs of a matrix share their outputs, so each area has one with its own name.
+    outputs:
+      base: ${{ steps.test.outputs.base }}
+      network: ${{ steps.test.outputs.network }}
+      tools: ${{ steps.test.outputs.tools }}
+      proxmox: ${{ steps.test.outputs.proxmox }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Every area needs all of these: tests/cases.sh links dash, zsh and ssh-keygen for the scripts
+      # and makes a host key for sshd before the first case.
       - name: Install what the runner lacks
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends dash zsh openssh-client openssh-server
 
-      # The setup scripts and the files in scripts/setup/shared are POSIX sh, so they are checked as sh.
-      # On its own, a script cannot tell which names come from the shared files, so it turns the check for
-      # unknown names (SC2154) off. The second check does that one, with the files the script loads behind it.
-      # work_dir is only needed by scripts that call update_block.
-      - name: ShellCheck
-        run: |
-          bad=0
-          unknown_names() {
-            shared=$(sed -n 's/^ *load_shared \(.*\.sh\)$/\1/p' "$1")
-            [ -n "$shared" ] || return 0
-            { cat "$1"; (cd scripts/setup/shared && cat $shared); echo 'work_dir='; } |
-              sed 's/^# shellcheck disable=SC2034,SC2154.*//' | shellcheck -i SC2154 -s sh -
-          }
-          for f in $(find scripts -name '*.sh' | sort); do
-            if shellcheck -S warning -s sh "$f" && unknown_names "$f"; then level=SUCCESS; else level=ERROR; bad=1; fi
-            echo "[$(LC_ALL=C date -u '+%d-%b-%Y %H:%M:%S UTC')] [$level] $f"
-          done
-          exit "$bad"
+      - name: Test
+        id: test
+        env:
+          AREA: ${{ matrix.area }}
+        run: bash tests/run.sh --step "$AREA"
 
-      # The steps below are listed in STEPS in tests/lib/run.py. Each one runs even when an
-      # earlier one failed, and the job still ends red.
-      - name: Every script is in a test step
-        if: ${{ !cancelled() }}
-        run: bash tests/run.sh --check-steps
+  summary:
+    name: Summary
+    needs: [checks, areas]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Test base system, users and Ubuntu
-        if: ${{ !cancelled() }}
-        run: bash tests/run.sh --step base
-
-      - name: Test SSH, firewall and remote access
-        if: ${{ !cancelled() }}
-        run: bash tests/run.sh --step network
-
-      - name: Test developer tools
-        if: ${{ !cancelled() }}
-        run: bash tests/run.sh --step tools
-
-      - name: Test Proxmox container
-        if: ${{ !cancelled() }}
-        run: bash tests/run.sh --step proxmox
+      # Fails when a job above failed, was cancelled or gave no numbers.
+      - name: Results of all jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: bash tests/run.sh --summary

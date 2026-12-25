@@ -4,6 +4,13 @@
 
 A collection of utilities, scripts, and configuration files for setup, maintenance, and everyday development tasks.
 
+## Disclaimer
+
+> [!WARNING]
+> These are personal scripts, shared as they are, without any warranty. They change system settings such as users, SSH and the firewall. Use them at your own risk. The author is not responsible for damage, data loss or a lockout.
+>
+> Read a script and check what it needs before you run it, and keep a backup. See the [license](./LICENSE).
+
 ## Script index
 
 ### SSH
@@ -21,9 +28,6 @@ A collection of utilities, scripts, and configuration files for setup, maintenan
 | [Proxmox setup](./scripts/setup/proxmox/README.md) | Proxmox | Creates an Ubuntu container and runs the Linux and Ubuntu setup inside it. |
 
 ## Using a script
-
-> [!IMPORTANT]
-> Before running a script, review its source and check its prerequisites.
 
 Use its documented command to download and run the current version from the repository's `main` branch. Each script's index entry links to its usage instructions.
 
@@ -57,9 +61,9 @@ bash tests/run.sh <scriptName>
 
 Both show every case by name, the output of each failed one, and a table per script.
 
-GitHub Actions runs the same cases on every push to `main` and on every pull request, split into steps by topic. The steps are listed in `STEPS` in `tests/lib/run.py`. Add a new script there and give it cases in `tests/cases.sh`, or the run fails. To check that nothing is left out:
+GitHub Actions runs the same cases on every push to `main` and on every pull request, with one job per area and a last job, `Summary`, with the results of all of them. The areas are listed in `STEPS` in `tests/lib/run.py`. Add a new script there and give it cases in `tests/cases.sh`, or the run fails. To check that nothing is left out:
 
-**Check the steps**
+**Check the areas**
 
 ```sh
 bash tests/run.sh --check-steps

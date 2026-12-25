@@ -5,7 +5,7 @@ tests/run.sh calls this; see that file for the usage. Every block in cases.sh st
 order. Each part is one bash process that takes the next block when it is done with one, so
 no part sits idle while another still has several slow blocks.
 """
-import html
+import json
 import os
 import re
 import select
@@ -19,6 +19,10 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
+sys.dont_write_bytecode = True  # Keeps a __pycache__ folder out of the repository.
+import pages
+from pages import clean
+
 TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(TESTS)
 SRC = os.path.join(ROOT, "scripts", "setup")
@@ -28,9 +32,16 @@ MAC = sys.platform == "darwin"
 RUN_TIMEOUT = 60
 GITHUB = "GITHUB_ACTIONS" in os.environ
 
-# The test steps of .github/workflows/tests.yml, run there with "tests/run.sh --step NAME".
-# A block belongs to the step of the first script on its "#@" line, so it runs once.
+# The areas of the tests. Each is a job in .github/workflows/tests.yml, with the title below as its name,
+# and runs there with "tests/run.sh --step NAME".
+# A block belongs to the area of the first script on its "#@" line, so it runs once.
 # common, questions and keys are the files in scripts/setup/shared.
+TITLES = {
+    "base": "Base system, users and Ubuntu",
+    "network": "SSH, firewall and remote access",
+    "tools": "Developer tools",
+    "proxmox": "Proxmox container",
+}
 STEPS = {
     "base": "common questions keys base-system create-user login-messages login-summary shell-profile auto-updates quiet-messages latest-git",
     "network": "harden-ssh add-keys firewall fail2ban tailscale cloudflared remote-desktop",
@@ -64,19 +75,8 @@ ok() {
 """
 
 
-def clean(text):
-    """Test output as lines without control characters or "##[", which GitHub reads as a command."""
-    text = re.sub(r"/[^\s\"'<>]*/utils-scripts-tests-[^/]+/T\.\w+", "TEMP", text)  # A part's temp folder.
-    lines = re.split(r"\r\n|\r|\n", text.rstrip())
-    return [re.sub(r"[^\t\x20-\x7e\xa0-\uffff]", "?", l).replace("##[", "## [") for l in lines]
-
-
-MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()  # The month from strftime depends on the language.
-
-
 def log(level, text, at=None):
-    t = time.gmtime(at)
-    print(f"[{t.tm_mday:02}-{MONTHS[t.tm_mon - 1]}-{time.strftime('%Y %H:%M:%S', t)} UTC] [{level}] {' '.join(clean(text))}")
+    print(f"[{pages.utc(at)}] [{level}] {' '.join(clean(text))}")
 
 
 def annotate(title, text="", line=1):
@@ -100,24 +100,106 @@ def read_cases():
 
 
 def known_scripts():
-    """Every script name, without the .sh: the names a block may be tagged with."""
-    names = set()
+    """The file of every script by its name without the .sh, the name a block may be tagged with."""
+    names = {}
     for folder, _, files in os.walk(os.path.join(ROOT, "scripts")):
-        names.update(f[:-3] for f in files if f.endswith(".sh"))
+        names.update({f[:-3]: os.path.relpath(os.path.join(folder, f), ROOT) for f in files if f.endswith(".sh")})
     return names
 
 
+def summary():
+    """The last job on GitHub: one page about all jobs. NEEDS has their results and outputs, as JSON."""
+    needs = json.loads(os.environ.get("NEEDS") or "{}")
+    results = {job: needs.get(job, {}).get("result", "missing") for job in ["checks", "areas", *needs]}
+    areas = []
+    for step, title in TITLES.items():
+        text = needs.get("areas", {}).get("outputs", {}).get(step)
+        areas.append((title, json.loads(text) if text else None))
+    given = [n for _, n in areas if n]
+    good, bad = sum(n["passed"] for n in given), sum(n["failed"] for n in given)
+    failed = [t for t, n in areas if n and n["failed"]]
+    halted = [t for t, n in areas if n and not n["ok"] and not n["failed"]]
+    silent = [t for t, n in areas if not n]
+    wrong = [f"{bad} of {good + bad} tests failed in {', '.join(failed)}"] if failed else []
+    wrong += [f"Not every test ran in {', '.join(halted)}"] if halted else []
+    wrong += [f"No result from {', '.join(silent)}"] if silent else []
+    # A failed area ends its job with a failure too, so that is only news when the areas themselves are fine.
+    jobs = [f"{'an area job' if job == 'areas' else job.capitalize()} ended with: {result}" for job, result in results.items()
+            if result != "success" and not (job == "areas" and wrong)]
+    wrong = wrong + jobs if wrong else [f"All {good} tests passed, but {' and '.join(jobs)}"] if jobs else []
+    print(f"{'Area':<34}{'Passed':>8}{'Failed':>8}{'Time':>8}")
+    for title, n in areas:
+        print(f"{title:<34}" + (f"{n['passed']:>8}{n['failed']:>8}{n['seconds']:>7}s" if n else "  no result"))
+    print()
+    for text in wrong or [f"All {good} tests passed"]:
+        log("ERROR" if wrong else "SUCCESS", text)
+    pages.summary(not wrong, ". ".join(wrong) or f"All {good} tests passed", results["checks"], areas)
+    return 1 if wrong else 0
+
+
+def shellcheck(path):
+    """What ShellCheck finds in a script, or nothing.
+
+    The setup scripts and the files in scripts/setup/shared are POSIX sh, so they are checked as sh. On its
+    own, a script cannot tell which names come from the shared files, so it turns the check for unknown names
+    (SC2154) off. The second check does that one, with the files the script loads behind it. work_dir is only
+    needed by scripts that call update_block.
+    """
+    def check(*args, text=None):
+        p = subprocess.run(["shellcheck", *args], input=text, cwd=ROOT, capture_output=True, text=True, errors="replace")
+        return p.stdout + p.stderr or f"shellcheck ended with exit code {p.returncode}" if p.returncode else ""
+    found = check("-S", "warning", "-s", "sh", path)
+    text = open(os.path.join(ROOT, path)).read()
+    shared = " ".join(re.findall(r"^ *load_shared (.*\.sh)$", text, re.M)).split()
+    if found or not shared:
+        return found
+    text += "".join(open(os.path.join(SRC, "shared", name)).read() for name in shared) + "work_dir=\n"
+    text = re.sub(r"^# shellcheck disable=SC2034,SC2154.*", "", text, flags=re.M)
+    return check("-i", "SC2154", "-s", "sh", "-", text=text).replace("In - line", f"In {path} with its shared files, line")
+
+
+def checks():
+    """The job Checks on GitHub: ShellCheck, then check_steps."""
+    if not shutil.which("shellcheck"):
+        print("--checks needs shellcheck", file=sys.stderr)
+        return 2
+    t, findings, files = time.time(), [], sorted(known_scripts().values())
+    print("::group::ShellCheck" if GITHUB else "ShellCheck")
+    for path in files:
+        found = shellcheck(path)
+        log("ERROR" if found else "SUCCESS", path)
+        if found:
+            findings.append((path, found))
+            print("\n".join("    | " + l for l in clean(found)))
+    if GITHUB:
+        print("::endgroup::")
+    log("ERROR" if findings else "SUCCESS", f"ShellCheck: {len(files) - len(findings)} files passed, {len(findings)} failed")
+    wrong, fine = check_steps()
+    pages.checks(files, findings, wrong, fine, time.time() - t)
+    return 1 if findings or wrong else 0
+
+
 def check_steps():
-    """Fails when a script, a block or a step would be left out on GitHub."""
-    blocks, scripts = read_cases()[1], known_scripts()
-    stepped = {n for names in STEPS.values() for n in names}
+    """Finds scripts, blocks and areas that would be left out on GitHub, or would run twice.
+
+    Returns what is wrong, and the text for when nothing is."""
+    blocks, scripts = read_cases()[1], set(known_scripts())
+    stepped = [n for names in STEPS.values() for n in names]
     tagged = {n for b in blocks for n in b[0]}
     workflow = open(os.path.join(ROOT, ".github", "workflows", "tests.yml")).read()
-    run = re.findall(r"^ +run: bash tests/run\.sh --step (\S+)$", workflow, re.M)
-    wrong = [f"{n}.sh is in no test step. Add it to STEPS in tests/lib/run.py." for n in sorted(scripts - stepped)]
+    run = re.findall(r"^ +- area: (.+)\n +name: (.+)$", workflow, re.M)
+    jobs = re.findall(r"^  ([\w-]+):$", workflow.partition("\njobs:\n")[2], re.M)
+    needs = re.findall(r"^    needs: \[(.*)\]$", workflow.partition("\n  summary:\n")[2], re.M)
+    wrong = [f"{n}.sh is in {stepped.count(n)} areas instead of 1. See STEPS in tests/lib/run.py."
+             for n in sorted(scripts | set(stepped)) if stepped.count(n) != 1]
     wrong += [f"{n}.sh has no test cases in tests/cases.sh." for n in sorted(scripts - tagged - NO_CASES)]
-    wrong += [f"The cases at tests/cases.sh:{b[2]} are in no test step." for b in blocks if not b[0] or b[0][0] not in stepped]
-    wrong += [f"Step {s} is not in tests.yml exactly once." for s in STEPS if run.count(s) != 1]
+    wrong += [f"The cases at tests/cases.sh:{b[2]} are in no area." for b in blocks if not b[0] or b[0][0] not in stepped]
+    if sorted(run) != sorted(TITLES.items()) or set(TITLES) != set(STEPS):
+        wrong.append("The areas in tests.yml are not the ones in TITLES and STEPS in tests/lib/run.py, each once and with its title.")
+    wrong += [f"The job areas in tests.yml does not pass on the numbers of {s}." for s in STEPS
+              if f"\n      {s}: ${{{{ steps.test.outputs.{s} }}}}\n" not in workflow]
+    if len(needs) != 1 or sorted(needs[0].split(", ")) != sorted(set(jobs) - {"summary"}):
+        wrong.append("The job summary in tests.yml does not need every other job.")
     for b in blocks:
         for expected, name in re.findall(r'(?:expect "([^"]*)"; )?\bok "([^"]*)"', "\n".join(b[1])):
             if not expected.strip():
@@ -125,9 +207,10 @@ def check_steps():
     for text in wrong:
         log("ERROR", text)
         annotate(text)
+    fine = f"All {len(scripts)} scripts and {len(blocks)} blocks of cases are in one area each, and every case says what it expects."
     if not wrong:
-        log("SUCCESS", f"All {len(scripts)} scripts and {len(blocks)} blocks of cases are in a test step, and every case says what it expects.")
-    return 1 if wrong else 0
+        log("SUCCESS", fine)
+    return wrong, fine
 
 
 def running(pid):
@@ -168,9 +251,11 @@ def work(head, queue, env, rec, again):
         again.add(stopped[2][2])
         log("WARN", f"{stopped[0]}. A tee waits for a pipe that macOS did not close, so this block runs again.")
         print("\n".join("    | " + l for l in clean(stopped[1])))
+        # Another part may take the block first, so its cases so far go now. Else they would count twice.
+        cases = [c for c in cases if c["block"][2] != stopped[2][2]]
         queue.appendleft(stopped[2])
         more, stopped = work(head, queue, env, rec + "-again", again)
-        cases = [c for c in cases if c["block"][2] not in {m["block"][2] for m in more}] + more
+        cases += more
     return cases, stopped
 
 
@@ -262,13 +347,15 @@ def run_part(head, queue, env, rec):
     return cases, (f"A part stopped early {where}, {why}", still + "\n\n" + open(rec + ".log", errors="replace").read(), block)
 
 
-def show(blocks, results, seconds):
+def show(blocks, results, seconds, step):
     """Prints every case by script, then the table. Returns the number of things that failed."""
     cases = [c for r in results for c in r[0]]
     stops = [r[1] for r in results if r[1]]
     order = {b[2]: i for i, b in enumerate(blocks)}
     cases.sort(key=lambda c: order[c["block"][2]])
-    names = [n for step in STEPS.values() for n in step]
+    for c in cases:  # Some names end with a list of what went wrong, which is empty in a passed case.
+        c["name"] = re.sub(r"([.] (Missing|Not refused))?: ?$", "", c["name"])
+    names = [n for listed in STEPS.values() for n in listed]
     names = [n for n in names + sorted({c["script"] for c in cases} - set(names)) if any(c["script"] == n for c in cases)]
     rows = []
     for name in names:
@@ -282,8 +369,7 @@ def show(blocks, results, seconds):
         else:
             log("ERROR" if bad else "INFO", title)
         for c in mine:
-            # Some names end with a list of what went wrong, which is empty in a passed case.
-            log("INFO", f"{name} | Testing: {re.sub(r'([.] (Missing|Not refused))?: ?$', '', c['name'])}", c["at"])
+            log("INFO", f"{name} | Testing: {c['name']}", c["at"])
             log("INFO", f"{name} | Expected: {c['expected']}", c["at"])
             log("SUCCESS" if c["ok"] else "ERROR", f"{name} | Result: {'passed' if c['ok'] else 'failed'} ({c['took']:.1f}s)", c["at"])
             if not c["ok"]:
@@ -303,37 +389,37 @@ def show(blocks, results, seconds):
         annotate(f"{len(empty)} blocks ran no case", line=empty[0][2])
 
     good, bad = sum(r[1] for r in rows), sum(r[2] for r in rows)
-    rows.append(("Total", good, bad, sum(r[3] for r in rows)))
     print(f"\n{'Script':<18}{'Passed':>8}{'Failed':>8}{'Time':>9}")
-    for r in rows:
+    for r in rows + [("Total", good, bad, sum(r[3] for r in rows))]:
         print(f"{r[0]:<18}{r[1]:>8}{r[2]:>8}{r[3]:>8.1f}s")
     print()
     failed = bad + len(stops) + len(empty)
     log("ERROR" if failed else "SUCCESS",
         f"{good} passed, {bad} failed, {len(results) - len(stops)}/{len(results)} parts finished, {seconds:.0f}s")
-    if GITHUB and os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-            f.write("| Script | Passed | Failed | Time |\n| --- | ---: | ---: | ---: |\n")
-            f.writelines(f"| {r[0]} | {r[1]} | {r[2]} | {r[3]:.1f}s |\n" for r in rows)
-            wrong = [f"{c['script']} | {c['name']}" for c in cases if not c["ok"]] + [s[0] for s in stops]
-            wrong += [f"No case ran from tests/cases.sh:{b[2]}" for b in empty]
-            f.writelines(f"\n<pre>Failed: {html.escape(' '.join(clean(w)))}</pre>\n" for w in wrong)
-            f.write("\n")
+    pages.area(TITLES.get(step, "Tests"), known_scripts(), rows, cases, stops, empty, seconds)
+    if GITHUB and step and os.environ.get("GITHUB_OUTPUT"):
+        names = [pages.case_name(c)[:300] for c in cases if not c["ok"]][:pages.MOST_FAILED]
+        with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+            f.write(f"{step}={json.dumps(dict(ok=not failed, passed=good, failed=bad, seconds=round(seconds), names=names))}\n")
     return failed
 
 
 def main(wanted):
     if wanted == ["--check-steps"]:
-        return check_steps()
+        return 1 if check_steps()[0] else 0
+    if wanted == ["--checks"]:
+        return checks()
+    if wanted == ["--summary"]:
+        return summary()
     head, blocks = read_cases()
-    scripts = known_scripts()
+    scripts, step = known_scripts(), None
 
     if wanted[:1] == ["--step"]:
         if len(wanted) != 2 or wanted[1] not in STEPS:
             print(f"--step needs one of: {', '.join(STEPS)}", file=sys.stderr)
             return 2
-        picked = [b for b in blocks if b[0] and b[0][0] in STEPS[wanted[1]]]
-        wanted = []
+        step, wanted = wanted[1], []
+        picked = [b for b in blocks if b[0] and b[0][0] in STEPS[step]]
     else:
         picked = blocks
 
@@ -378,7 +464,7 @@ def main(wanted):
             results = list(pool.map(lambda i: work(head, queue, env, os.path.join(store, f"part{i}"), again), range(workers)))
     finally:
         shutil.rmtree(store, ignore_errors=True)
-    return 1 if show(picked, results, time.time() - t) else 0
+    return 1 if show(picked, results, time.time() - t, step) else 0
 
 
 if __name__ == "__main__":
