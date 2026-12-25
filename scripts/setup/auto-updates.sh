@@ -1,0 +1,286 @@
+#!/bin/sh
+# Turns on daily automatic updates at 03:00, server time. The system restarts at 03:45 when an update needs it.
+# https://github.com/febkosq8/utils-scripts
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/auto-updates.sh | sudo sh -s -- [--auto-updates-reboot-at <hour>:<minute> | --auto-updates-reboot-after <minuteCount> | --auto-updates-no-reboot] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# shellcheck disable=SC2034,SC2154 # The shared files read or set these.
+set -eu
+
+version='1.6.0'
+title='Automatic updates setup'
+repo='https://github.com/febkosq8/utils-scripts'
+desc='Turns on daily automatic updates at 03:00, server time. The system restarts at 03:45 when an update needs it.'
+usage='auto-updates.sh [--auto-updates-reboot-at <hour>:<minute> | --auto-updates-reboot-after <minuteCount> | --auto-updates-no-reboot] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
+
+# The name in the log lines and of the state file.
+state_script='auto-updates'
+
+# <--Febkosq8 loader - start-->
+# The same block in every setup script. It loads the shared code from GitHub, as there may be no copy on this machine.
+
+# Prints the time in UTC, such as 25-Dec-2026 17:05:04 UTC, with the month always in English.
+utc_time() {
+    LC_ALL=C date -u '+%d-%b-%Y %H:%M:%S UTC'
+}
+
+# Usage: say_as TAG LEVEL TEXT. Prints one log line.
+say_as() {
+    printf '[%s] [%s] [%s] %s\n' "$(utc_time)" "$2" "$1" "$3"
+}
+
+# Usage: load_say LEVEL TEXT. Prints a line and keeps it for the state file, which does not exist yet.
+load_say() {
+    load_line=$(say_as core "$1" "$2")
+    printf '%s\n' "$load_line"
+    load_lines="$load_lines$load_line
+"
+}
+
+load_fail() {
+    say_as core ERROR "Could not load '$load_name' from GitHub: $1" >&2
+    exit 1
+}
+
+# Usage: load_shared FILE... Stops the script when a file cannot be loaded whole.
+load_shared() {
+    load_t0=$(date +%s)
+    load_name=$1
+    load_s=s
+    [ $# -gt 1 ] || load_s=
+    load_at=0
+    load_lines=
+    shared_files=
+    load_say INFO "Loading '$#' shared file$load_s from GitHub."
+    command -v curl >/dev/null 2>&1 || load_fail "curl is not installed."
+    # Only this user can write to the new folder, so no one can swap a file.
+    load_dir=$(mktemp -d 2>/dev/null) || load_fail "a temporary folder could not be made."
+    trap 'rm -rf "$load_dir"' 0
+    trap 'exit 1' HUP INT TERM
+    for load_name in "$@"; do
+        load_at=$((load_at + 1))
+        # The script itself can come in through stdin, so curl must not read that.
+        load_error=$(curl -q -fsS --proto '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
+            "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shared/$load_name" 2>&1 </dev/null) ||
+            load_fail "$(printf '%s\n' "${load_error:-curl failed.}" | head -n 1)"
+        [ "$(tail -n 1 "$load_dir/$load_name" 2>/dev/null)" = "# <--Febkosq8 $load_name - end-->" ] ||
+            load_fail "the file is not complete."
+        load_version=$(sed -n 's/^# Version: //p' "$load_dir/$load_name")
+        # shellcheck disable=SC1090 # It was just downloaded.
+        . "$load_dir/$load_name"
+        shared_files="$shared_files${shared_files:+, }$load_name $load_version"
+        load_say INFO "$load_at of $#: $load_name $load_version"
+    done
+    rm -rf "$load_dir"
+    trap - 0 HUP INT TERM
+    load_say SUCCESS "Loaded '$#' file$load_s in '$(took "$load_t0")'."
+}
+# <--Febkosq8 loader - end-->
+
+set_timer() {
+    mkdir -p "/etc/systemd/system/$1.d"
+    cat > "/etc/systemd/system/$1.d/override.conf" <<EOF
+[Timer]
+OnCalendar=
+OnCalendar=*-*-* $2
+RandomizedDelaySec=15m
+Persistent=true
+EOF
+}
+
+# Usage: start_timers TIMER... Loads the new times without starting an update now.
+# With Persistent=true, systemd starts a timer at once when its last run was before the last planned time. It checks this
+# on a reload and on a start. So the timers are stopped during the reload, and the stamp then says that they ran just now.
+start_timers() {
+    # A timer that is new to this system cannot be stopped yet.
+    systemctl stop "$@" 2>/dev/null || true
+    systemctl daemon-reload
+    systemctl enable --quiet "$@"
+    mkdir -p /var/lib/systemd/timers
+    for timer_name in "$@"; do touch "/var/lib/systemd/timers/stamp-$timer_name"; done
+    systemctl start "$@"
+    systemctl list-timers "$@" --no-pager
+}
+
+# Debian, Ubuntu and Kali.
+updates_apt() {
+    log "Installing unattended-upgrades."
+    DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
+    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y unattended-upgrades </dev/null
+
+    # The packaged settings already allow security updates. These lines add the other updates of the system itself.
+    # shellcheck disable=SC2016 # Apt fills these in, not the shell.
+    case $(sed -n 's/^ID=//p' /etc/os-release | tr -d '"') in
+        debian) origins='Origins-Pattern { "origin=Debian,codename=${distro_codename}-updates"; }' ;;
+        kali) origins='Origins-Pattern { "origin=Kali"; }' ;;
+        *) origins='Allowed-Origins { "${distro_id}:${distro_codename}-updates"; }' ;;
+    esac
+
+    # This file is read after the packaged settings, so those stay untouched.
+    # Automatic-Reboot-Time goes to the shutdown command as it is, after the updates are in.
+    cat > /etc/apt/apt.conf.d/52auto-updates <<EOF
+// Written by auto-updates.sh. Running it again replaces this file.
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+Unattended-Upgrade::$origins;
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Automatic-Reboot "$reboot";
+Unattended-Upgrade::Automatic-Reboot-Time "${reboot_when:-03:45}";
+EOF
+    apt-config dump >/dev/null || fail "Apt did not accept /etc/apt/apt.conf.d/52auto-updates."
+    debug "Wrote /etc/apt/apt.conf.d/52auto-updates."
+
+    set_timer apt-daily.timer 02:00
+    set_timer apt-daily-upgrade.timer 03:00
+    start_timers apt-daily.timer apt-daily-upgrade.timer
+    systemctl enable --quiet unattended-upgrades
+    systemctl restart unattended-upgrades
+}
+
+# Fedora and RHEL-like systems.
+updates_dnf() {
+    log "Installing dnf-automatic."
+    # Fedora with dnf 5 installs dnf5-plugin-automatic for this name.
+    dnf install -y dnf-automatic </dev/null
+    timer=dnf-automatic.timer
+    if systemctl cat dnf5-automatic.timer >/dev/null 2>&1; then
+        timer=dnf5-automatic.timer
+    elif [ "$reboot" = true ] && ! grep -qs when-needed /usr/lib/python3*/site-packages/dnf/automatic/main.py; then
+        warn "The dnf-automatic of this system is too old to restart it."
+        reboot=false
+    fi
+
+    dnf_file=/etc/dnf/automatic.conf
+    dnf_first='# Written by auto-updates.sh. Running it again replaces this file.'
+    if [ -f "$dnf_file" ] && [ "$(head -n 1 "$dnf_file")" != "$dnf_first" ]; then
+        backup="$dnf_file.$(state_stamp).bak"
+        cp -p "$dnf_file" "$backup"
+        warn "Old '$dnf_file' saved as '$backup'."
+    fi
+    # The timer already waits a random time. Without random_sleep = 0, dnf 4 adds up to 5 minutes to that.
+    {
+        printf '%s\n[commands]\nupgrade_type = default\nrandom_sleep = 0\ndownload_updates = yes\napply_updates = yes\n' "$dnf_first"
+        [ "$reboot" = false ] || printf 'reboot = when-needed\nreboot_command = shutdown -r %s\n' "$reboot_when"
+        printf '\n[emitters]\nemit_via = stdio\n'
+    } > "$dnf_file"
+    debug "Wrote '$dnf_file'."
+
+    set_timer "$timer" 03:00
+    start_timers "$timer"
+}
+
+# Arch has no package for this, so it gets a service and a timer of its own.
+updates_pacman() {
+    log "Adding a service and a timer for daily updates."
+    update='/usr/bin/pacman -Syu --noconfirm'
+    # A kernel update removes the modules of the running kernel. A container never had them, so it never restarts.
+    # In a service file, $$ stands for one $.
+    [ "$reboot" = false ] || update="/bin/sh -c 'kernel=/usr/lib/modules/\$\$(uname -r)/kernel; had=0; [ ! -d \"\$\$kernel\" ] || had=1; $update || exit 1; [ \"\$\$had\" = 0 ] || [ -d \"\$\$kernel\" ] || shutdown -r $reboot_when'"
+    cat > /etc/systemd/system/auto-updates.service <<EOF
+# Written by auto-updates.sh. Running it again replaces this file.
+[Unit]
+Description=Install all updates
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$update
+EOF
+    cat > /etc/systemd/system/auto-updates.timer <<EOF
+# Written by auto-updates.sh. Running it again replaces this file.
+[Unit]
+Description=Install all updates every day
+
+[Timer]
+OnCalendar=*-*-* 03:00
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+    debug "Wrote /etc/systemd/system/auto-updates.service and /etc/systemd/system/auto-updates.timer."
+    start_timers auto-updates.timer
+    warn "Updates on Arch sometimes need a step by hand. Read https://archlinux.org/news/ and check: journalctl -u auto-updates"
+}
+
+check_minutes() {
+    in_range "$1" 1 1440 || printf "Not a number of minutes: '%s'. Use a whole number from 1 to 1440.\n" "$1"
+}
+
+main() {
+    load_shared common.sh questions.sh
+    state_start "$@"
+    defaults=0
+    reboot=
+    reboot_at=
+    reboot_after=
+    # What the shutdown command gets: a clock time such as 03:45, which is the next one that comes, or +20 for 20 minutes.
+    reboot_when=
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --auto-updates-reboot-at) [ $# -ge 2 ] || fail "--auto-updates-reboot-at needs a value."; reboot_at=$2; shift 2 ;;
+            --auto-updates-reboot-after) [ $# -ge 2 ] || fail "--auto-updates-reboot-after needs a value."; reboot_after=$2; shift 2 ;;
+            --auto-updates-no-reboot) reboot=false; shift ;;
+            --defaults) defaults=1; shift ;;
+            --verbose) verbose=1; shift ;;
+            --state-dir) shift 2 ;;
+            --no-state-file) shift ;;
+            *) fail "Unknown option: '$1'. Usage: $usage" ;;
+        esac
+    done
+
+    machine_start
+    machine_root
+    machine_packages "this script supports apt, dnf and pacman. None of them was found." apt-get dnf pacman
+    machine_end
+
+    case "${reboot_at:+x}${reboot_after:+x}${reboot:+x}" in
+        xx*) fail "--auto-updates-reboot-at, --auto-updates-reboot-after and --auto-updates-no-reboot cannot be used together. Use only one of them." ;;
+    esac
+    check_given check_time "$reboot_at"
+    check_given check_minutes "$reboot_after"
+    if [ -z "$reboot_at$reboot_after$reboot" ]; then
+        ask_yes "Restart by itself when an update needs it?" y
+        if [ "$answer" -eq 0 ]; then
+            reboot=false
+        else
+            by_clock='At a clock time'
+            by_minutes='Some minutes after the update has finished'
+            choose "When to restart" "$by_clock" "$(printf '%s\t%s\n' "$by_clock" "$by_clock" "$by_minutes" "$by_minutes")" 'When'
+            if [ "$answer" = "$by_clock" ]; then
+                ask "Time of the restart, in '$(date +%Z)' time" 03:45 check_time
+                reboot_at=$answer
+            else
+                ask "Minutes after the update has finished" 20 check_minutes
+                reboot_after=$answer
+            fi
+        fi
+    fi
+    if [ "$reboot" != false ]; then
+        reboot=true
+        reboot_when=${reboot_at:-+$reboot_after}
+    fi
+    debug "Restart when needed: $reboot. Time for the shutdown command: ${reboot_when:-none}."
+
+    if command -v apt-get >/dev/null 2>&1; then
+        updates_apt
+    elif command -v dnf >/dev/null 2>&1; then
+        updates_dnf
+    else
+        updates_pacman
+    fi
+
+    if [ "$reboot" = true ]; then
+        reboot_text="at '$reboot_at'"
+        [ -n "$reboot_at" ] || reboot_text="'$reboot_after' min after the update has finished"
+        success "Updates install every day at 03:00. If one needs a restart, the system restarts $reboot_text."
+        log "To stop a planned restart, run: sudo shutdown -c"
+    else
+        warn "The system does not restart by itself. Some updates only work after a restart."
+    fi
+    ! command -v apt-get >/dev/null 2>&1 ||
+        warn "Packages from added sources, such as Docker or VS Code, do not update by themselves. For those, run: sudo apt update && sudo apt upgrade"
+}
+
+main "$@"

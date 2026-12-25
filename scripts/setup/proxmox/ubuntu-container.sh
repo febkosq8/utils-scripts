@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.0'
+version='1.5.0'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
@@ -18,11 +18,14 @@ usage='ubuntu-container.sh --user <userName> [--id <containerId>] [--hostname <h
   [--github-user <githubNameOrUrl>] [--add-file-public-ssh-keys <pathToPublicKeys>] [--add-github-user-public-ssh-keys]
   [--add-url-public-ssh-keys <urlToPublicKeys>] [--add-febkosq8-public-ssh-keys]
   [--add-private-ssh-key <pathToPrivateKey>] [--passwordless-sudo] [--timezone <area>/<city>] [--ssh-port <sshPort>]
-  [--ssh-allow-root-login] [--ssh-allow-password-login] [--skip <stepName>]
-  [--firewall-allow-ports <port>,<port>] [--fail2ban-never-ban <addressOrRange>] [--auto-updates-reboot-at <hour>:<minute>]
-  [--tailscale] [--docker] [--docker-without-sudo] [--node] [--node-version <nodeVersion>] [--pnpm] [--pm2]
-  [--cloudflared] [--latest-git] [--zsh]
-  [--git-name <gitName>] [--git-email <gitEmail>] [--git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
+  [--ssh-allow-root-login] [--ssh-allow-password-login] [--ssh-max-login-tries <tryCount>]
+  [--ssh-block-forwarding|--ssh-allow-x11-forwarding] [--skip <stepName>]
+  [--firewall-allow-ports <port>,<port>] [--firewall-interface <interfaceName>] [--firewall-forward-tailscale]
+  [--fail2ban-ban-after-failed-logins <failedLoginCount>] [--fail2ban-ban-duration <banDuration>] [--fail2ban-never-ban <addressOrRange>]
+  [--auto-updates-reboot-at <hour>:<minute>|--auto-updates-reboot-after <minuteCount>|--auto-updates-no-reboot]
+  [--tailscale] [--tailscale-routes <networkRange>,<networkRange>] [--tailscale-exit-node] [--tailscale-accept-routes]
+  [--docker] [--docker-without-sudo] [--node] [--node-version <nodeVersion>] [--pnpm] [--pm2] [--cloudflared] [--zsh]
+  [--git] [--git-name <gitName>] [--git-email <gitEmail>] [--git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
   --add-febkosq8-public-ssh-keys lets Febkosq8 log in as the user, with the SSH keys Febkosq8 owns.'
 
 base_url='https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup'
@@ -31,7 +34,8 @@ temp_sudo=/etc/sudoers.d/99-ubuntu-container-setup
 # Holds the private SSH keys inside the container until create-user.sh has copied them.
 temp_key_dir=/root/99-ubuntu-container-setup-key
 # Where the scripts run as root inside the container keep their state files.
-root_state=/var/log/febkosq8-utils-scripts
+root_state=/root/.local/state/febkosq8-utils-scripts
+febkosq8_keys='github.com/febkosq8/utils-scripts/blob/main/scripts/ssh/ssh-keys.pub'
 
 # The name in the log lines and of the state file.
 state_script='ubuntu-container'
@@ -58,7 +62,7 @@ load_say() {
 }
 
 load_fail() {
-    say_as core ERROR "Could not load $load_name from GitHub: $1" >&2
+    say_as core ERROR "Could not load '$load_name' from GitHub: $1" >&2
     exit 1
 }
 
@@ -71,7 +75,7 @@ load_shared() {
     load_at=0
     load_lines=
     shared_files=
-    load_say INFO "Loading $# shared file$load_s from GitHub."
+    load_say INFO "Loading '$#' shared file$load_s from GitHub."
     command -v curl >/dev/null 2>&1 || load_fail "curl is not installed."
     # Only this user can write to the new folder, so no one can swap a file.
     load_dir=$(mktemp -d 2>/dev/null) || load_fail "a temporary folder could not be made."
@@ -93,7 +97,7 @@ load_shared() {
     done
     rm -rf "$load_dir"
     trap - 0 HUP INT TERM
-    load_say SUCCESS "Loaded $# file$load_s in $(took "$load_t0")."
+    load_say SUCCESS "Loaded '$#' file$load_s in '$(took "$load_t0")'."
 }
 # <--Febkosq8 loader - end-->
 
@@ -118,102 +122,98 @@ one_line() {
     printf '%s\n' "$1" | paste -sd ' ' -
 }
 
+# Usage: option_hint OPTION. Prints which option is missing, but not in a question, where the answer is just typed.
+option_hint() {
+    can_ask || printf ' The option is %s.' "$1"
+}
+
 # The checks. Each one prints what is wrong with the value, or nothing.
 check_id() {
     if ! in_range "$1" 100 999999999; then
-        printf 'Not a valid container ID: %s. Use a number from 100 to 999999999.\n' "$1"
+        printf "Not a valid container ID: '%s'. Use a number from 100 to 999999999.\n" "$1"
     elif ! pvesh get /cluster/nextid --vmid "$1" >/dev/null 2>&1; then
-        printf 'ID %s is already in use. Choose another.\n' "$1"
+        printf "ID '%s' is already in use. Choose another.\n" "$1"
     fi
 }
 
 check_hostname() {
     printf '%s\n' "$1" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$' ||
-        printf 'Not a valid host name: %s. Use up to 63 letters, digits and hyphens.\n' "$1"
+        printf "Not a valid host name: '%s'. Use up to 63 letters, digits and hyphens.\n" "$1"
 }
 
 check_ubuntu() {
-    in_list "$versions" "$1" || printf 'No template for Ubuntu %s. Choose one of: %s\n' "$1" "$(one_line "$versions")"
+    in_list "$versions" "$1" || printf "No template for Ubuntu '%s'. Choose one of: %s\n" "$1" "$(one_line "$versions")"
 }
 
 check_template_storage() {
     in_list "$template_storages" "$1" ||
-        printf 'Storage %s cannot hold templates. Choose one of: %s\n' "$1" "$(one_line "$template_storages")"
+        printf "Storage '%s' cannot hold templates. Choose one of: %s\n" "$1" "$(one_line "$template_storages")"
 }
 
 check_storage() {
     in_list "$disk_storages" "$1" ||
-        printf 'Storage %s cannot hold container disks. Choose one of: %s\n' "$1" "$(one_line "$disk_storages")"
+        printf "Storage '%s' cannot hold container disks. Choose one of: %s\n" "$1" "$(one_line "$disk_storages")"
 }
 
 check_disk() {
-    in_range "$1" 1 999999 || printf 'Not a disk size: %s. Use a whole number of GB, from 1.\n' "$1"
+    in_range "$1" 1 999999 || printf "Not a disk size: '%s'. Use a whole number of GB, from 1.\n" "$1"
 }
 
 # Proxmox itself sets the limits for cores and memory.
 check_cores() {
-    in_range "$1" 1 8192 || printf 'Not a number of cores: %s. Use a whole number from 1 to 8192.\n' "$1"
+    in_range "$1" 1 8192 || printf "Not a number of cores: '%s'. Use a whole number from 1 to 8192.\n" "$1"
 }
 
 check_memory() {
-    in_range "$1" 16 999999999 || printf 'Not a memory size: %s. Use a whole number of MB, from 16.\n' "$1"
+    in_range "$1" 16 999999999 || printf "Not a memory size: '%s'. Use a whole number of MB, from 16.\n" "$1"
 }
 
 check_swap() {
-    in_range "$1" 0 999999999 || printf 'Not a swap size: %s. Use a whole number of MB, or 0 for none.\n' "$1"
+    in_range "$1" 0 999999999 || printf "Not a swap size: '%s'. Use a whole number of MB, or 0 for none.\n" "$1"
 }
 
 check_bridge() {
-    in_list "$bridges" "$1" || printf 'There is no network bridge called %s. Choose one of: %s\n' "$1" "$(one_line "$bridges")"
+    in_list "$bridges" "$1" || printf "There is no network bridge called '%s'. Choose one of: %s\n" "$1" "$(one_line "$bridges")"
 }
 
 check_vlan() {
-    [ -z "$1" ] || in_range "$1" 1 4094 || printf 'Not a VLAN tag: %s. Use a number from 1 to 4094, or leave it empty.\n' "$1"
+    [ -z "$1" ] || in_range "$1" 1 4094 || printf "Not a VLAN tag: '%s'. Use a number from 1 to 4094, or leave it empty.\n" "$1"
 }
 
 check_ip() {
     if [ "$1" = dhcp ]; then
         [ -z "$gateway" ] || echo "A gateway needs a fixed address, such as 192.168.1.50/24, not dhcp."
     elif ! is_ipv4 "${1%/*}" || ! in_range "${1##*/}" 1 32; then
-        printf 'Not a valid address: %s. Use <address>/<bits>, such as 192.168.1.50/24, or dhcp.\n' "$1"
+        printf "Not a valid address: '%s'. Use <address>/<bits>, such as 192.168.1.50/24, or dhcp.\n" "$1"
     fi
 }
 
 check_gateway() {
     if [ -z "$1" ]; then
-        echo "A fixed address needs a gateway, such as 192.168.1.1. The option is --gateway <gatewayAddress>."
+        echo "A fixed address needs a gateway, such as 192.168.1.1.$(option_hint '--gateway <gatewayAddress>')"
     elif ! is_ipv4 "$1"; then
-        printf 'Not a valid gateway: %s. Use an address such as 192.168.1.1.\n' "$1"
+        printf "Not a valid gateway: '%s'. Use an address such as 192.168.1.1.\n" "$1"
     elif [ "$1" = "${ip%/*}" ]; then
         echo "The gateway cannot be the address of the container itself."
     fi
 }
 
 check_dns() {
-    is_ipv4 "$1" || is_ipv6 "$1" || printf 'Not a valid DNS server: %s. Use an address such as 1.1.1.1.\n' "$1"
+    is_ipv4 "$1" || is_ipv6 "$1" || printf "Not a valid DNS server: '%s'. Use an address such as 1.1.1.1.\n" "$1"
 }
 
 check_user() {
     if [ -z "$1" ]; then
-        echo "Give the user to create, such as alex. The option is --user <userName>."
+        echo "Give the user to create, such as alex.$(option_hint '--user <userName>')"
     elif [ "$1" = root ]; then
         echo "Choose a user other than root."
     elif ! printf '%s\n' "$1" | grep -Eq '^[a-z_][a-z0-9_-]{0,31}$'; then
-        printf 'Not a valid user name: %s. Use up to 32 lowercase letters, digits, - and _, starting with a letter.\n' "$1"
+        printf "Not a valid user name: '%s'. Use up to 32 lowercase letters, digits, - and _, starting with a letter.\n" "$1"
+    # Proxmox and Ubuntu both come from Debian, so they share names such as games and sudo. A person cannot use those.
+    elif { getent passwd; getent group; } | awk -F: -v name="$1" '$1 == name && ($3 < 1000 || $3 >= 60000) { found = 1 } END { exit !found }'; then
+        printf "The system itself uses the name '%s'. Choose another.\n" "$1"
     fi
 }
-
-# Stops when an option was given for a step that does not run.
-check_unused() {
-    [ "$docker_no_sudo" -eq 0 ] || [ "$docker" -eq 1 ] || fail "--docker-without-sudo needs Docker. The option is --docker."
-    [ -z "$node_version" ] || [ "$node" -eq 1 ] || fail "--node-version needs Node.js. The option is --node."
-    [ "$github_ssh" -eq 0 ] || [ -n "$git_name" ] || fail "--git-use-github-ssh needs Git. The options are --git-name <gitName> and --git-email <gitEmail>, or --github-user <githubNameOrUrl>."
-    [ -z "$open_ports" ] || ! skipped firewall || fail "--firewall-allow-ports needs the firewall step."
-    [ -z "$never_ban" ] || ! skipped fail2ban || fail "--fail2ban-never-ban needs the fail2ban step."
-    [ -z "$reboot_at" ] || ! skipped auto-updates || fail "--auto-updates-reboot-at needs the auto-updates step."
-}
-
-allow_needs='--ssh-allow-root-login and --ssh-allow-password-login need the harden-ssh step. Without it they do nothing.'
 
 # Usage: check_skip STEPS.
 check_skip() {
@@ -221,26 +221,76 @@ check_skip() {
     for step in $1; do
         case " $skippable " in
             *" $step "*) ;;
-            *) printf 'Cannot skip %s. Steps you can skip: %s\n' "$step" "$skippable"; return 0 ;;
+            *) printf "Cannot skip '%s'. Steps you can skip: %s\n" "$step" "$skippable"; return 0 ;;
         esac
     done
-    case "$zsh $1 " in "1 "*" shell-profile "*) echo "zsh needs the shell-profile step."; return 0 ;; esac
-    case "$allow_root$allow_password $1 " in 1*" harden-ssh "*) echo "$allow_needs" ;; esac
 }
 
-# Usage: check_steps STEPS. The steps to run, as ticked in the list.
-check_steps() {
-    [ "$zsh" != 1 ] || case " $1 " in *" shell-profile "*) ;; *) echo "zsh needs the shell-profile step."; return 0 ;; esac
-    [ -z "$allow_root$allow_password" ] || case " $1 " in *" harden-ssh "*) ;; *) echo "$allow_needs" ;; esac
+# Usage: set_picks SCRIPTS. Turns on the scripts of the list that are in SCRIPTS, and turns off the others.
+set_picks() {
+    for step in $picks_offered; do
+        pick=0
+        case " $1 " in *" $step "*) pick=1 ;; esac
+        case $step in
+            git) git=$pick ;;
+            tailscale) tailscale=$pick ;;
+            docker) docker=$pick ;;
+            node) node=$pick ;;
+            cloudflared) cloudflared=$pick ;;
+            *) [ "$pick" -eq 1 ] || skip="$skip $step" ;;
+        esac
+    done
+}
+
+# Usage: needs_script RUNS NEED OPTION VALUE. RUNS is 1 when the script of this option runs.
+needs_script() {
+    [ -z "$4" ] || [ "$1" -eq 1 ] || printf '%s needs %s.%s\n' "$3" "${2%%. The option is *}" "$(case $2 in *' The option is '*) option_hint "${2##* }" ;; esac)"
+}
+
+# Usage: check_picks SCRIPTS. An option for a script that does not run would do nothing. This also runs in a subshell, so
+# what it sets is gone afterwards.
+check_picks() {
+    set_picks "$1"
+    {
+        runs=$(count_kept harden-ssh) need='the harden-ssh step'
+        needs_script "$runs" "$need" --ssh-port "$ssh_port"
+        needs_script "$runs" "$need" --ssh-allow-root-login "$allow_root"
+        needs_script "$runs" "$need" --ssh-allow-password-login "$allow_password"
+        needs_script "$runs" "$need" --ssh-max-login-tries "$max_tries"
+        needs_script "$runs" "$need" --ssh-block-forwarding "$block_forwarding"
+        needs_script "$runs" "$need" --ssh-allow-x11-forwarding "$allow_x11"
+        runs=$(count_kept firewall) need='the firewall step'
+        needs_script "$runs" "$need" --firewall-allow-ports "$open_ports"
+        needs_script "$runs" "$need" --firewall-interface "$interfaces"
+        needs_script "$runs" "$need" --firewall-forward-tailscale "$forward"
+        need='Tailscale. The option is --tailscale'
+        needs_script "$tailscale" "$need" --firewall-forward-tailscale "$forward"
+        case " $interfaces " in *' tailscale0 '*) needs_script "$tailscale" "$need" '--firewall-interface tailscale0' 1 ;; esac
+        needs_script "$tailscale" "$need" --tailscale-routes "$routes"
+        needs_script "$tailscale" "$need" --tailscale-exit-node "$exit_node"
+        needs_script "$tailscale" "$need" --tailscale-accept-routes "$accept_routes"
+        runs=$(count_kept fail2ban) need='the fail2ban step'
+        needs_script "$runs" "$need" --fail2ban-never-ban "$never_ban"
+        needs_script "$runs" "$need" --fail2ban-ban-after-failed-logins "$ban_after"
+        needs_script "$runs" "$need" --fail2ban-ban-duration "$ban_time"
+        needs_script "$(count_kept shell-profile)" 'the shell-profile step' --zsh "$zsh"
+        runs=$(count_kept auto-updates) need='the auto-updates step'
+        needs_script "$runs" "$need" --auto-updates-reboot-at "$reboot_at"
+        needs_script "$runs" "$need" --auto-updates-reboot-after "$reboot_after"
+        needs_script "$runs" "$need" --auto-updates-no-reboot "$no_reboot"
+        needs_script "$docker" 'Docker. The option is --docker' --docker-without-sudo "$docker_no_sudo"
+        needs_script "$node" 'Node.js. The option is --node' --node-version "$node_version"
+        needs_script "$git" 'Git. The option is --git' --git-use-github-ssh "$github_ssh"
+    } | head -n 1
 }
 
 check_key_file() {
     if [ -z "$1" ]; then
         :
     elif [ ! -f "$1" ]; then
-        printf '%s does not exist. Give the full path of a file on this host.\n' "$1"
+        printf "'%s' does not exist. Give the full path of a file on this host.\n" "$1"
     elif ! grep -Eq '^[^#]*(ssh-|ecdsa-|sk-)[^ ]+ +AAAA' "$1"; then
-        printf '%s has no SSH public keys.\n' "$1"
+        printf "'%s' has no SSH public keys.\n" "$1"
     fi
 }
 
@@ -248,34 +298,263 @@ check_key_file() {
 check_sources() {
     ! skipped harden-ssh || return 0
     if [ -z "$1$key_file$github$url" ] && [ "$add_febkosq8_ssh_keys" != 1 ]; then
-        printf 'With harden-ssh, %s needs an SSH key. Choose where it comes from. The options are --add-file-public-ssh-keys <pathToPublicKeys>, --github-user <githubNameOrUrl> with --add-github-user-public-ssh-keys, --add-url-public-ssh-keys <urlToPublicKeys> and --add-febkosq8-public-ssh-keys, or --skip harden-ssh.\n' "$user"
+        ! can_ask || { printf "With harden-ssh, '%s' needs an SSH key. Tick at least one row and give its keys. If you have no key, stop with Ctrl-C, start again and untick harden-ssh.\n" "$user"; return 0; }
+        printf "With harden-ssh, '%s' needs an SSH key. Choose where it comes from. The options are --add-file-public-ssh-keys <pathToPublicKeys>, --github-user <githubNameOrUrl> with --add-github-user-public-ssh-keys, --add-url-public-ssh-keys <urlToPublicKeys> and --add-febkosq8-public-ssh-keys, or --skip harden-ssh.\n" "$user"
     elif [ "$allow_root" = 1 ] && [ -z "$key_file$github$url" ]; then
         case " $1 " in
             *' file '*|*' github '*|*' url '*) ;;
-            *) echo "With --ssh-allow-root-login, root needs an SSH key. The options are --add-file-public-ssh-keys <pathToPublicKeys>, --github-user <githubNameOrUrl> with --add-github-user-public-ssh-keys and --add-url-public-ssh-keys <urlToPublicKeys>." ;;
+            *) ! can_ask || { echo "Root logins are on, so root needs an SSH key from a file, GitHub or the web. Tick one of those."; return 0; }
+                echo "With --ssh-allow-root-login, root needs an SSH key. The options are --add-file-public-ssh-keys <pathToPublicKeys>, --github-user <githubNameOrUrl> with --add-github-user-public-ssh-keys and --add-url-public-ssh-keys <urlToPublicKeys>." ;;
         esac
     fi
 }
 
 check_timezone() {
     [ -z "$1" ] || timedatectl list-timezones | grep -Fxq -e "$1" ||
-        printf 'Not a time zone: %s. Use one such as Europe/London. List them with: timedatectl list-timezones\n' "$1"
+        printf "Not a time zone: '%s'. Use one such as Europe/London. List them with: timedatectl list-timezones\n" "$1"
 }
 
 check_ssh_port() {
-    in_range "$1" 1 65535 || printf 'Not a valid SSH port: %s. Use a number from 1 to 65535.\n' "$1"
+    in_range "$1" 1 65535 || printf "Not a valid SSH port: '%s'. Use a number from 1 to 65535.\n" "$1"
+}
+
+# Asks for the SSH port of the container. The list also has the ports that SSH on this host uses, when they are not 22.
+ask_ssh_port() {
+    # The name has no quotes in a table.
+    entries=$(sshd -T 2>/dev/null | awk -v host="$(printf '%s\n' "${this_machine#this }" | tr -d "'")" '
+        BEGIN { print "22\tStandard port" }
+        tolower($1) == "port" && $2 != 22 && !seen[$2]++ { print $2 "\tThis " host }')
+    table_rows 'Port|Used by' "$entries"
+    choose_table "SSH port" 22 "$table_body
+other	Another port" "$table_head"
+    [ "$answer" != other ] || ask "SSH port" 22 check_ssh_port
 }
 
 check_git_name() {
-    [ -n "$1" ] || [ -z "$git_email" ] || echo "Git needs a name too. The option is --git-name <gitName>."
+    [ -n "$1" ] || { can_ask && echo "Git needs a name."; } || echo "Git needs a name. The option is --git-name <gitName>."
 }
 
 check_git_email() {
-    if [ -z "$1" ]; then
-        echo "Git needs an email too. The option is --git-email <gitEmail>."
+    if [ -z "$1" ] && can_ask; then
+        echo "Git needs an email."
+    elif [ -z "$1" ]; then
+        echo "Git needs an email. The option is --git-email <gitEmail>."
     elif ! printf '%s\n' "$1" | grep -Eq '^[^@[:space:]]+@[^@[:space:]]+$'; then
-        printf 'Not an email address: %s. Use one such as you@example.com.\n' "$1"
+        printf "Not an email address: '%s'. Use one such as you@example.com.\n" "$1"
     fi
+}
+
+check_tries() {
+    in_range "$1" 1 10 || printf "Not a number of login tries: '%s'. Use a whole number from 1 to 10.\n" "$1"
+}
+
+# Usage: check_interfaces NAMES. SSH on the main network must never be lost, so eth0 is always one of them.
+check_interfaces() {
+    set -f
+    for value in $1; do
+        case $value in
+            eth0|tailscale0) ;;
+            *) printf "Not a network interface of the container: '%s'. Use eth0 or tailscale0.\n" "$value"; return 0 ;;
+        esac
+    done
+    case " $1 " in *' eth0 '*) ;; *) echo "SSH must stay open on the main network, so also use --firewall-interface eth0." ;; esac
+}
+
+check_failed_logins() {
+    in_range "$1" 1 999999999 || printf "Not a number of failed logins: '%s'. Use a whole number, from 1.\n" "$1"
+}
+
+check_duration() {
+    printf '%s\n' "$1" | grep -Eq '^[1-9][0-9]{0,4}[mhd]$' ||
+        printf "Not a ban time: '%s'. Use a number with m, h or d, such as 30m, 1h or 7d.\n" "$1"
+}
+
+# The to-do script gets these ranges, so nothing else may pass.
+check_routes() {
+    [ -n "$1" ] || return 0
+    # The extra comma keeps an empty last entry, so that it is refused too.
+    ranges="$1,"
+    set -f
+    IFS=,
+    for range in $ranges; do
+        is_range "$range" && continue
+        printf "Not a network range: '%s'. Use ranges such as 192.168.1.0/24, separated by commas.\n" "$range"
+        return 0
+    done
+}
+
+check_minutes() {
+    in_range "$1" 1 1440 || printf "Not a number of minutes: '%s'. Use a whole number from 1 to 1440.\n" "$1"
+}
+
+# Usage: check_open_ports PORTS. In the table the row can be ticked with nothing to open, such as with [A].
+check_open_ports() {
+    [ -z "$1" ] || check_ports "$1"
+}
+
+# The settings tables. Each picked script that has something to set gets one, after the list of scripts.
+
+# Usage: setting NAME GIVEN NOW TEXT [VALUE]. Adds a row to the table. GIVEN is what an option set already, and then there is no
+# row. VALUE is one word that no other row of the table has. Without it, that is the first word of NAME.
+setting() {
+    if [ -n "$2" ]; then
+        settings_given="$settings_given${settings_given:+, }$1 $2"
+    else
+        settings_words="$settings_words${settings_words:+ }${5:-${1%% *}}"
+        settings_rows="$settings_rows$1	$3	$4
+"
+    fi
+}
+
+# Usage: settings_of SCRIPT. Sets $settings_title, $settings_rows, $settings_words (the values of the rows), $settings_on (what is
+# ticked at first) and $settings_check. No rows means that there is nothing to ask.
+settings_of() {
+    settings_rows='' settings_words='' settings_given='' settings_on='' settings_check=check_anything
+    case $1 in
+        harden-ssh)
+            ! skipped harden-ssh || return 0
+            settings_title='SSH settings'
+            # With only Febkosq8's keys, root has no key to log in with.
+            [ -z "$key_file$github$url$allow_root" ] || setting 'Root login' "${allow_root:+on}" off 'Root can log in with an SSH key'
+            setting 'Password login' "${allow_password:+on}" off 'Anyone can then try passwords'
+            setting 'SSH port' "$ssh_port" 22 'Change the port'
+            setting 'Login tries' "$max_tries" 3 'Change the tries per connection'
+            if [ -n "$block_forwarding$allow_x11" ]; then
+                [ -z "$block_forwarding" ] || setting 'Block forwarding' on
+                [ -z "$allow_x11" ] || setting 'X11 forwarding' on
+            else
+                setting 'Block forwarding' '' off 'No tunnels or program windows over SSH'
+                setting 'X11 forwarding' '' off 'Its programs can open windows on your screen'
+            fi ;;
+        firewall)
+            ! skipped firewall || return 0
+            settings_title='Firewall settings'
+            setting 'Open ports' "$open_ports" none 'Change the ports to open, next to SSH'
+            [ "$tailscale" -eq 1 ] || return 0
+            setting 'SSH over Tailscale' "$( [ -z "$interfaces" ] || case " $interfaces " in *' tailscale0 '*) echo on ;; *) echo off ;; esac)" on 'Tailscale devices can use SSH'
+            setting 'Forward Tailscale' "${forward:+on}" off 'Its devices reach your main network'
+            settings_on=SSH ;;
+        fail2ban)
+            ! skipped fail2ban || return 0
+            settings_title='Fail2Ban settings'
+            setting 'Failed logins' "$ban_after" 3 'Change how many lead to a ban'
+            setting 'Ban time' "$ban_time" 1h 'Change how long a ban lasts'
+            setting 'Never ban' "${never_ban# }" none 'Change the addresses it never bans' ;;
+        tailscale)
+            [ "$tailscale" -eq 1 ] || return 0
+            settings_title='Tailscale settings'
+            setting 'Subnet routes' "$routes" none 'Change the networks it shares'
+            setting 'Exit node' "${exit_node:+on}" off 'Your devices can go online through it'
+            setting 'Accept routes' "${accept_routes:+on}" off 'Uses networks your devices share' ;;
+        docker)
+            [ "$docker" -eq 1 ] || return 0
+            settings_title='Docker settings'
+            setting 'Docker without sudo' "${docker_no_sudo:+on}" off "Gives $user root power" ;;
+        node)
+            [ "$node" -eq 1 ] || return 0
+            settings_title='Node.js settings'
+            setting 'Version' "$node_version" 'lts/*' 'Change the Node.js version'
+            setting 'pnpm' "${pnpm:+on}" off 'Installs Node.js packages, faster than npm'
+            setting 'PM2' "${pm2:+on}" off 'Keeps Node.js apps running' ;;
+        git)
+            [ "$git" -eq 1 ] || return 0
+            settings_title='Git settings' settings_check=check_git
+            setting 'Name' "$git_name" "${profile_name:-none}" 'Change the name on commits'
+            setting 'Email' "$git_email" "${profile_email:-none}" 'Change the email on commits'
+            setting 'GitHub over SSH' "${github_ssh:+on}" off 'Uses your SSH key, which GitHub must know'
+            [ -n "$profile_name" ] || settings_on='Name Email' ;;
+        shell-profile)
+            ! skipped shell-profile || return 0
+            settings_title='Shell settings'
+            setting 'zsh' "${zsh:+on}" off "Makes zsh the shell of $user, not Bash" ;;
+        auto-updates)
+            ! skipped auto-updates || return 0
+            settings_title='Automatic update settings' settings_check=check_restart
+            setting 'Restart by itself when an update needs it' "${no_reboot:+off}${reboot_at:+on}${reboot_after:+on}" on 'Apps stop briefly'
+            [ -n "$no_reboot$reboot_after" ] || setting 'Change the restart time' "$reboot_at" 03:45 'You type the time'
+            [ -n "$no_reboot$reboot_at" ] || setting 'Restart some minutes after the update instead' "$reboot_after" off 'You type how many' Wait
+            settings_on=Restart ;;
+    esac
+}
+
+# Usage: check_git TICKED. A name or email that is not known yet must be typed.
+check_git() {
+    [ -z "$profile_name" ] || return 0
+    case "${git_name:+Name} $1 " in *'Name '*) ;; *) echo "Git needs a name. Tick Name to type it."; return 0 ;; esac
+    case "${git_email:+Email} $1 " in *'Email '*) ;; *) echo "Git needs an email. Tick Email to type it." ;; esac
+}
+
+# Usage: check_restart TICKED.
+check_restart() {
+    case " $1 " in
+        *' Restart '*) ;;
+        *' Change '*|*' Wait '*) echo "Without a restart, its time does nothing. Tick the restart too, or only untick its time." ;;
+    esac
+}
+
+# Usage: settings_set SCRIPT WORDS TICKED. WORDS are the rows of the table. Takes over each one, and asks for its value.
+settings_set() {
+    for word in $2; do
+        on=
+        case " $3 " in *" $word "*) on=1 ;; esac
+        case $1:$word:$on in
+            harden-ssh:Root:*) allow_root=$on ;;
+            harden-ssh:Password:*) allow_password=$on ;;
+            harden-ssh:SSH:1) ask_ssh_port; ssh_port=$answer ;;
+            harden-ssh:Login:1) ask "Login tries per connection, from 1 to 10. Each key your SSH program offers counts as one" 3 check_tries; max_tries=$answer ;;
+            harden-ssh:Block:*) block_forwarding=$on ;;
+            harden-ssh:X11:1)
+                # Both can be ticked, such as with [A]. The safe one wins.
+                if [ -z "$block_forwarding" ]; then allow_x11=1; else log "SSH forwarding is blocked, so X11 forwarding stays off."; fi ;;
+            firewall:Open:1) ask "Ports to open, separated by commas, such as 80,443,51820/udp. Leave empty for none" '' check_open_ports; open_ports=$answer ;;
+            firewall:SSH:) interfaces=' eth0' ;;
+            firewall:Forward:*) forward=$on ;;
+            fail2ban:Failed:1) ask "Failed logins before a ban" 3 check_failed_logins; ban_after=$answer ;;
+            fail2ban:Ban:1) ask "Ban time, such as 30m, 1h or 7d" 1h check_duration; ban_time=$answer ;;
+            fail2ban:Never:1) ask "Addresses to never ban, separated by spaces. Leave empty for none" '' check_addresses; never_ban=$answer ;;
+            tailscale:Subnet:1) ask "Networks to share, separated by commas. Leave empty for none" '' check_routes; routes=$answer ;;
+            tailscale:Exit:*) exit_node=$on ;;
+            tailscale:Accept:*) accept_routes=$on ;;
+            docker:Docker:*) docker_no_sudo=$on ;;
+            node:Version:1) ask "Node.js version. lts/* is the newest long-term version" 'lts/*' check_version; node_version=$answer ;;
+            node:pnpm:*) pnpm=$on ;;
+            node:PM2:*) pm2=$on ;;
+            git:Name:) git_name=$profile_name ;;
+            git:Name:1) ask "Name for Git commits" "$profile_name" check_git_name; git_name=$answer ;;
+            git:Email:) git_email=$profile_email ;;
+            git:Email:1) ask "Email for Git commits" "$profile_email" check_git_email; git_email=$answer ;;
+            git:GitHub:*) github_ssh=$on ;;
+            shell-profile:zsh:*) zsh=$on ;;
+            auto-updates:Restart:) no_reboot=1 ;;
+            auto-updates:Change:1) ask "Restart time as <hour>:<minute>" 03:45 check_time; reboot_at=$answer ;;
+            auto-updates:Wait:1)
+                # Both can be ticked, such as with [A]. A fixed time at night is the safe one, so that wins.
+                if [ -z "$reboot_at" ]; then
+                    ask "Minutes between the update and the restart, from 1 to 1440" 20 check_minutes; reboot_after=$answer
+                else
+                    log "The restart has a fixed time, so it does not wait some minutes after the update."
+                fi ;;
+        esac
+    done
+}
+
+# Shows the settings tables, one after the other. Without a terminal, every setting keeps its default.
+ask_settings() {
+    settings_scripts='harden-ssh firewall fail2ban tailscale docker node git shell-profile auto-updates'
+    settings_count=0 settings_at=0
+    for script in $settings_scripts; do
+        settings_of "$script"
+        [ -z "$settings_rows" ] || settings_count=$((settings_count + 1))
+    done
+    for script in $settings_scripts; do
+        settings_of "$script"
+        [ -n "$settings_rows" ] || continue
+        settings_at=$((settings_at + 1))
+        [ -z "$settings_given" ] || ! can_ask || log "Set already: $settings_given"
+        table_rows 'Setting|Now|What it does' "${settings_rows%?}"
+        tick "$settings_title ($settings_at of $settings_count)" "$settings_on" "$table_body" "$settings_check" "$table_head" "$settings_words"
+        settings_set "$script" "$settings_words" "$answer"
+    done
 }
 
 # Lists the network bridges of this host, without the ones Proxmox makes for its firewall.
@@ -286,9 +565,169 @@ bridges_list() {
     } | grep -v '^fwbr' | sort -u || true
 }
 
-# Usage: storages CONTENT. Lists the active storages that can hold this content.
+# Usage: storages CONTENT. Lists the active storages that can hold this content, as rows for table_rows 'Storage|Type|Free|Total'.
 storages() {
-    pvesm status --content "$1" 2>/dev/null | awk 'NR > 1 && $3 == "active" { print $1 }'
+    # The sizes are in KB.
+    pvesm status --content "$1" 2>/dev/null | awk '
+        function size(kb) { return kb ~ /^[0-9]+$/ ? sprintf("%.0f GB", kb / 1048576) : "-" }
+        NR > 1 && $3 == "active" { print $1 "\t" $2 "\t" size($6) "\t" size($4) }'
+}
+
+# Lists the network bridges of this host, as rows for table_rows 'Bridge|Address|Used by'.
+bridge_rows() {
+    used=$(for value in /etc/pve/lxc/*.conf /etc/pve/qemu-server/*.conf; do
+        [ -r "$value" ] || continue
+        # Each bridge once for a guest. Snapshots follow the first [section].
+        awk '/^\[/ { exit } /^net[0-9]+: / && match($0, /bridge=[^,]+/) { print substr($0, RSTART + 7, RLENGTH - 7) }' "$value" 2>/dev/null | sort -u
+    done)
+    for value in $bridges; do
+        printf '%s\t%s\t' "$value" "$(ip -br -4 addr show dev "$value" 2>/dev/null | awk '{ address = $3 } END { print (address == "" ? "-" : address) }')"
+        printf '%s\n' "$used" | awk -v name="$value" '$0 == name { n++ } END { print n + 0 (n == 1 ? " guest" : " guests") }'
+    done
+}
+
+# Lists the downloaded templates on the storages for templates, each as STORAGE FILE. A storage that does not answer is left out.
+templates_list() {
+    for value in $template_storages; do
+        timeout 15 pveam list "$value" 2>/dev/null | awk 'sub(/:vztmpl\//, " ", $1) { print $1 }' || :
+    done
+}
+
+# Usage: template_of VERSION. Prints the newest template of this Ubuntu version.
+template_of() {
+    printf '%s\n' "$available" | grep -F "ubuntu-$1-standard_" | sort -V | tail -n 1
+}
+
+# Usage: storages_with VERSION. Lists the storages that have the newest template of this Ubuntu version.
+storages_with() {
+    printf '%s\n' "$downloaded" | awk -v file="$(template_of "$1")" '$2 == file { print $1 }'
+}
+
+# Usage: choose_ubuntu. Shows for each version if it is a long-term one, and if its template is here already.
+choose_ubuntu() {
+    entries=
+    for value in $versions; do
+        lts=No
+        ! in_list "$lts_versions" "$value" || lts=Yes
+        here=$(storages_with "$value" | paste -sd , - | sed 's/,/, /g')
+        entries="$entries$value	$lts	${here:+Downloaded on }${here:-Needs download}
+"
+    done
+    table_rows 'Version|LTS|Template' "${entries%?}"
+    choose_table "Ubuntu version" "$newest_lts" "$table_body" "$table_head"
+}
+
+# Usage: choose_storage QUESTION DEFAULT ROWS.
+choose_storage() {
+    table_rows 'Storage|Type|Free|Total' "$3"
+    choose_table "$1" "$2" "$table_body" "$table_head"
+}
+
+# Usage: choose_table QUESTION DEFAULT ENTRIES HEADER. A list with arrow keys is only on the screen, so this also keeps the
+# table in the state file.
+choose_table() {
+    if can_ask && [ -n "$state_file" ]; then
+        state_flush
+        state_add "$4
+$(printf '%s\n' "$3" | cut -f 2)"
+    fi
+    choose "$@"
+}
+
+# Usage: guest_cards BRIDGE. Lists the network cards on BRIDGE that have a VLAN, of the containers and VMs of this host. A
+# guest has one line for each of its VLANs: ID, VLAN, CT or VM, name, card, DHCP or Static or Unknown, and address.
+guest_cards() {
+    for value in /etc/pve/lxc/*.conf /etc/pve/qemu-server/*.conf; do
+        [ -r "$value" ] || continue
+        case $value in */lxc/*) guest_type=CT ;; *) guest_type=VM ;; esac
+        guest=${value##*/}
+        # Snapshots and pending changes follow the first [section]. The names are text from others, so they are cleaned.
+        awk -v id="${guest%.conf}" -v type="$guest_type" -v bridge="$1" '
+            function field(text, key, part, count, i) {
+                count = split(text, part, ",")
+                for (i = 1; i <= count; i++) if (index(part[i], key "=") == 1) return substr(part[i], length(key) + 2)
+                return ""
+            }
+            function clean(text) { gsub(/[^A-Za-z0-9:._-]/, "", text); return text == "" ? "-" : text }
+            /^\[/ { exit }
+            /^(host)?name: / { name = $2 }
+            /^agent: / { agent = $2 ~ /^(enabled=)?1/ }
+            /^ipconfig[0-9]+: / { ip[substr($1, 9) + 0] = field($2, "ip") }
+            /^net[0-9]+: / && field($2, "bridge") == bridge && field($2, "tag") ~ /^[0-9]+$/ {
+                n = substr($1, 4) + 0
+                tag[n] = field($2, "tag")
+                if (type == "CT") { card[n] = field($2, "name"); ip[n] = field($2, "ip") }
+                else { card[n] = $2; sub(/,.*/, "", card[n]); sub(/.*=/, "", card[n]) }
+            }
+            END {
+                for (n = 0; n < 32; n++) if (n in tag && !seen[tag[n]]++) {
+                    kind = "Unknown"; address = "-"
+                    if (ip[n] == "dhcp") kind = "DHCP"
+                    if (ip[n] ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\//) { kind = "Static"; address = ip[n]; sub(/\/.*/, "", address) }
+                    print id, tag[n], type, substr(clean(name), 1, 20), (type == "CT" || agent ? clean(card[n]) : "-"), kind, address
+                }
+            }
+        ' "$value" 2>/dev/null || :
+    done
+}
+
+# Usage: guest_address ID TYPE CARD. Prints the IPv4 address that this card has now, or nothing. It never runs a program of a
+# container: nsenter lets this host's own ip command look at the container's network. A VM is asked through its agent.
+guest_address() {
+    if [ "$2" = CT ]; then
+        # shellcheck disable=SC2016 # The inner shell expands these.
+        timeout 2 sh -c 'pid=$(lxc-info -n "$1" -pH) && [ -n "$pid" ] && nsenter -t "$pid" -n ip -o -4 addr show dev "$2" scope global' sh "$1" "$3" |
+            awk '{ sub(/\/.*/, "", $4); print $4; exit }'
+    elif [ -e "/run/qemu-server/$1.pid" ]; then
+        # The answer has one value per line. The card is the one with the same MAC address.
+        timeout 2 qm guest cmd "$1" network-get-interfaces | awk -F '"' -v mac="$3" '
+            $2 == "hardware-address" { same = tolower($4) == tolower(mac) }
+            $2 == "ip-address" && address == "" && $4 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ { address = $4 }
+            /[{]/ { depth++ }
+            /[}]/ && --depth == 0 { if (same && address != "") { print address; exit }; same = 0; address = "" }
+        '
+    fi 2>/dev/null </dev/null
+}
+
+# Usage: guest_table BRIDGE. Prints a header and then the entries for the VLAN question, or nothing when no guest has a VLAN.
+guest_table() {
+    guest_cards "$1" | (
+        # Side by side, as each lookup can take 2 seconds.
+        while read -r guest tag guest_type name card kind address; do
+            {
+                case $kind:$card in Static:*|*:-) ;; *) address=$(guest_address "$guest" "$guest_type" "$card" || :) ;; esac
+                printf '%s %s %s %s %s %s\n' "$guest" "$tag" "$guest_type" "$name" "${address:--}" "$kind"
+            } &
+        done
+        wait
+    ) | sort -k 1,1n -k 2,2n | awk '
+        function row(id, name, tag, ip, kind) { return sprintf("%-*s   %-*s   %-4s   %-*s   %s", w1, id, w2, name, tag, w3, ip, kind) }
+        BEGIN { w1 = 2; w2 = 4; w3 = 2 }
+        {
+            tag[NR] = $2; id[NR] = $3 " " $1; name[NR] = $4; ip[NR] = $5; kind[NR] = $6
+            if (length(id[NR]) > w1) w1 = length(id[NR])
+            if (length($4) > w2) w2 = length($4)
+            if (length($5) > w3) w3 = length($5)
+        }
+        END {
+            if (!NR) exit
+            print row("ID", "Name", "VLAN", "IP", "Type")
+            print "none\tNo VLAN"
+            for (i = 1; i <= NR; i++) print tag[i] "\t" row(id[i], name[i], tag[i], ip[i], kind[i])
+            print "other\tAnother VLAN"
+        }'
+}
+
+# Asks for the VLAN tag. When guests on this bridge have one, it can be taken from a table of them.
+ask_vlan() {
+    guests=
+    ! can_ask || guests=$(guest_table "$bridge")
+    answer=other
+    [ -z "$guests" ] || choose_table "VLAN tag" none "$(printf '%s\n' "$guests" | tail -n +2)" "$(printf '%s\n' "$guests" | head -n 1)"
+    case $answer in
+        none) answer= ;;
+        other) ask "VLAN tag. Leave empty for none" '' check_vlan ;;
+    esac
 }
 
 # Usage: pick_default LIST PREFERRED. Prints PREFERRED if it is in LIST, or else the first entry.
@@ -304,27 +743,175 @@ skipped() {
 in_container() {
     # pct passes on this host's language settings, which a new container lacks. C.UTF-8 is always there.
     # It passes on the umask too. With 077, users in the container could not read the settings files the steps write.
-    (umask 022 && pct exec "$id" -- env -u LC_ALL -u LANGUAGE LANG=C.UTF-8 "$@" </dev/null)
+    # And it passes on SUDO_USER, who is a user of this host. The steps would take that for a user in the container.
+    (umask 022 && pct exec "$id" -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 "$@" </dev/null)
+}
+
+# Usage: stage_start NAME [STEPS]. Ends the stage before it. STEPS is how many steps will run, for a stage that has steps.
+stage_start() {
+    stage_end
+    stage_number=$((stage_number + 1))
+    stage_name=$1
+    stage_steps=${2:-}
+    stage_at=0
+    stage_t0=$(date +%s)
+    stage_where
+    stage_head="=== Stage $stage_number of $stage_count: $stage_name ==="
+    if [ "$stage_steps" = '' ] && status_size; then
+        # The questions come before the status line, so these stages only show their title.
+        printf '\n%s\n' "$stage_head"
+        return 0
+    fi
+    status_start
+    stage_say "
+$stage_head   Total time: $(took "$state_t0")"
+    [ "$stage_steps" != 0 ] || stage_say "$(log "This stage has nothing to run.")"
+}
+
+# Ends the stage that is running, if there is one, and keeps its time for the table.
+stage_end() {
+    [ -n "$stage_name" ] || return 0
+    stage_time=$(took "$stage_t0")
+    stage_table="$stage_table$(printf '  %-26s %s' "$stage_number $stage_name" "$stage_time")
+"
+    [ "$stage_steps" = 0 ] || stage_say "$(success "Stage $stage_number of $stage_count: $stage_name ($stage_time) finished. Total time: $(took "$state_t0").")"
+    stage_name=
+}
+
+# Usage: stage_step NAME [HOW]. Call it at the start of each step.
+stage_step() {
+    step=$1
+    stage_at=$((stage_at + 1))
+    stage_where "step $stage_at of $stage_steps: $step"
+    status_start
+    stage_say "$(log "Step $stage_at of $stage_steps: $step${2:-}. Total time: $(took "$state_t0").")"
+}
+
+# Usage: stage_say TEXT. Shows where the run is. The status line shows that too, so with it TEXT only goes to the state file.
+stage_say() {
+    if ! status_size; then
+        printf '%s\n' "$1"
+    elif [ -n "$state_file" ]; then
+        # The lines before it are then in the state file already.
+        state_flush
+        state_add "$1"
+    fi
+}
+
+# The status line is on the last row of the terminal, and the rest scrolls above it. It is only ever written to /dev/tty.
+
+# Sets $status_rows and $status_cols. Returns 1 when there can be no status line: without a terminal, or in a small one.
+status_size() {
+    case ${TERM:-dumb} in dumb) return 1 ;; esac
+    if [ "$state_copying" -eq 1 ]; then [ -t 3 ]; else [ -t 1 ]; fi || return 1
+    status_size=$( (stty size </dev/tty) 2>/dev/null) || return 1
+    status_rows=${status_size% *} status_cols=${status_size#* }
+    [ "$status_rows" -ge 10 ] && [ "$status_cols" -ge 40 ]
+}
+
+# Starts the status line, or starts it again with the values of now. That also repairs what a command did to the terminal.
+status_start() {
+    status_stop
+    status_size || return 0
+    status_loop &
+    status_pid=$!
+}
+
+# Ends the status line and clears its row.
+status_stop() {
+    [ -n "$status_pid" ] || return 0
+    kill "$status_pid" 2>/dev/null || :
+    wait "$status_pid" 2>/dev/null || :
+    status_pid=
+}
+
+# Draws the status line every second, and when the window changes. It also ends when this script is gone.
+status_loop() {
+    # With exec, no copy of the pipes to the state file stays open here. state_flush would wait for that forever.
+    exec 2>/dev/null </dev/null >/dev/tty 3>&- 4>&-
+    state_copying=0
+    status_nap='' status_seen='' status_on=1
+    trap 'status_on=0; kill "$status_nap" || :' TERM
+    trap : WINCH
+    while [ "$status_on" -eq 1 ] && kill -0 $$; do
+        if ! status_size; then
+            [ -z "$status_seen" ] || status_clear
+            status_seen=
+        else
+            if [ "$status_seen" != "$status_size" ]; then
+                # Makes room below the cursor, and lets only the rows above the last one scroll.
+                status_clear
+                printf '\033D\0337\033[1;%sr\0338\033[A' $((status_rows - 1))
+                status_seen=$status_size
+            fi
+            printf '\0337\033[%s;1H\033[2K%s\0338' "$status_rows" "$(status_text)"
+        fi
+        [ "$status_on" -eq 1 ] || break
+        sleep 1 &
+        status_nap=$!
+        wait "$status_nap" || :
+    done
+    [ -z "$status_seen" ] || status_clear
+}
+
+# Lets the whole screen scroll again and clears all below the cursor. An old status line is always there, also when the
+# window changed.
+status_clear() {
+    printf '\0337\033[r\0338\033[J'
+}
+
+# Prints the status line, cut to the width. The step is cut first, so both times stay visible.
+status_text() {
+    status_left=" Stage $stage_number of $stage_count: $stage_name" status_step=
+    status_time=" ($(took "$stage_t0"))"
+    status_total=" | Total $(took "$state_t0")"
+    [ "$stage_at" -eq 0 ] || status_step=" | Step $stage_at of $stage_steps: $step"
+    status_room=$((status_cols - 1 - ${#status_time} - ${#status_total}))
+    status_left=$(printf "%.${status_room}s" "$status_left")
+    status_room=$((status_room - ${#status_left}))
+    printf "%s%s%.${status_room}s%s" "$status_left" "$status_time" "$status_step" "$status_total"
+}
+
+# Usage: stage_where [STEP]. Sets where the run is, for its last line when it stops.
+stage_where() {
+    state_where="stage $stage_number of $stage_count ($stage_name)${1:+, $1}"
+}
+
+# Usage: count_kept STEP... Prints how many of these steps are not skipped.
+count_kept() {
+    kept=0
+    for step in "$@"; do skipped "$step" || kept=$((kept + 1)); done
+    echo "$kept"
 }
 
 # Usage: step_failed DIR. DIR is the folder in the container where the step keeps its state file.
 step_failed() {
-    step_error="$step failed after $(took "$step_t0")."
-    # A step that failed before it started, such as in the download, has no state file.
-    if in_container test -e "$1/$step-latest.log"; then
-        step_error="$step_error Its state file in the container: $1/$step-latest.log."
+    step_error="'$step' failed after '$(took "$step_t0")'."
+    # Only a file written since the step started is from this run. A step that failed in the download has none.
+    step_file=$(in_container find "$1" -name "$step-*_UTC.log" -newermt "@$step_t0" 2>/dev/null | head -n 1)
+    if [ -n "$step_file" ]; then
+        step_error="$step_error Its state file in the container is '$step_file'."
     else
         step_error="$step_error It left no state file in the container."
     fi
-    fail "$step_error The container is still there. Fix the problem and run the script inside it, or remove the container with: pct destroy $id"
+    fail "$step_error"
+}
+
+# Runs when the setup stops after the container was made, also with Ctrl-C.
+setup_stopped() {
+    write_note stopped
+    # Errors take another way to the screen, so this keeps the lines in order.
+    state_flush
+    warn "Container '$id' is still there, but its setup is not finished. To remove it with everything in it, copy the next line and run it on this host:"
+    # Without --force, Proxmox refuses to remove a running container.
+    printf '\n%s\n\n' "${todo_sudo}pct destroy $id --force"
 }
 
 # Usage: root_step SCRIPT ARGS... Downloads a setup script inside the container and runs it as root.
 root_step() {
-    log "Running $1."
     script=$1
     step=${script##*/}
-    step=${step%.sh}
+    stage_step "${step%.sh}"
     step_t0=$(date +%s)
     shift
     [ "$verbose" -eq 0 ] || set -- "$@" --verbose
@@ -335,16 +922,15 @@ root_step() {
 curl -fsSL "$1" -o "$f" || { rm -f "$f"; echo "Could not download $1" >&2; exit 1; }
 shift; sh "$f" "$@"; rc=$?; rm -f "$f"; exit $rc' sh "$base_url/$script" "$@" ||
         step_failed "${state_given_dir:-$root_state}"
-    success "$step finished in $(took "$step_t0")."
+    success "'$step' finished in '$(took "$step_t0")'."
     steps_done="$steps_done $step"
 }
 
 # Usage: user_step SCRIPT ARGS... Runs a setup script inside the container as the new user.
 user_step() {
-    log "Running $1 as $user."
     script=$1
     step=${script##*/}
-    step=${step%.sh}
+    stage_step "${step%.sh}" " as $user"
     step_t0=$(date +%s)
     shift
     [ "$verbose" -eq 0 ] || set -- "$@" --verbose
@@ -356,7 +942,7 @@ user_step() {
         temp_sudo_added=1
         # shellcheck disable=SC2016 # The container's shell expands these.
         in_container sh -c 'printf "%s ALL=(ALL:ALL) NOPASSWD: ALL\n" "$1" > "$2" && chmod 440 "$2"' sh "$user" "$temp_sudo" ||
-            fail "Could not let $user use sudo for $step."
+            fail "Could not let '$user' use sudo for '$step'."
     fi
     # shellcheck disable=SC2016 # The container's shell expands these.
     in_container runuser -u "$user" -- env HOME="$user_home" USER="$user" LOGNAME="$user" SHELL=/bin/bash XDG_STATE_HOME="$user_home/.local/state" sh -c 'cd "$HOME" || exit 1
@@ -365,8 +951,30 @@ curl -fsSL "$1" -o "$f" || { rm -f "$f"; echo "Could not download $1" >&2; exit 
 shift; sh "$f" "$@"; rc=$?; rm -f "$f"; exit $rc' sh "$base_url/$script" "$@" ||
         step_failed "$user_state"
     cleanup
-    success "$step finished in $(took "$step_t0")."
+    success "'$step' finished in '$(took "$step_t0")'."
     steps_done="$steps_done $step"
+}
+
+# The last install step, as the steps before it can add packages and sources. It does what aup does for apt.
+full_update() {
+    stage_step full-update
+    step_t0=$(date +%s)
+    # A timer in the container can use apt at this moment. The timeout does not cover the lock of "update", so that is tried again.
+    # shellcheck disable=SC2016 # The container's shell expands these.
+    if in_container env DEBIAN_FRONTEND=noninteractive sh -c 'for part in update full-upgrade autoremove; do
+    tries=0
+    until apt-get -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$part"; do
+        tries=$((tries + 1))
+        [ "$part" = update ] && [ "$tries" -lt 6 ] || exit 1
+        sleep 20
+    done
+done'; then
+        success "'$step' finished in '$(took "$step_t0")'."
+        steps_done="$steps_done $step"
+    else
+        # The setup itself is done, so this does not stop the run.
+        warn "Could not update every package in container '$id'. To do that later, run inside it: sudo apt update && sudo apt full-upgrade"
+    fi
 }
 
 # Usage: shell_quote VALUE. Prints VALUE so that a shell reads it back as one word.
@@ -377,14 +985,16 @@ shell_quote() {
     esac
 }
 
-# Prints the README's command with every setting this run used, except the ID and a random host name.
+# Prints the README's command with every setting this run used, except the ID, a random host name and a fixed address.
 rerun_command() {
     # --defaults answers no to what is off here, as most of those options have no "off" form.
     set -- --defaults --user "$user"
     [ "$hostname" = "$default_hostname" ] || set -- "$@" --hostname "$hostname"
     set -- "$@" --ubuntu "$ubuntu" --template-storage "$template_storage" --storage "$storage" --disk "$disk" \
-        --cores "$cores" --memory "$memory" --swap "$swap" --bridge "$bridge" ${vlan:+--vlan "$vlan"} \
-        --ip "$ip" ${gateway:+--gateway "$gateway"} ${dns:+--dns "$dns"}
+        --cores "$cores" --memory "$memory" --swap "$swap" --bridge "$bridge" ${vlan:+--vlan "$vlan"}
+    # Two containers cannot share a fixed address, so the note says to add one.
+    [ "$ip" != dhcp ] || set -- "$@" --ip dhcp
+    set -- "$@" ${dns:+--dns "$dns"}
     [ "$privileged" -eq 0 ] || set -- "$@" --privileged
     if [ "$onboot" -eq 1 ]; then set -- "$@" --start-on-boot; else set -- "$@" --no-start-on-boot; fi
     case $key_file in
@@ -409,11 +1019,15 @@ EOF
     set -- "$@" ${timezone:+--timezone "$timezone"} ${ssh_port:+--ssh-port "$ssh_port"}
     [ "$allow_root" -eq 0 ] || set -- "$@" --ssh-allow-root-login
     [ "$allow_password" -eq 0 ] || set -- "$@" --ssh-allow-password-login
+    # An empty value is the default of the script that runs in the container.
+    set -- "$@" ${max_tries:+--ssh-max-login-tries "$max_tries"} ${block_forwarding:+--ssh-block-forwarding} ${allow_x11:+--ssh-allow-x11-forwarding}
     for value in $skip; do set -- "$@" --skip "$value"; done
     set -- "$@" ${open_ports:+--firewall-allow-ports "$open_ports"}
+    for value in $interfaces; do set -- "$@" --firewall-interface "$value"; done
+    set -- "$@" ${forward:+--firewall-forward-tailscale} ${ban_after:+--fail2ban-ban-after-failed-logins "$ban_after"} ${ban_time:+--fail2ban-ban-duration "$ban_time"}
     for value in $never_ban; do set -- "$@" --fail2ban-never-ban "$value"; done
-    set -- "$@" ${reboot_at:+--auto-updates-reboot-at "$reboot_at"}
-    [ "$tailscale" -eq 0 ] || set -- "$@" --tailscale
+    set -- "$@" ${reboot_at:+--auto-updates-reboot-at "$reboot_at"} ${reboot_after:+--auto-updates-reboot-after "$reboot_after"} ${no_reboot:+--auto-updates-no-reboot}
+    [ "$tailscale" -eq 0 ] || set -- "$@" --tailscale ${routes:+--tailscale-routes "$routes"} ${exit_node:+--tailscale-exit-node} ${accept_routes:+--tailscale-accept-routes}
     [ "$docker" -eq 0 ] || set -- "$@" --docker
     [ "$docker_no_sudo" -eq 0 ] || set -- "$@" --docker-without-sudo
     [ "$node" -eq 0 ] || set -- "$@" --node
@@ -421,9 +1035,8 @@ EOF
     [ "$pnpm" -eq 0 ] || set -- "$@" --pnpm
     [ "$pm2" -eq 0 ] || set -- "$@" --pm2
     [ "$cloudflared" -eq 0 ] || set -- "$@" --cloudflared
-    [ "$latest_git" -eq 0 ] || set -- "$@" --latest-git
     [ "$zsh" -eq 0 ] || set -- "$@" --zsh
-    [ -z "$git_name" ] || set -- "$@" --git-name "$git_name" --git-email "$git_email"
+    [ "$git" -eq 0 ] || set -- "$@" --git --git-name "$git_name" --git-email "$git_email"
     [ "$github_ssh" -eq 0 ] || set -- "$@" --git-use-github-ssh
     [ "$verbose" -eq 0 ] || set -- "$@" --verbose
     [ -z "$state_given_dir" ] || set -- "$@" --state-dir "$state_given_dir"
@@ -445,9 +1058,38 @@ EOF
     printf '\n'
 }
 
+# Usage: note_escape VALUE. Prints VALUE safe for HTML, but not between quotes.
+note_escape() {
+    printf '%s\n' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'
+}
+
 # Usage: note_html VALUE. Prints VALUE safe for HTML, and lets a long path wrap after a slash.
 note_html() {
-    printf '%s\n' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s|/|/<wbr>|g'
+    note_escape "$1" | sed 's|/|/<wbr>|g'
+}
+
+# Usage: source_text ADDRESS TEXT [COUNT]. Prints where public SSH keys come from, for the summary.
+source_text() {
+    printf '%s%s\n' "$2" "${3:+ ($3)}"
+}
+
+# Usage: source_link ADDRESS TEXT [COUNT]. The same for the note, as a link when there is an ADDRESS.
+source_link() {
+    source_shown=$(note_html "$2")
+    if [ -n "$1" ] && [ "$note_links" -eq 1 ]; then
+        source_shown="<a href=\"$(note_escape "$1" | sed "s/\"/\\&quot;/g; s/'/\\&#39;/g")\">$source_shown</a>"
+    fi
+    printf '%s%s\n' "$source_shown" "${3:+ ($3)}"
+}
+
+# Usage: key_sources source_text|source_link. Prints where the public SSH keys come from, or "none".
+key_sources() {
+    {
+        [ -z "$key_file" ] || "$1" '' "$key_file"
+        [ -z "$github" ] || "$1" "https://github.com/$github.keys" "github.com/$github" "$(printf '%s\n' "$github_keys" | grep -c .)"
+        [ -z "$url" ] || "$1" "$url" "$url" "$(printf '%s\n' "$url_keys" | grep -c .)"
+        [ "$add_febkosq8_ssh_keys" -eq 0 ] || "$1" "https://$febkosq8_keys" "$febkosq8_keys"
+    } | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 } END { print NR ? "" : "none" }'
 }
 
 # Usage: note_list ' A B'. Prints "A, B", or "none".
@@ -468,9 +1110,22 @@ summary_row() {
 # Usage: given_rows ROW. Runs ROW NAME VALUE for each of these settings that is in use.
 given_rows() {
     [ -z "$dns" ] || "$1" 'DNS server' "$dns"
+    [ -z "$max_tries" ] || "$1" 'Login tries' "$max_tries"
+    [ -z "$block_forwarding" ] || "$1" 'SSH forwarding' blocked
+    [ -z "$allow_x11" ] || "$1" 'X11 forwarding' yes
     [ -z "$open_ports" ] || "$1" 'Open ports' "$(note_list "$(printf '%s\n' "$open_ports" | tr , ' ')")"
+    [ -z "$interfaces" ] || "$1" 'SSH allowed on' "$(note_list "$interfaces")"
+    [ -z "$forward" ] || "$1" 'Main network' 'open to Tailscale devices'
+    [ -z "$ban_after" ] || "$1" 'Ban after' "$ban_after failed logins"
+    [ -z "$ban_time" ] || "$1" 'Ban time' "$ban_time"
     [ -z "$never_ban" ] || "$1" 'Never banned' "$(note_list "$never_ban")"
-    [ -z "$reboot_at" ] || "$1" 'Restart time' "$reboot_at"
+    [ -z "$routes" ] || "$1" 'Shared networks' "$(note_list "$(printf '%s\n' "$routes" | tr , ' ')")"
+    [ -z "$exit_node" ] || "$1" 'Exit node' yes
+    [ -z "$accept_routes" ] || "$1" 'Accept routes' yes
+    restart="at ${reboot_at:-03:45}, when an update needs it"
+    [ -z "$reboot_after" ] || restart="$reboot_after minutes after an update that needs it"
+    [ -z "$no_reboot" ] || restart=never
+    skipped auto-updates || "$1" 'Update restart' "$restart"
     [ "$docker_no_sudo" -eq 0 ] || "$1" 'Docker no sudo' "$user"
     [ -z "$node_version" ] || "$1" 'Node.js version' "$node_version"
     [ "$github_ssh" -eq 0 ] || "$1" 'GitHub over SSH' yes
@@ -487,10 +1142,10 @@ note_fold() {
 # Usage: note_text running|finished|stopped. Prints the container's note, in Markdown and HTML.
 # Proxmox removes inline styles, but keeps tables, folds and the classes of its own icons and colors.
 note_text() {
+    note_status=
     case $1 in
-        running) note_icon='fa-clock-o warning' note_result='Setup is running' ;;
-        finished) note_icon='fa-check-circle good' note_result='Setup finished' ;;
-        stopped) note_icon='fa-times-circle critical' note_result="Setup stopped at $step" ;;
+        running) note_status='<i class="fa fa-clock-o warning"></i> Setup is running' ;;
+        stopped) note_status="<i class=\"fa fa-times-circle critical\"></i> Setup stopped at $step" ;;
     esac
     # harden-ssh sets the port, so without it SSH stays on 22.
     note_port=22
@@ -504,15 +1159,17 @@ note_text() {
         note_ssh="$note_ssh (from DHCP, can change)"
     fi
 
-    printf '<h4><i class="fa %s"></i> %s</h4>\n\n<table width="100%%">\n' "$note_icon" "$note_result"
+    printf '<h4><i class="fa fa-cube"></i> %s</h4>\n\n' "$(note_html "$hostname")"
+    [ -z "$note_status" ] || printf '<p>%s</p>\n\n' "$note_status"
+    printf '<table width="100%%">\n'
     note_row SSH "$note_ssh"
     note_row 'Shell from the host' "<code>pct enter $id</code>"
-    note_row Container "$hostname, Ubuntu $ubuntu, user $user"
+    note_row System "Ubuntu $ubuntu, user $user"
     printf '</table>\n\n<p></p>\n'
     {
         printf '<table width="100%%">\n'
         note_row 'Time zone' "$(note_html "${timezone:-unchanged}")"
-        note_row 'Public SSH keys' "$(note_html "${ssh_keys:-none}")"
+        note_row 'Public SSH keys' "$(key_sources source_link)"
         note_row 'Private SSH keys' "$(note_html "$private_shown")"
         note_row Git "$(note_html "${git_as:-not set up}")"
         note_row 'Root login' "$root_login"
@@ -525,8 +1182,12 @@ note_text() {
         note_row Extras "$(note_list "$extras")"
         printf '</table>\n'
     } | note_fold 'What was set up'
-    # shellcheck disable=SC2016 # The backticks are Markdown.
-    printf '```sh\n%s\n```\n' "$(rerun_command)" | note_fold 'Make another one like it'
+    {
+        [ "$ip" = dhcp ] ||
+            printf 'This container has a fixed address. Add <code>--ip</code> with a free one and <code>--gateway</code>, or the new one uses DHCP.\n\n'
+        # shellcheck disable=SC2016 # The backticks are Markdown.
+        printf '```sh\n%s\n```\n' "$(rerun_command)"
+    } | note_fold 'Make another one like it'
     container_state="<samp>$(note_html "${state_given_dir:-$root_state}")</samp>${user_state:+<br><samp>$(note_html "$user_state")</samp>}"
     [ "$state_off" -eq 0 ] || container_state='<samp>none</samp>'
     {
@@ -541,9 +1202,163 @@ note_text() {
 
 # Usage: write_note running|finished|stopped. Sets the note of the new container. A note that fails never stops the setup.
 write_note() {
-    # Proxmox allows 8192 characters and keeps the line breaks.
-    pct set "$id" --description "$(note_text "$1")" ||
-        warn "Could not write the note of container $id."
+    note_links=1
+    note=$(note_text "$1")
+    # Proxmox allows 8192 characters and keeps the line breaks. A very long address fits only without its link.
+    [ "${#note}" -le 8192 ] || { note_links=0; note=$(note_text "$1"); }
+    pct set "$id" --description "$note" ||
+        warn "Could not write the note of container '$id'."
+}
+
+# Usage: todo_add ITEM TEXT COMMAND. Adds something that only the user can do. COMMAND does it without the to-do script.
+todo_add() {
+    todo_count=$((todo_count + 1))
+    todo_items="$todo_items${todo_items:+ }$1"
+    todo_list="$todo_list  $todo_count. $2
+"
+    todo_commands="$todo_commands$todo_sudo$3
+"
+}
+
+# Usage: root_only DIR. Checks that DIR and every folder above it belong to root, and that no one else can write to them.
+root_only() {
+    root_dir=$(cd -P -- "$1" 2>/dev/null && pwd -P) || return 1
+    while [ "$root_dir" != / ]; do
+        [ -n "$(find "$root_dir" -prune -user 0 ! -perm -020 ! -perm -002 2>/dev/null)" ] || return 1
+        root_dir=$(dirname "$root_dir")
+    done
+}
+
+# Sets $todo_file. Root runs that file, so it is never in a folder that another user can change.
+todo_path() {
+    todo_dir=$(state_root_dir)
+    if [ -n "$state_given_dir" ] && root_only "$state_given_dir"; then todo_dir=$state_given_dir; fi
+    todo_file=$todo_dir/to-do-$id.sh
+    todo_sudo=
+    [ -z "${SUDO_USER:-}" ] || todo_sudo='sudo '
+    todo_run="${todo_sudo}sh $(shell_quote "$todo_file")"
+}
+
+# Prints the to-do script. It needs nothing else, and has no password, key or sign-in link in it.
+todo_script() {
+    cat <<EOF
+#!/bin/sh
+# Does what is left to do for container $id. Run it as root on the Proxmox host. It removes itself when all is done.
+# Made $made by $state_script.sh $version, $repo
+set -u
+
+id=$(shell_quote "$id")
+hostname=$(shell_quote "$hostname")
+items=$(shell_quote "$todo_items")
+file=$(shell_quote "$todo_file")
+again=$(shell_quote "$todo_run")
+tailscale_routes=$(shell_quote "$routes")
+tailscale_exit_node=${exit_node:-0}
+tailscale_accept_routes=${accept_routes:-0}
+EOF
+    cat <<'EOF'
+
+# Usage: tell LEVEL TEXT.
+tell() {
+    printf '[%s] [%s] [to-do] %s\n' "$(LC_ALL=C date -u '+%d-%b-%Y %H:%M:%S UTC')" "$1" "$2"
+}
+
+stop() {
+    tell ERROR "$1 Nothing was done." >&2
+    exit 1
+}
+
+# Usage: item_text ITEM.
+item_text() {
+    case $1 in
+        tailscale) echo 'Tailscale sign-in' ;;
+        password:*) echo "password of '${1#password:}'" ;;
+    esac
+}
+
+do_tailscale() {
+    if pct exec "$id" -- tailscale status </dev/null >/dev/null 2>&1; then
+        tell INFO "Already signed in."
+    else
+        tell INFO "Open the link below to sign in."
+        pct exec "$id" -- tailscale up || return 1
+    fi
+    # Only now, as the first "tailscale up" puts every setting back to its default.
+    pct exec "$id" -- tailscale set --accept-dns=true </dev/null || return 1
+    [ "$tailscale_accept_routes" -eq 0 ] || pct exec "$id" -- tailscale set --accept-routes=true </dev/null || return 1
+    [ -z "$tailscale_routes" ] || pct exec "$id" -- tailscale set --advertise-routes="$tailscale_routes" </dev/null || return 1
+    [ "$tailscale_exit_node" -eq 0 ] || pct exec "$id" -- tailscale set --advertise-exit-node=true </dev/null || return 1
+    [ -z "$tailscale_routes" ] && [ "$tailscale_exit_node" -eq 0 ] ||
+        tell WARN "Approve the shared networks or the exit node in the Tailscale admin console: https://login.tailscale.com/admin/machines"
+    pct exec "$id" -- tailscale set --auto-update=true </dev/null || tell WARN "Automatic updates are not available here. Continuing."
+}
+
+# Usage: do_password USER.
+do_password() {
+    if pct exec "$id" -- passwd -S "$1" </dev/null 2>/dev/null | awk '$2 ~ /^PS?$/ { found = 1 } END { exit !found }'; then
+        tell INFO "'$1' already has a password."
+    else
+        tell INFO "Type a new password for '$1'."
+        pct exec "$id" -- passwd "$1"
+    fi
+}
+
+[ "$(id -u)" -eq 0 ] || stop "Run this as root on the Proxmox host."
+command -v pct >/dev/null 2>&1 || stop "This is not a Proxmox host."
+config=$(pct config "$id" 2>/dev/null) || stop "There is no container '$id' on this host. If you removed it, you can delete '$file' too."
+name=$(printf '%s\n' "$config" | sed -n 's/^hostname: //p' | head -n 1)
+[ "$name" = "$hostname" ] || stop "Container '$id' is now called '$name', not '$hostname', so '$file' is not for it. You can delete that file."
+[ "$(pct status "$id" 2>/dev/null)" = 'status: running' ] || stop "Container '$id' is not running. Start it with: pct start $id"
+
+# Ctrl-C stops the item it is on, and then the next one starts.
+trap : INT
+count=0 at=0 left=
+for item in $items; do count=$((count + 1)); done
+for item in $items; do
+    at=$((at + 1))
+    text=$(item_text "$item")
+    tell INFO "$at of $count: $text."
+    case $item in
+        tailscale) do_tailscale ;;
+        password:*) do_password "${item#password:}" ;;
+    esac
+    # shellcheck disable=SC2181 # The result of the item above.
+    if [ $? -eq 0 ]; then
+        tell SUCCESS "Done: $text."
+    else
+        tell WARN "Not done: $text."
+        left="$left${left:+, }$text"
+    fi
+done
+if [ -n "$left" ]; then
+    tell WARN "Still left: $left. To go on, run: $again"
+    exit 1
+fi
+rm -f -- "$file"
+tell SUCCESS "All done. This file is no longer needed, so it was removed."
+EOF
+}
+
+# Writes the to-do script to $todo_file, in the place of an old one. It gets that name only when it is complete.
+todo_write() {
+    (umask 077 && mkdir -p "$todo_dir") 2>/dev/null && [ ! -d "$todo_file" ] || return 1
+    todo_new=$(mktemp "$todo_file.XXXXXX" 2>/dev/null) || return 1
+    if todo_script >"$todo_new" && chmod 700 "$todo_new" && mv -f "$todo_new" "$todo_file"; then return 0; fi
+    rm -f "$todo_new"
+    return 1
+}
+
+# Shows what is left to do, and one line that does it. Without the to-do script, it shows a command for each item.
+todo_show() {
+    log "Left to do for container '$id':"
+    printf '%s' "$todo_list"
+    if [ "$todo_made" -eq 1 ]; then
+        log "To do this now, copy the next line and run it on this host:"
+        printf '\n%s\n\n' "$todo_run"
+    else
+        log "To do this now, copy these lines one by one and run them on this host:"
+        printf '\n%s\n' "$todo_commands"
+    fi
 }
 
 # Removes the temporary sudo rule and the copies of the private keys. If that fails, the next call tries again. The last one is on exit.
@@ -552,14 +1367,14 @@ cleanup() {
         if in_container rm -rf "$temp_key_dir"; then
             temp_key_added=0
         else
-            warn "Could not remove $temp_key_dir inside container $id. It has private SSH keys, so remove it yourself."
+            warn "Could not remove '$temp_key_dir' inside container '$id'. It has private SSH keys, so remove it yourself."
         fi
     fi
     [ "$temp_sudo_added" -eq 1 ] || return 0
     if in_container rm -f "$temp_sudo"; then
         temp_sudo_added=0
     else
-        warn "Could not remove $temp_sudo inside container $id. Remove it yourself."
+        warn "Could not remove '$temp_sudo' inside container '$id'. Remove it yourself."
     fi
 }
 
@@ -570,11 +1385,13 @@ main() {
     id='' hostname='' ubuntu='' template_storage='' storage='' disk='' cores='' memory='' swap=''
     bridge='' vlan='' ip='' gateway='' privileged='' onboot=''
     user='' key_file='' github_user='' add_github=0 github='' github_keys='' url_from='' url='' url_keys='' add_febkosq8_ssh_keys='' private_keys='' passwordless='' timezone='' ssh_port='' allow_root='' allow_password='' skip=''
-    tailscale='' docker='' node='' pnpm='' pm2='' cloudflared='' latest_git='' zsh='' git_name='' git_email=''
-    dns='' open_ports='' never_ban='' reboot_at='' docker_no_sudo='' node_version='' github_ssh=''
+    tailscale='' docker='' node='' pnpm='' pm2='' cloudflared='' zsh='' git='' git_name='' git_email='' profile_name='' profile_email=''
+    dns='' docker_no_sudo='' node_version='' github_ssh=''
+    max_tries='' block_forwarding='' allow_x11='' open_ports='' interfaces='' forward='' ban_after='' ban_time='' never_ban=''
+    routes='' exit_node='' accept_routes='' reboot_at='' reboot_after='' no_reboot=''
     while [ $# -gt 0 ]; do
         case $1 in
-            --id|--hostname|--ubuntu|--template-storage|--storage|--disk|--cores|--memory|--swap|--bridge|--vlan|--ip|--gateway|--dns|--github-user|--add-file-public-ssh-keys|--add-url-public-ssh-keys|--add-private-ssh-key|--user|--timezone|--ssh-port|--skip|--firewall-allow-ports|--fail2ban-never-ban|--auto-updates-reboot-at|--node-version|--git-name|--git-email)
+            --id|--hostname|--ubuntu|--template-storage|--storage|--disk|--cores|--memory|--swap|--bridge|--vlan|--ip|--gateway|--dns|--github-user|--add-file-public-ssh-keys|--add-url-public-ssh-keys|--add-private-ssh-key|--user|--timezone|--ssh-port|--skip|--ssh-max-login-tries|--firewall-allow-ports|--firewall-interface|--fail2ban-never-ban|--fail2ban-ban-after-failed-logins|--fail2ban-ban-duration|--tailscale-routes|--auto-updates-reboot-at|--auto-updates-reboot-after|--node-version|--git-name|--git-email)
                 [ $# -ge 2 ] || fail "$1 needs a value."
                 case $1 in
                     --id) id=$2 ;;
@@ -593,9 +1410,15 @@ main() {
                     --add-file-public-ssh-keys) key_file=$2 ;;
                     --dns) dns=$2 ;;
                     --github-user) github_user=$2 ;;
+                    --ssh-max-login-tries) max_tries=$2 ;;
                     --firewall-allow-ports) open_ports=$2 ;;
+                    --firewall-interface) interfaces="$interfaces $2" ;;
                     --fail2ban-never-ban) never_ban="$never_ban $2" ;;
+                    --fail2ban-ban-after-failed-logins) ban_after=$2 ;;
+                    --fail2ban-ban-duration) ban_time=$2 ;;
+                    --tailscale-routes) routes=$2 ;;
                     --auto-updates-reboot-at) reboot_at=$2 ;;
+                    --auto-updates-reboot-after) reboot_after=$2 ;;
                     --node-version) node_version=$2 ;;
                     --add-url-public-ssh-keys) url_from=$2 ;;
                     --add-private-ssh-key) private_keys="$private_keys${private_keys:+
@@ -604,13 +1427,19 @@ main() {
                     --timezone) timezone=$2 ;;
                     --ssh-port) ssh_port=$2 ;;
                     --skip) skip="$skip $2" ;;
-                    --git-name) git_name=$2 ;;
-                    --git-email) git_email=$2 ;;
+                    --git-name) git_name=$2 git=1 ;;
+                    --git-email) git_email=$2 git=1 ;;
                 esac
                 shift 2 ;;
             --add-private-ssh-key=*) fail "Put a space, not =, between --add-private-ssh-key and the file." ;;
             --ssh-allow-root-login) allow_root=1; shift ;;
             --ssh-allow-password-login) allow_password=1; shift ;;
+            --ssh-block-forwarding) block_forwarding=1; shift ;;
+            --ssh-allow-x11-forwarding) allow_x11=1; shift ;;
+            --firewall-forward-tailscale) forward=1; shift ;;
+            --auto-updates-no-reboot) no_reboot=1; shift ;;
+            --tailscale-exit-node) exit_node=1; shift ;;
+            --tailscale-accept-routes) accept_routes=1; shift ;;
             --privileged) privileged=1; shift ;;
             --start-on-boot) onboot=1; shift ;;
             --no-start-on-boot) onboot=0; shift ;;
@@ -625,7 +1454,7 @@ main() {
             --pnpm) pnpm=1; node=1; shift ;;
             --pm2) pm2=1; node=1; shift ;;
             --cloudflared) cloudflared=1; shift ;;
-            --latest-git) latest_git=1; shift ;;
+            --git) git=1; shift ;;
             --zsh) zsh=1; shift ;;
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
@@ -634,10 +1463,12 @@ main() {
             *)
                 # The unknown option can then be a line of the key.
                 [ "$mask_on" -eq 0 ] || fail "The value of --add-private-ssh-key is not a file."
-                usage >&2; fail "Unknown option: $1" ;;
+                usage >&2; fail "Unknown option: '$1'" ;;
         esac
     done
 
+    stage_count=7 stage_number=0 stage_name='' stage_table='' status_pid=''
+    stage_start Checks
     machine_start
     machine_root "on the Proxmox host"
     if [ "$machine_ok" -eq 1 ]; then
@@ -649,7 +1480,7 @@ main() {
         if [ -z "$missing" ]; then
             machine_passed "this is a Proxmox host, with pct, pveam, pvesm and pvesh."
         else
-            machine_failed "missing:$missing. Run this script on a Proxmox host."
+            machine_failed "missing '${missing# }'. Run this script on a Proxmox host."
         fi
     fi
     # The other checks need these tools.
@@ -664,14 +1495,16 @@ main() {
             machine_failed "Proxmox lists no Ubuntu templates. Check that this host can reach the internet."
         fi
         machine_check "which storages can hold templates"
-        template_storages=$(storages vztmpl)
+        template_rows=$(storages vztmpl)
+        template_storages=$(printf '%s\n' "$template_rows" | cut -f 1)
         if [ -n "$template_storages" ]; then
             machine_passed "storages for templates: $(one_line "$template_storages")."
         else
             machine_failed "no active storage can hold container templates."
         fi
         machine_check "which storages can hold container disks"
-        disk_storages=$(storages rootdir)
+        disk_rows=$(storages rootdir)
+        disk_storages=$(printf '%s\n' "$disk_rows" | cut -f 1)
         if [ -n "$disk_storages" ]; then
             machine_passed "storages for container disks: $(one_line "$disk_storages")."
         else
@@ -687,8 +1520,9 @@ main() {
     fi
     machine_end
 
-    # The newest long-term version: an even year with .04.
-    newest_lts=$(printf '%s\n' "$versions" | awk -F. '$1 % 2 == 0 && $2 == "04"' | tail -n 1)
+    # A long-term version has an even year and .04.
+    lts_versions=$(printf '%s\n' "$versions" | awk -F. '$1 % 2 == 0 && $2 == "04"')
+    newest_lts=$(printf '%s\n' "$lts_versions" | tail -n 1)
     # A new random host name each run, such as ubuntu-k3f9x2ab.
     # Reads exactly 8 bytes: an endless tr </dev/urandom | head pipe can hang when SIGPIPE is ignored.
     default_hostname="ubuntu-$(od -An -N8 -tu1 /dev/urandom | awk '{ for (i = 1; i <= NF; i++) printf "%s", substr("abcdefghijklmnopqrstuvwxyz0123456789", $i % 36 + 1, 1) }')"
@@ -719,7 +1553,18 @@ main() {
     check_given check_dns "$dns"
     check_given check_ports "$open_ports"
     check_given check_addresses "${never_ban# }"
+    check_given check_tries "$max_tries"
+    [ "$block_forwarding$allow_x11" != 11 ] ||
+        fail "--ssh-block-forwarding also blocks X11 forwarding, so it cannot be used with --ssh-allow-x11-forwarding. Leave one of them out."
+    check_given check_interfaces "${interfaces# }"
+    check_given check_failed_logins "$ban_after"
+    check_given check_duration "$ban_time"
+    check_given check_routes "$routes"
     check_given check_time "$reboot_at"
+    check_given check_minutes "$reboot_after"
+    case ${reboot_at:+x}${reboot_after:+x}${no_reboot:+x} in
+        xx*) fail "--auto-updates-reboot-at, --auto-updates-reboot-after and --auto-updates-no-reboot cannot be used together. Use only one of them." ;;
+    esac
     check_given check_version "$node_version"
     check_given check_github "$github_user"
     github_user=$(github_name "$github_user")
@@ -734,66 +1579,87 @@ main() {
         [ -z "$problem" ] || fail "$problem"
     fi
 
+    stage_start Questions
+    can_ask || log "There is nothing to ask in this run."
+
     # Container questions.
     [ -n "$id" ] || { ask "Container ID" "$(pvesh get /cluster/nextid)" check_id; id=$answer; }
     [ -n "$hostname" ] || { ask "Host name" "$default_hostname" check_hostname; hostname=$answer; }
-    [ -n "$ubuntu" ] || { choose "Ubuntu version" "$newest_lts" "$versions"; ubuntu=$answer; }
-    [ -n "$template_storage" ] || { choose "Storage for the template" "$(pick_default "$template_storages" local)" "$template_storages"; template_storage=$answer; }
-    [ -n "$storage" ] || { choose "Storage for the disk" "$(pick_default "$disk_storages" local-lvm)" "$disk_storages"; storage=$answer; }
+    [ -n "$ubuntu" ] && [ -n "$template_storage" ] || downloaded=$(templates_list)
+    [ -n "$ubuntu" ] || { choose_ubuntu; ubuntu=$answer; }
+    # A storage that has the template already comes first, so nothing is downloaded twice.
+    [ -n "$template_storage" ] || { value=$(storages_with "$ubuntu"); choose_storage "Storage for the template" "$(pick_default "${value:-$template_storages}" local)" "$template_rows"; template_storage=$answer; }
+    [ -n "$storage" ] || { choose_storage "Storage for the disk" "$(pick_default "$disk_storages" local-lvm)" "$disk_rows"; storage=$answer; }
     [ -n "$disk" ] || { ask "Disk size in GB" 8 check_disk; disk=$answer; }
     [ -n "$cores" ] || { ask "CPU cores" 2 check_cores; cores=$answer; }
     [ -n "$memory" ] || { ask "Memory in MB" 2048 check_memory; memory=$answer; }
-    [ -n "$swap" ] || { ask "Swap in MB. 0 for none" 512 check_swap; swap=$answer; }
-    [ -n "$bridge" ] || { choose "Network bridge" "$(pick_default "$bridges" vmbr0)" "$bridges"; bridge=$answer; }
-    [ -n "$vlan" ] || { ask "VLAN tag. Leave empty for none" '' check_vlan; vlan=$answer; }
+    [ -n "$swap" ] || { ask "Swap in MB. 0 for none" 1024 check_swap; swap=$answer; }
+    [ -n "$bridge" ] || { table_rows 'Bridge|Address|Used by' "$(bridge_rows)"; choose_table "Network bridge" "$(pick_default "$bridges" vmbr0)" "$table_body" "$table_head"; bridge=$answer; }
+    [ -n "$vlan" ] || { ask_vlan; vlan=$answer; }
     [ -n "$ip" ] || { ask "IP address as <address>/<bits>, or dhcp" dhcp check_ip; ip=$answer; }
     [ "$ip" = dhcp ] || [ -n "$gateway" ] || { ask "Gateway address" '' check_gateway; gateway=$answer; }
     [ -n "$privileged" ] || { ask_yes "Make it a privileged container? Root inside is then root on this host" n; privileged=$answer; }
     [ -n "$onboot" ] || { ask_yes "Start it when Proxmox starts?" y; onboot=$answer; }
 
-    # Setup questions. The steps come first, as the SSH keys, the SSH port and zsh depend on them.
+    # Setup questions. The scripts to run come first, as the SSH keys and the settings depend on them.
     [ -n "$user" ] || { ask "User to create inside the container" '' check_user; user=$answer; }
-    steps='' entries=''
-    for step in $skippable; do
-        ! skipped "$step" || continue
-        steps="$steps $step"
+    git_given=$git picks_offered='' picks_on='' picks_given='' entries=''
+    for step in $skippable git tailscale docker node cloudflared; do
+        pick=1 pick_given=
         case $step in
-            harden-ssh) text="Own SSH port, limits who can log in" ;;
+            harden-ssh) text="Limits who can log in over SSH, and how" ;;
             firewall) text="Blocks everything except SSH" ;;
-            fail2ban) text="Bans repeated failed logins" ;;
-            shell-profile) text="Bash settings" ;;
+            fail2ban) text="Blocks an address after failed logins" ;;
+            shell-profile) text="Shell settings, and zsh if you want it" ;;
             login-messages) text="Warning banner and system summary" ;;
             quiet-messages) text="Hides the welcome text and apt news" ;;
             auto-updates) text="Installs updates every day" ;;
+            # The GitHub account has a name and email for Git.
+            git) text="The newest Git, with your name and email"; pick_given=$git; [ -n "$github_user" ] || pick=0 ;;
+            tailscale) text="Private network. You sign in after the setup"; pick_given=$tailscale pick=0 ;;
+            docker) text="Runs apps in containers of their own"; pick_given=$docker pick=0 ;;
+            node) text="Node.js, and pnpm or PM2 if you want them"; pick_given=$node pick=0 ;;
+            cloudflared) text="Cloudflare Tunnel, to share apps without open ports"; pick_given=$cloudflared pick=0 ;;
         esac
-        entries="$entries$step $text
+        if skipped "$step"; then
+            continue
+        elif [ -n "$pick_given" ]; then
+            picks_given="$picks_given $step"
+            continue
+        fi
+        picks_offered="$picks_offered $step"
+        [ "$pick" -eq 0 ] || picks_on="$picks_on $step"
+        entries="$entries$step	$text
 "
     done
     if [ -n "$entries" ]; then
-        tick "Steps to run. Untick the ones to skip" "${steps# }" "${entries%?}" check_steps
-        for step in $steps; do
-            case " $answer " in *" $step "*) ;; *) skip="$skip $step" ;; esac
-        done
+        [ -z "$picks_given" ] || ! can_ask || log "Set already: $(note_list "$picks_given")"
+        table_rows 'Script|What it does' "${entries%?}"
+        tick "Scripts to run. Their settings come later" "${picks_on# }" "$table_body" check_picks "$table_head"
+        set_picks "$answer"
+    else
+        check check_picks ''
     fi
 
     [ "$add_github" -eq 0 ] || [ -n "$github" ] || ask_keys github_fetch "GitHub name or address" check_github
 
     # Where the SSH keys come from, without what an option already set.
     entries=
-    [ -n "$key_file" ] || entries="file A file with public keys on this host
+    [ -n "$key_file" ] || entries="file	The keys in a file on this host
 "
-    [ -n "$github" ] || entries="${entries}github A GitHub profile
+    [ -n "$github" ] || entries="${entries}github	The keys of a GitHub profile
 "
-    [ -n "$url" ] || entries="${entries}url A text file on the web
+    [ -n "$url" ] || entries="${entries}url	The keys in a text file on the web
 "
-    [ -n "$add_febkosq8_ssh_keys" ] || entries="${entries}febkosq8 Febkosq8's own keys, for Febkosq8's servers
+    [ -n "$add_febkosq8_ssh_keys" ] || entries="${entries}febkosq8	Febkosq8's own keys, for Febkosq8's servers
 "
     if [ -n "$entries" ]; then
         while :; do
-            tick "Public SSH keys that can log in as $user" '' "${entries%?}" check_sources
+            table_rows 'Source|What it adds' "${entries%?}"
+            tick "Public SSH keys that can log in as '$user'" '' "$table_body" check_sources "$table_head"
             for source in $answer; do
                 case $source in
-                    file) ask "File with SSH public keys. Leave empty for none" '' check_key_file; key_file=$answer ;;
+                    file) ask "File on this host with SSH public keys, such as /root/my-key.pub. Leave empty for none" '' check_key_file; key_file=$answer ;;
                     github)
                         if [ -z "$github_user" ]; then
                             ask_keys github_fetch "GitHub name or address" check_github
@@ -803,7 +1669,7 @@ main() {
                             if [ -n "$problem" ]; then
                                 say ERROR "$problem" >&2
                             else
-                                ask_yes "Add these keys of github.com/$github?" n
+                                ask_yes "Add these keys of 'github.com/$github'?" n
                                 [ "$answer" -eq 1 ] || github='' github_keys=''
                             fi
                         fi ;;
@@ -821,15 +1687,23 @@ main() {
     github_user=${github_user:-$github}
     [ -n "$private_keys" ] || ask_private_keys "$user"
     private_shown=$(printf '%s\n' "${private_keys:-none}" | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')
-    [ -n "$passwordless" ] || { ask_yes "Let $user use sudo without a password?" n; passwordless=$answer; }
+    [ -n "$passwordless" ] || { ask_yes "Let '$user' use sudo without a password?" n; passwordless=$answer; }
     [ -n "$timezone" ] || { ask "Time zone" "$host_timezone" check_timezone; timezone=$answer; }
-    skipped harden-ssh || [ -n "$ssh_port" ] || { ask "SSH port" 22 check_ssh_port; ssh_port=$answer; }
-    if ! skipped harden-ssh; then
-        [ -n "$allow_password" ] || { ask_yes "Allow SSH logins with a password? Anyone who can reach the port can then try passwords" n; allow_password=$answer; }
-        # With only Febkosq8's keys, root has no key to log in with.
-        [ -n "$allow_root" ] || [ -z "$key_file$github$url" ] || { ask_yes "Let root log in over SSH?" n; allow_root=$answer; }
+
+    # The GitHub account fills in what no option gave.
+    if [ "$git" -eq 1 ] && [ -n "$github_user" ] && { [ -z "$git_name" ] || [ -z "$git_email" ]; }; then
+        github_profile "$github_user"
+        if [ -n "$problem" ]; then
+            warn "$problem"
+            profile_name='' profile_email=''
+            # Without anyone to ask, Git then runs only when an option asked for it.
+            [ -n "$git_given" ] || can_ask || git=0
+        fi
     fi
+    ask_settings
+    skipped harden-ssh || ssh_port=${ssh_port:-22}
     allow_root=${allow_root:-0} allow_password=${allow_password:-0}
+    docker_no_sudo=${docker_no_sudo:-0} pnpm=${pnpm:-0} pm2=${pm2:-0} zsh=${zsh:-0} github_ssh=${github_ssh:-0}
     root_login=no password_login=no
     [ "$allow_root" -eq 0 ] || root_login='with a key'
     if [ "$allow_password" -eq 1 ]; then
@@ -838,69 +1712,18 @@ main() {
     fi
     ! skipped harden-ssh || root_login=unchanged password_login=unchanged
 
-    entries=
-    [ -n "$tailscale" ] || entries="tailscale Private network. Waits for you to sign in
-"
-    [ -n "$docker" ] || entries="${entries}docker Runs other containers
-"
-    [ -n "$node" ] || entries="${entries}node Node.js
-"
-    [ -n "$pnpm" ] || entries="${entries}pnpm Package manager. Also installs Node.js
-"
-    [ -n "$pm2" ] || entries="${entries}pm2 Keeps Node.js apps running. Also installs Node.js
-"
-    [ -n "$cloudflared" ] || entries="${entries}cloudflared Cloudflare Tunnel program
-"
-    [ -n "$latest_git" ] || entries="${entries}latest-git Newer Git than Ubuntu has
-"
-    [ -n "$zsh" ] || skipped shell-profile || entries="${entries}zsh The default shell of $user
-"
-    if [ -n "$entries" ]; then
-        tick "Extras to install" '' "${entries%?}" check_anything
-        for extra in $answer; do
-            case $extra in
-                tailscale) tailscale=1 ;;
-                docker) docker=1 ;;
-                node) node=1 ;;
-                pnpm) pnpm=1 node=1 ;;
-                pm2) pm2=1 node=1 ;;
-                cloudflared) cloudflared=1 ;;
-                latest-git) latest_git=1 ;;
-                zsh) zsh=1 ;;
-            esac
-        done
-    fi
-    tailscale=${tailscale:-0} docker=${docker:-0} node=${node:-0} pnpm=${pnpm:-0} pm2=${pm2:-0}
-    cloudflared=${cloudflared:-0} latest_git=${latest_git:-0} zsh=${zsh:-0}
-    [ "$docker" -eq 0 ] || [ -n "$docker_no_sudo" ] || { ask_yes "Let $user run Docker without sudo? This gives them root power" n; docker_no_sudo=$answer; }
-    docker_no_sudo=${docker_no_sudo:-0}
-    # The GitHub account fills in what no option gave.
-    if [ -n "$github_user" ] && { [ -z "$git_name" ] || [ -z "$git_email" ]; }; then
-        github_profile "$github_user"
-        if [ -n "$problem" ]; then
-            warn "$problem"
-        else
-            profile_name=${git_name:-$profile_name} profile_email=${git_email:-$profile_email}
-            ask_yes "Set up Git as $profile_name <$profile_email>, from GitHub?" y
-            [ "$answer" -eq 0 ] || git_name=$profile_name git_email=$profile_email
-        fi
-    fi
-    [ -n "$git_name" ] || { ask "Name for Git commits. Leave empty to skip Git" '' check_git_name; git_name=$answer; }
-    [ -z "$git_name" ] || [ -n "$git_email" ] || { ask "Email for Git commits" '' check_git_email; git_email=$answer; }
-    [ -z "$git_name" ] || [ -z "$private_keys" ] || [ -n "$github_ssh" ] || { ask_yes "Use SSH for every GitHub address?" n; github_ssh=$answer; }
-    github_ssh=${github_ssh:-0}
-    check_unused
-
-    template=$(printf '%s\n' "$available" | grep -F "ubuntu-$ubuntu-standard_" | sort -V | tail -n 1)
+    template=$(template_of "$ubuntu")
     features=nesting=1
     if [ "$docker" -eq 1 ] && [ "$privileged" -eq 0 ]; then
         features="$features,keyctl=1"
     fi
     net="name=eth0,bridge=$bridge,ip=$ip${gateway:+,gw=$gateway}${vlan:+,tag=$vlan}"
+    net_shown="$bridge${vlan:+, VLAN $vlan}, $ip${gateway:+, gateway $gateway}"
+    cores_s=s
+    [ "$cores" -gt 1 ] || cores_s=
     # In the order the steps run.
     extras=
-    [ "$latest_git" -eq 0 ] || extras="$extras latest-git"
-    [ -z "$git_name" ] || extras="$extras git"
+    [ "$git" -eq 0 ] || extras="$extras git"
     [ "$tailscale" -eq 0 ] || extras="$extras tailscale"
     [ "$zsh" -eq 0 ] || extras="$extras zsh"
     [ "$docker" -eq 0 ] || extras="$extras docker"
@@ -909,23 +1732,19 @@ main() {
     [ "$pm2" -eq 0 ] || extras="$extras pm2"
     [ "$cloudflared" -eq 0 ] || extras="$extras cloudflared"
     git_as="${git_name:+$git_name <$git_email>}"
-    ssh_keys=$key_file
-    [ -z "$github" ] || ssh_keys="$ssh_keys${ssh_keys:+, }github.com/$github ($(printf '%s\n' "$github_keys" | grep -c .))"
-    [ -z "$url" ] || ssh_keys="$ssh_keys${ssh_keys:+, }$url ($(printf '%s\n' "$url_keys" | grep -c .))"
-    [ "$add_febkosq8_ssh_keys" -eq 0 ] || ssh_keys="$ssh_keys${ssh_keys:+, }Febkosq8"
 
     printf '\n'
     printf '  %-16s %s\n' 'Container ID' "$id" 'Host name' "$hostname" 'Template' "$template_storage:vztmpl/$template" \
-        'Disk' "$storage, ${disk} GB" 'CPU and memory' "$cores cores, $memory MB, swap $swap MB" \
-        'Network' "$net" 'Privileged' "$( [ "$privileged" -eq 1 ] && echo yes || echo no)" \
+        'Disk' "$storage, ${disk} GB" 'CPU and memory' "$cores core$cores_s, $memory MB, swap $swap MB" \
+        'Network' "$net_shown" 'Privileged' "$( [ "$privileged" -eq 1 ] && echo yes || echo no)" \
         'Start on boot' "$( [ "$onboot" -eq 1 ] && echo yes || echo no)" 'User' "$user" \
-        'Public SSH keys' "${ssh_keys:-none}" 'Private SSH keys' "$private_shown" 'Git' "${git_as:-not set up}" \
+        'Public SSH keys' "$(key_sources source_text)" 'Private SSH keys' "$private_shown" 'Git' "${git_as:-not set up}" \
         'Sudo password' "$( [ "$passwordless" -eq 1 ] && echo 'not needed' || echo needed)" \
         'Time zone' "${timezone:-unchanged}" 'SSH port' "${ssh_port:-unchanged}" \
         'Root login' "$root_login" 'Password login' "$password_login"
     given_rows summary_row
-    summary_row 'Skipped steps' "${skip# }"
-    summary_row Extras "${extras# }"
+    summary_row 'Skipped steps' "$(note_list "$skip")"
+    summary_row Extras "$(note_list "$extras")"
     printf '\n'
     if can_ask; then
         ask_yes "Create the container?" y
@@ -944,20 +1763,23 @@ main() {
     made=$(printf '%s\n' "${made:-$(state_stamp)}" | sed 's/\.log$//; s/_/ /g; s/-\([0-9][0-9]\)-\([0-9][0-9]\) UTC$/:\1:\2 UTC/')
     # 1 from when the container exists until the setup is done, so the note is only ever set on the new container.
     unfinished=0
-    trap 'state_rc=$?; cleanup; [ "$unfinished" -eq 0 ] || write_note stopped; rm -rf "$work_dir"; state_end "$state_rc"' 0
+    trap 'state_rc=$?; status_stop; cleanup; [ "$unfinished" -eq 0 ] || setup_stopped; rm -rf "$work_dir"; state_end "$state_rc"' 0
+
+    stage_start 'Create the container' 5
 
     mkdir "$work_dir/private"
     private_keys_read "$private_keys" "$work_dir/private"
     [ -z "$problem" ] || fail "$problem"
 
+    stage_step template
     if pveam list "$template_storage" | awk '{ print $1 }' | grep -Fxq "$template_storage:vztmpl/$template"; then
-        log "Template $template is already downloaded."
+        log "Template '$template' is already downloaded."
     else
-        log "Downloading $template."
-        pveam download "$template_storage" "$template" || fail "Could not download $template."
+        log "Downloading '$template'."
+        pveam download "$template_storage" "$template" || fail "Could not download '$template'."
     fi
 
-    log "Creating container $id."
+    stage_step "container $id"
     set -- pct create "$id" "$template_storage:vztmpl/$template" --hostname "$hostname" --ostype ubuntu \
         --cores "$cores" --memory "$memory" --swap "$swap" --rootfs "$storage:$disk" --net0 "$net" \
         --unprivileged "$((1 - privileged))" --features "$features" --onboot "$onboot" ${dns:+--nameserver "$dns"}
@@ -971,33 +1793,49 @@ main() {
     fi
     # With a umask of 077, Proxmox makes the container's /etc unreadable to its network service.
     (umask 022 && "$@") || fail "Proxmox did not create the container."
-    step='container start'
+    todo_path
     unfinished=1
+    stage_step 'container start'
+    # An old to-do script is for a container that had this ID before.
+    rm -f "$todo_file" 2>/dev/null || :
     write_note running
     if [ "$tailscale" -eq 1 ]; then
         # Tailscale needs the tunnel device. Proxmox 8.1 and newer can pass it through.
         pct set "$id" --dev0 /dev/net/tun ||
-            fail "Could not give the container /dev/net/tun. Proxmox 8.1 or newer is needed. Container $id was kept."
+            fail "Could not give the container /dev/net/tun. Proxmox 8.1 or newer is needed."
     fi
-    pct start "$id" || fail "Container $id did not start."
+    pct start "$id" || fail "Container '$id' did not start."
 
-    log "Waiting for the network."
-    step=network
+    stage_step network
     tries=0
+    network_t0=$(date +%s)
     until in_container getent hosts raw.githubusercontent.com >/dev/null 2>&1; do
         tries=$((tries + 1))
-        [ "$tries" -lt 60 ] || fail "Container $id has no working network or DNS. Check the bridge, VLAN and address."
+        # A lookup that gets no answer can take many seconds itself, so the time counts too.
+        if [ "$tries" -ge 60 ] || [ $(($(date +%s) - network_t0)) -ge 120 ]; then
+            address=$(in_container hostname -I 2>/dev/null | awk '{ print $1 }' || true)
+            [ -n "$address" ] || fail "Container '$id' has no working network: it got no address. Check the bridge, the VLAN and DHCP."
+            fail "Container '$id' has no working network or DNS. Its address is '$address', so check the gateway, the DNS server and the VLAN."
+        fi
         sleep 2
     done
     address=$(in_container hostname -I 2>/dev/null | awk '{ print $1 }' || true)
-    step='curl install'
+    stage_step 'curl install'
+    # The first update of the container itself can use apt at this moment. "update" is tried again, as in full_update.
     # shellcheck disable=SC2016 # The container's shell expands these.
-    in_container sh -c 'command -v curl >/dev/null 2>&1 || { apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y curl ca-certificates; }' ||
+    in_container env DEBIAN_FRONTEND=noninteractive sh -c 'command -v curl >/dev/null 2>&1 && exit
+tries=0
+until apt-get update; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 6 ] || exit 1
+    sleep 20
+done
+apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
         fail "Could not install curl inside the container."
 
-    # The README gives the reason for this order.
+    # The README gives the reason for this order. Each stage starts with the number of its steps that will run.
+    stage_start 'System and user' $((2 + 2 * git))
     root_step base-system.sh --defaults ${timezone:+--timezone "$timezone"}
-    [ "$latest_git" -eq 0 ] || root_step ubuntu/latest-git.sh
     set -- --defaults --user "$user"
     [ -z "$key_file$github$url" ] || set -- "$@" --add-user-public-ssh-keys root
     [ "$add_febkosq8_ssh_keys" -eq 0 ] || set -- "$@" --add-febkosq8-public-ssh-keys
@@ -1005,13 +1843,14 @@ main() {
     if [ -n "$private_keys" ]; then
         # Only root can enter the folder, so no one else can read a key while Proxmox writes it.
         step='private key copy'
+        stage_where "$step"
         temp_key_added=1
-        in_container mkdir -m 700 "$temp_key_dir" || fail "Could not make a folder for the private SSH keys in container $id. The container was kept."
+        in_container mkdir -m 700 "$temp_key_dir" || fail "Could not make a folder for the private SSH keys in container '$id'."
         for key_part in "$work_dir"/private/id_*; do
             key_target=$temp_key_dir/${key_part##*/}
             pct push "$id" "$key_part/key" "$key_target" --perms 0600 &&
                 { [ ! -s "$key_part/pub" ] || pct push "$id" "$key_part/pub" "$key_target.pub" --perms 0600; } ||
-                fail "Could not copy a private SSH key into container $id. The container was kept."
+                fail "Could not copy a private SSH key into container '$id'."
             set -- "$@" --add-private-ssh-key "$key_target"
         done
         rm -rf "$work_dir/private"
@@ -1019,25 +1858,36 @@ main() {
     root_step create-user.sh "$@"
     cleanup
     user_home=$(in_container getent passwd "$user" | cut -d: -f6)
-    [ -n "$user_home" ] || fail "Could not find the home folder of $user."
-    if [ -n "$git_name" ]; then
+    [ -n "$user_home" ] || fail "Could not find the home folder of '$user'."
+    if [ "$git" -eq 1 ]; then
+        root_step latest-git.sh
         set -- --defaults --git-name "$git_name" --git-email "$git_email"
         [ "$github_ssh" -eq 0 ] || set -- "$@" --git-use-github-ssh
         user_step git.sh "$@"
     fi
-    [ "$tailscale" -eq 0 ] || root_step tailscale.sh --defaults
+
+    stage_start 'Network and security' $((tailscale + $(count_kept harden-ssh firewall fail2ban)))
+    [ "$tailscale" -eq 0 ] || root_step tailscale.sh --defaults ${routes:+--tailscale-routes "$routes"} ${exit_node:+--tailscale-exit-node} \
+        ${accept_routes:+--tailscale-accept-routes} --tailscale-sign-in-later
     if ! skipped harden-ssh; then
         set -- --defaults --ssh-port "$ssh_port" --user "$user"
         [ "$allow_root" -eq 0 ] || set -- "$@" --ssh-allow-root-login
         [ "$allow_password" -eq 0 ] || set -- "$@" --ssh-allow-password-login
-        root_step harden-ssh.sh "$@"
+        root_step harden-ssh.sh "$@" ${max_tries:+--ssh-max-login-tries "$max_tries"} ${block_forwarding:+--ssh-block-forwarding} \
+            ${allow_x11:+--ssh-allow-x11-forwarding}
     fi
-    skipped firewall || root_step firewall.sh --defaults ${open_ports:+--firewall-allow-ports "$open_ports"}
+    if ! skipped firewall; then
+        set -- --defaults ${open_ports:+--firewall-allow-ports "$open_ports"}
+        for value in $interfaces; do set -- "$@" --firewall-interface "$value"; done
+        root_step firewall.sh "$@" ${forward:+--firewall-forward-tailscale}
+    fi
     if ! skipped fail2ban; then
-        set -- --defaults
+        set -- --defaults ${ban_after:+--fail2ban-ban-after-failed-logins "$ban_after"} ${ban_time:+--fail2ban-ban-duration "$ban_time"}
         for value in $never_ban; do set -- "$@" --fail2ban-never-ban "$value"; done
         root_step fail2ban.sh "$@"
     fi
+
+    stage_start Tools $((docker + node + cloudflared + $(count_kept shell-profile)))
     if ! skipped shell-profile; then
         if [ "$zsh" -eq 1 ]; then user_step shell-profile.sh --defaults --default-zsh; else user_step shell-profile.sh --defaults; fi
     fi
@@ -1053,32 +1903,49 @@ main() {
         user_step node.sh "$@"
     fi
     [ "$cloudflared" -eq 0 ] || root_step cloudflared.sh
-    skipped login-messages || root_step login-messages.sh
-    skipped quiet-messages || root_step ubuntu/quiet-messages.sh
-    skipped auto-updates || root_step ubuntu/auto-updates.sh --defaults ${reboot_at:+--auto-updates-reboot-at "$reboot_at"}
-    step='user password'
 
+    # What only the user can do is left for the to-do script, so the run never waits for it.
+    todo_count=0 todo_items='' todo_list='' todo_commands='' todo_made=0
+    approve=
+    [ -z "$routes$exit_node" ] || approve=' Then approve the shared networks or the exit node in its admin console.'
+    # The ranges have no character that a shell would change.
+    [ "$tailscale" -eq 0 ] || todo_add tailscale "Sign in to Tailscale. You get a link to open.$approve" \
+        "pct exec $id -- sh -c 'tailscale up && tailscale set --accept-dns=true${accept_routes:+ --accept-routes=true}${routes:+ --advertise-routes=$routes}${exit_node:+ --advertise-exit-node=true} && tailscale set --auto-update=true'"
     needs=
     [ "$passwordless" -eq 1 ] || needs=sudo
     [ "$allow_password" -eq 0 ] || needs="${needs:+$needs and }password logins"
-    if [ -n "$needs" ]; then
-        if ( : </dev/tty ) 2>/dev/null; then
-            log "Choose a password for $user. It is needed for $needs."
-            state_flush
-            pct exec "$id" -- passwd "$user" </dev/tty || warn "The password was not set. Run: pct exec $id -- passwd $user"
-        else
-            warn "User $user has no password, so $needs will not work yet. Run: pct exec $id -- passwd $user"
-        fi
+    [ -z "$needs" ] || todo_add "password:$user" "Choose a password for '$user'. It is needed for '$needs'." "pct exec $id -- passwd $user"
+    [ "$allow_root$allow_password" != 11 ] || todo_add password:root "Choose a password for root. It is needed for root logins with a password." "pct exec $id -- passwd root"
+    todo_step=0
+    [ "$todo_count" -eq 0 ] || [ "$state_off" -eq 1 ] || todo_step=1
+
+    stage_start Finish $((1 + todo_step + $(count_kept login-messages quiet-messages auto-updates)))
+    skipped login-messages || root_step login-messages.sh
+    skipped quiet-messages || root_step quiet-messages.sh
+    skipped auto-updates || root_step auto-updates.sh --defaults ${reboot_at:+--auto-updates-reboot-at "$reboot_at"} \
+        ${reboot_after:+--auto-updates-reboot-after "$reboot_after"} ${no_reboot:+--auto-updates-no-reboot}
+    full_update
+    if [ "$todo_step" -eq 1 ]; then
+        stage_step 'to-do script'
+        if todo_write; then todo_made=1; else warn "Could not write '$todo_file'."; fi
     fi
-    [ "$allow_root$allow_password" != 11 ] || log "Root has no password yet. To let root log in with one, run: pct exec $id -- passwd root"
+    stage_end
+    status_stop
+    printf '\n%s  %-26s %s\n\n' "$stage_table" 'Total' "$(took "$state_t0")"
 
     address=$(in_container hostname -I 2>/dev/null | awk '{ print $1 }' || true)
     unfinished=0
     write_note finished
-    success "Container $id is ready at ${address:-an unknown address}."
+    success "Container '$id' is ready${address:+ at '$address'}."
     log "Open a shell from this host: pct enter $id"
     skipped harden-ssh || log "Log in over SSH: ssh -p $ssh_port $user@${address:-<address>}"
     [ "$state_off" -eq 1 ] || log "State files of the steps, inside the container: ${state_given_dir:-$root_state}${user_state:+ and $user_state}"
+
+    if in_container test -f /var/run/reboot-required; then
+        warn "Container '$id' needs a restart to finish the updates. To restart it, copy the next line and run it on this host:"
+        printf '\n%s\n\n' "${todo_sudo}pct reboot $id"
+    fi
+    [ "$todo_count" -eq 0 ] || todo_show
 }
 
 main "$@"

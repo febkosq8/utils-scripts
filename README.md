@@ -23,9 +23,8 @@ A collection of utilities, scripts, and configuration files for setup, maintenan
 
 | Task | Platforms | Description |
 | --- | --- | --- |
-| [Linux setup](./scripts/setup/README.md) | Linux | Sets up a Linux system step by step: updates, user, SSH, firewall, shell, and developer tools. |
-| [Ubuntu setup](./scripts/setup/ubuntu/README.md) | Ubuntu | Adds automatic updates, hides Ubuntu's messages, and installs the latest Git. |
-| [Proxmox setup](./scripts/setup/proxmox/README.md) | Proxmox | Creates an Ubuntu container and runs the Linux and Ubuntu setup inside it. |
+| [Linux setup](./scripts/setup/README.md) | Linux | Sets up a Linux system step by step: updates, user, SSH, firewall, shell, and developer tools. Works with `apt`, `dnf` and `pacman`. |
+| [Proxmox setup](./scripts/setup/proxmox/README.md) | Proxmox | Creates an Ubuntu container and runs the Linux setup inside it. |
 
 ## Using a script
 
@@ -47,25 +46,22 @@ The setup scripts share code in [`scripts/setup/shared/`](./scripts/setup/shared
 
 The setup scripts have tests in `tests/`. They run copies of the scripts in a temp folder with fake system commands, so they change nothing on your machine. They work on macOS and Linux, and need `bash`, `dash`, `python3`, `ssh-keygen` and `sshd`.
 
-**All cases**
-
 ```sh
+# Run all cases
 bash tests/run.sh
 ```
 
-**One script** - only its cases. Replace `<scriptName>`, with the brackets, by its name without `.sh`, such as `firewall`.
-
 ```sh
+# Run the cases of one script
 bash tests/run.sh <scriptName>
 ```
 
-Both show every case by name, the output of each failed one, and a table per script.
+Replace `<scriptName>`, with the brackets, by its name without `.sh`, such as `firewall`. Both show every case by name, the output of each failed one, and a table per script.
 
 GitHub Actions runs the same cases on every push to `main` and on every pull request, with one job per area and a last job, `Summary`, with the results of all of them. The areas are listed in `STEPS` in `tests/lib/run.py`. Add a new script there and give it cases in `tests/cases.sh`, or the run fails. To check that nothing is left out:
 
-**Check the areas**
-
 ```sh
+# Check the areas
 bash tests/run.sh --check-steps
 ```
 

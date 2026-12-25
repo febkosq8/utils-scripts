@@ -19,10 +19,10 @@ Adds Febkosq8's public SSH keys to the current user's OpenSSH `authorized_keys` 
 
 Download and run the current script from `main`:
 
-**Run** - asks nothing.
+**Run** - asks nothing and takes no options.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh | sh
+curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh | sh -s --
 ```
 
 ## Windows
@@ -31,7 +31,7 @@ curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts
 
 Download and run the current script from `main`:
 
-**Run** - asks nothing.
+**Run** - asks nothing and takes no options.
 
 ```powershell
 irm "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.ps1" | iex

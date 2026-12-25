@@ -16,34 +16,48 @@ This folder has scripts that run on a Proxmox host.
 **Interactive mode** - asks for the settings.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh
+curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh -s --
 ```
 
-Creates an Ubuntu container, starts it, and runs the [Linux setup](../README.md) and [Ubuntu setup](../ubuntu/README.md) scripts inside it. Before creating anything, it shows every setting and asks you to confirm.
-
-> [!TIP]
-> - The script asks about each option you leave out. Enter picks the default.
-> - The steps and the extras are checkbox lists. See [Options](../README.md#options) for how the questions work.
-> - To set options, add `-s --` and the options to the end of the command.
-> - Replace the parts in `< >`, with the brackets, by your own values.
-
-**With options** - takes the SSH keys from a file on the host, and asks only for what is missing.
+**Examples with CLI flags**
 
 ```sh
+# Show more detail while it runs
+curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh -s -- --verbose
+```
+
+```sh
+# Take the public SSH keys from a file on the host
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh -s -- --user <userName> --add-file-public-ssh-keys <pathToPublicKeys>
 ```
 
-**With options** - takes the SSH keys from a text file on the web, and asks only for what is missing.
-
 ```sh
+# Take the public SSH keys from a text file on the web
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh -s -- --user <userName> --add-url-public-ssh-keys <urlToPublicKeys>
 ```
 
-**No questions** - add `--defaults` to skip the questions and use the default for everything you leave out. This also happens when there is no terminal. The script then stops if `--user` is missing.
+```sh
+# Ask nothing and use the defaults
+curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh -s -- --defaults --user <userName> --add-file-public-ssh-keys <pathToPublicKeys>
+```
 
-The script also writes a note on the container's Summary page in Proxmox, with the command to make it again, the important details and whether the setup finished.
+Creates an Ubuntu container, starts it, and runs the [Linux setup](../README.md) scripts inside it. Before creating anything, it shows every setting and asks you to confirm.
 
-The script never changes a container that already exists. If a step fails, the container is kept, and the error says how to remove it.
+> [!TIP]
+> - The script asks about each option you leave out. Enter picks the default.
+> - First you tick the scripts to run. Then each of them that has something to set shows one table, such as "SSH settings (1 of 3)". A tick means on. A row that changes a value, such as the SSH port, asks for it right after its table.
+> - If you tick two settings that exclude each other, the safer one wins. Blocked SSH forwarding turns X11 forwarding off, and a fixed restart time replaces the minutes after the update.
+> - A setting from the command line is not asked again. See [Options](../README.md#options) for how the questions work.
+> - To set options, type them at the end of the command, right after `-s --`.
+> - Replace the parts in `< >`, with the brackets, by your own values.
+
+Add `--defaults` to skip the questions and use the default for everything you leave out. This also happens when there is no terminal. The script then stops if `--user` is missing.
+
+The script also writes a note on the container's Summary page in Proxmox, with its host name as the title, the important details and a command to make another one like it, without a fixed address. While the setup runs, or if it stopped, the note says so.
+
+A run has 7 stages, and the last row of the terminal shows the stage, the step and the time.
+
+The script never changes a container that already exists. If the setup stops halfway, the container is kept, and the last lines show the command that removes it. Keep the window open until the run ends, as closing it stops the setup.
 
 ### Container options
 
@@ -57,7 +71,7 @@ The script never changes a container that already exists. If a step fails, the c
 | `--disk <sizeInGb>` | The disk size. | `8` GB |
 | `--cores <coreCount>` | CPU cores. | `2` |
 | `--memory <sizeInMb>` | Memory. | `2048` MB |
-| `--swap <sizeInMb>` | Swap. Use `0` for none. | `512` MB |
+| `--swap <sizeInMb>` | Swap. Use `0` for none. | `1024` MB |
 | `--bridge <bridgeName>` | The network bridge. | `vmbr0`, or else the first one |
 | `--vlan <vlanTag>` | The VLAN tag. | None |
 | `--ip dhcp` or `--ip <address>/<bits>` | The address, such as `192.168.1.50/24`. | `dhcp` |
@@ -79,20 +93,14 @@ Each run writes a state file on the host, and each step writes its own inside th
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `--verbose` | Shows more detail on screen, such as when each check starts and ends, here and in every step. The state files always have it. | Off |
-| `--state-dir <pathToStateFolder>` | Writes the state files to `<pathToStateFolder>`, on the host and inside the container. Shell profile, Git and Node.js run as the new user, so they always use that user's `~/.local/state/febkosq8-utils-scripts` instead. | `/var/log/febkosq8-utils-scripts` |
+| `--state-dir <pathToStateFolder>` | Writes the state files to `<pathToStateFolder>`, on the host and inside the container. Shell profile, Git and Node.js run as the new user, so they always use that user's `~/.local/state/febkosq8-utils-scripts` instead. | `~/.local/state/febkosq8-utils-scripts` |
 | `--no-state-file` | Leaves no state files or other logs, on the host or inside the container. If a run fails, there is then nothing to look at afterwards. Cannot be used with `--state-dir`. | Off |
-
-**With more detail** - asks for the settings and shows more on screen.
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh -s -- --verbose
-```
 
 ### Setup options
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--user <userName>` | The user to create inside the container. | None, required |
+| `--user <userName>` | The user to create inside the container. Not a name the system uses itself, such as `games` or `sudo`. | None, required |
 | `--github-user <githubNameOrUrl>` | Your GitHub account, by name or `github.com` address. Git gets its public name and email. It adds no SSH keys by itself. | None |
 | `--add-file-public-ssh-keys <pathToPublicKeys>` | A file on the host with public SSH keys. Root and the user both get them. | None |
 | `--add-github-user-public-ssh-keys` | The public SSH keys of the `--github-user` account. Root and the user both get them. | Off |
@@ -101,14 +109,26 @@ curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts
 | `--add-private-ssh-key <pathToPrivateKey>` | Copies this private SSH key from the host to the user's `~/.ssh`, so the user can sign in to other places, such as GitHub. Repeat it for a key of another type. | None |
 | `--passwordless-sudo` | `sudo` never asks the user for a password. | Off |
 | `--timezone <area>/<city>` | The time zone. | Same as the host |
-| `--ssh-port <sshPort>` | The SSH port. | `22` |
+| `--ssh-port <sshPort>` | The SSH port. Needs the `harden-ssh` step. | `22` |
 | `--ssh-allow-root-login` | Root can log in over SSH too, with an SSH key. With `--ssh-allow-password-login`, a password also works, once you set one for root. | Off |
 | `--ssh-allow-password-login` | Users can log in over SSH with a password too. | Off |
+| `--ssh-max-login-tries <tryCount>` | Login tries per SSH connection, from 1 to 10. Each key your SSH program offers counts as one. | `3` |
+| `--ssh-block-forwarding` | Blocks all SSH forwarding, such as tunnels and X11. Not with `--ssh-allow-x11-forwarding`. | Off |
+| `--ssh-allow-x11-forwarding` | Shows windows of the container's programs on your own screen. | Off |
 | `--skip <stepName>` | Skips a step. Repeat it for more. Steps you can skip: `harden-ssh`, `firewall`, `fail2ban`, `shell-profile`, `login-messages`, `quiet-messages` and `auto-updates`. | None |
 | `--firewall-allow-ports <port>,<port>` | Also opens these ports in the firewall, such as `80,443,51820/udp`. A port is TCP, or UDP with `/udp` behind it. Needs the `firewall` step. | None |
+| `--firewall-interface <interfaceName>` | Where SSH is allowed: `eth0` or `tailscale0`. Repeat it for both. `eth0` must be one of them, so SSH on your main network stays open. | `eth0`, and `tailscale0` with `--tailscale` |
+| `--firewall-forward-tailscale` | Your Tailscale devices can reach the main network through the container. Needs `--tailscale`. | Off |
 | `--fail2ban-never-ban <addressOrRange>` | Fail2Ban never bans this address or range, such as `192.168.1.0/24`. Repeat it for more. Needs the `fail2ban` step. | None |
-| `--auto-updates-reboot-at <hour>:<minute>` | Restarts the container at this time when an update needs it, such as `03:30`. Needs the `auto-updates` step. | Never |
-| `--tailscale` | Installs Tailscale and gives the container `/dev/net/tun`. Needs Proxmox 8.1 or newer. The script waits while you open the sign-in link. | Off |
+| `--fail2ban-ban-after-failed-logins <failedLoginCount>` | Failed logins before a ban. Needs the `fail2ban` step. | `3` |
+| `--fail2ban-ban-duration <banDuration>` | How long a ban lasts, such as `30m`, `1h` or `7d`. Needs the `fail2ban` step. | `1h` |
+| `--auto-updates-reboot-at <hour>:<minute>` | When an update needs a restart, the container restarts by itself at this time. Needs the `auto-updates` step. | `03:45` |
+| `--auto-updates-reboot-after <minuteCount>` | Restarts this many minutes after the update has finished instead, from 1 to 1440. Needs the `auto-updates` step. | None |
+| `--auto-updates-no-reboot` | The container never restarts by itself. Use only one of these three. | Off |
+| `--tailscale` | Installs Tailscale and gives the container `/dev/net/tun`. Needs Proxmox 8.1 or newer. You sign in [at the end](#what-is-left-to-do). | Off |
+| `--tailscale-routes <networkRange>,<networkRange>` | Shares these networks with your Tailscale devices, such as `192.168.1.0/24`. Needs `--tailscale`. | None |
+| `--tailscale-exit-node` | Offers the container as an exit node. Needs `--tailscale`. | Off |
+| `--tailscale-accept-routes` | The container uses networks that your other devices share. Needs `--tailscale`. | Off |
 | `--docker` | Installs Docker. In an unprivileged container this also turns on `keyctl`. | Off |
 | `--docker-without-sudo` | The user can run Docker without `sudo`. Needs `--docker`. | Off |
 | `--node` | Installs Node.js for the user. | Off |
@@ -116,11 +136,11 @@ curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts
 | `--pnpm` | Also installs pnpm. Includes `--node`. | Off |
 | `--pm2` | Also installs PM2 and starts it at boot. Includes `--node`. | Off |
 | `--cloudflared` | Installs Cloudflared. | Off |
-| `--latest-git` | Installs the newest Git from the Git team. | Off |
 | `--zsh` | Installs zsh and makes it the user's default shell. Needs the `shell-profile` step. | Off |
-| `--git-name <gitName>` | The name on the user's commits. | The GitHub account's with `--github-user`, or else none and Git is not set up |
-| `--git-email <gitEmail>` | The email on the user's commits. | The GitHub account's with `--github-user`, or else none and Git is not set up |
-| `--git-use-github-ssh` | Git uses SSH for every GitHub address. The user then needs an SSH key that GitHub knows, for example from `--add-private-ssh-key`. Needs a Git name and email. | Off |
+| `--git` | Installs the newest Git from the Git team, and sets it up for the user. Needs a name and email. | On with `--github-user`, `--git-name` or `--git-email`, or else off |
+| `--git-name <gitName>` | The name on the user's commits. Includes `--git`. | The GitHub account's with `--github-user`, or else none |
+| `--git-email <gitEmail>` | The email on the user's commits. Includes `--git`. | The GitHub account's with `--github-user`, or else none |
+| `--git-use-github-ssh` | Git uses SSH for every GitHub address. The user then needs an SSH key that GitHub knows, for example from `--add-private-ssh-key`. Needs `--git`. | Off |
 | `--defaults` | Skips the questions and uses the defaults. | Off |
 | `-h`, `--help` | Shows the script name, version and options, then stops. | Off |
 
@@ -134,9 +154,9 @@ Public keys let someone log in to the container. The private key lets your user 
 > [!WARNING]
 > Anyone with root in the container or on the host can read the private key. With `--passwordless-sudo` or `--docker-without-sudo`, any program the user runs can become root.
 
-Without the option, the script offers to list the private keys in the `~/.ssh` of root and the login users on the host, by path and public key. A key that can log in to the host as root is left out, because whoever gets it in the container then controls the host. If you give such a key yourself, you get a warning. A key with a passphrase is checked only as far as possible without that passphrase.
+Without the option, the script offers to list the private keys in the `~/.ssh` of root and the login users on the host, by path and public key. A key that can log in to the host as root has a note in the list, and you get a warning if you choose it, because whoever gets it in the container then controls the host. A key with a passphrase is checked only as far as possible without that passphrase.
 
-With `--github-user`, Git gets the public name and email of that GitHub account, or its noreply address when the email is hidden. `--git-name` and `--git-email` replace them, and without a GitHub account Git is set up only when you give both.
+With `--github-user`, Git gets the public name and email of that GitHub account, or its noreply address when the email is hidden. `--git-name` and `--git-email` replace them, and without a GitHub account Git needs both.
 
 ### Steps
 
@@ -145,10 +165,10 @@ The steps run in this order. Each one is the normal setup script. The ones that 
 | # | Step | Runs | Why here |
 | --- | --- | --- | --- |
 | 1 | [Base system](../README.md#base-system) | Always | Brings the updates and tools the others need |
-| 2 | [Latest Git](../ubuntu/README.md#latest-git) | With `--latest-git` | Before Git is set up |
-| 3 | [Create user](../README.md#create-user) | Always | |
-| 4 | [Git](../README.md#git) | With a Git name and email | Needs the user |
-| 5 | [Tailscale](../README.md#tailscale) | With `--tailscale` | The firewall looks for it |
+| 2 | [Create user](../README.md#create-user) | Always | |
+| 3 | [Latest Git](../README.md#latest-git) | With `--git` | Before Git is set up |
+| 4 | [Git](../README.md#git) | With `--git` | Needs the user |
+| 5 | [Tailscale](../README.md#tailscale) | With `--tailscale` | The firewall allows SSH on it. You sign in at the end |
 | 6 | [Harden SSH](../README.md#harden-ssh) | Unless skipped | Needs the user's key, and sets the SSH port |
 | 7 | [Firewall](../README.md#firewall) | Unless skipped | Reads the SSH port |
 | 8 | [Fail2Ban](../README.md#fail2ban) | Unless skipped | Reads the SSH port |
@@ -157,8 +177,11 @@ The steps run in this order. Each one is the normal setup script. The ones that 
 | 11 | [Node.js](../README.md#nodejs) | With `--node` | |
 | 12 | [Cloudflared](../README.md#cloudflared) | With `--cloudflared` | |
 | 13 | [Login messages](../README.md#login-messages) | Unless skipped | |
-| 14 | [Quiet messages](../ubuntu/README.md#quiet-messages) | Unless skipped | |
-| 15 | [Automatic updates](../ubuntu/README.md#automatic-updates) | Unless skipped | Last, so its `apt` runs do not get in the way |
+| 14 | [Quiet messages](../README.md#quiet-messages) | Unless skipped | |
+| 15 | [Automatic updates](../README.md#automatic-updates) | Unless skipped | Late, so its `apt` runs do not get in the way |
+| 16 | Full update, as `aup` does it | Always | Last, so everything the steps installed is up to date |
+
+The setup does not restart the container. If the full update needs a restart, the end shows the line for it: `pct reboot <containerId>`.
 
 Harden SSH turns off root logins and password logins, unless you use `--ssh-allow-root-login` or `--ssh-allow-password-login`.
 
@@ -169,4 +192,17 @@ For `--ssh-allow-root-login`, it must be one of the first three, as root does no
 
 Git, Shell profile and Node.js run as the user and may call `sudo`. So while one of them runs, the user may use `sudo` without a password. That rule is removed right after each one, even when it fails.
 
-At the end, the script asks you to choose the user's password. With `--passwordless-sudo` it only asks when you also use `--ssh-allow-password-login`. To open a shell in the container from the host, run `pct enter <containerId>`.
+To open a shell in the container from the host, run `pct enter <containerId>`.
+
+### What is left to do
+
+After you confirm, the script never waits for you. What only you can do comes at the end, as a to-do list with one line to copy and run on the host:
+
+- Sign in to Tailscale, with `--tailscale`. Shared networks and an exit node also need your approval in its admin console.
+- Choose the user's password. With `--passwordless-sudo` this is only there when you also use `--ssh-allow-password-login`.
+- Choose root's password, with `--ssh-allow-root-login` and `--ssh-allow-password-login`.
+
+> [!TIP]
+> That line runs a small script, `to-do-<containerId>.sh`, in root's `~/.local/state/febkosq8-utils-scripts`. You can run it later or again: it does only what is left, and removes itself when all is done. It holds no password, key or sign-in link.
+
+It is in your `--state-dir` instead if only root can change that folder. With `--no-state-file` there is no such script, and the list shows plain commands.

@@ -37,7 +37,7 @@ GITHUB = "GITHUB_ACTIONS" in os.environ
 # A block belongs to the area of the first script on its "#@" line, so it runs once.
 # common, questions and keys are the files in scripts/setup/shared.
 TITLES = {
-    "base": "Base system, users and Ubuntu",
+    "base": "Base system, users and updates",
     "network": "SSH, firewall and remote access",
     "tools": "Developer tools",
     "proxmox": "Proxmox container",
@@ -278,7 +278,7 @@ def run_part(head, queue, env, rec):
             '    . "$part_block"', "done", 'echo end > "$REC"']
     with open(rec + ".sh", "w") as f:
         f.write("\n".join(head + body) + "\n")
-    cases, block, bad, buf, finished, still, script_run, looked, before, expected = [], None, 0, b"", False, "", "", 0, None, ""
+    cases, block, bad, buf, finished, still, script_run, looked, before, same, expected = [], None, 0, b"", False, "", "", 0, None, 0, ""
     with open(rec + ".log", "wb") as out:
         p = subprocess.Popen(["bash", rec + ".sh"], stdout=out, stderr=out, stdin=subprocess.DEVNULL, env=env)
         last = heard = time.time()
@@ -289,11 +289,13 @@ def run_part(head, queue, env, rec):
                     break
                 now = time.time()
                 # On a Mac, look every 4 seconds for the stuck tee that work() tells about: the same programs as
-                # last time, and the newest is a tee.
+                # the last 3 times, and the newest is a tee. Fewer looks also hit slow scripts on a busy Mac, as
+                # pgrep misses programs that end at once.
                 if MAC and now - max(heard, looked) > 4:
                     looked = now
                     text, pids = running(p.pid)
-                    if pids == before and text.splitlines()[-1].find("tee -a ") >= 0:
+                    same = same + 1 if pids == before else 0
+                    if same >= 3 and text.splitlines()[-1].find("tee -a ") >= 0:
                         still = text
                         break
                     before = pids

@@ -13,8 +13,8 @@
       "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh",
       "platforms": ["Linux"],
       "runAs": "user",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh | sh",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh | sh",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh | sh -s --",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh | sh -s --",
       "notes": [
         "Prerequisites: sh, awk, curl, and mktemp.",
         "Existing unrelated entries are preserved, and keys already present are not added again.",

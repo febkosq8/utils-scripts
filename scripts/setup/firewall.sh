@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.0'
+version='1.6.0'
 title='Firewall setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on UFW. It blocks incoming traffic, except SSH and the ports you open, on the chosen network interfaces.'
@@ -36,7 +36,7 @@ load_say() {
 }
 
 load_fail() {
-    say_as core ERROR "Could not load $load_name from GitHub: $1" >&2
+    say_as core ERROR "Could not load '$load_name' from GitHub: $1" >&2
     exit 1
 }
 
@@ -49,7 +49,7 @@ load_shared() {
     load_at=0
     load_lines=
     shared_files=
-    load_say INFO "Loading $# shared file$load_s from GitHub."
+    load_say INFO "Loading '$#' shared file$load_s from GitHub."
     command -v curl >/dev/null 2>&1 || load_fail "curl is not installed."
     # Only this user can write to the new folder, so no one can swap a file.
     load_dir=$(mktemp -d 2>/dev/null) || load_fail "a temporary folder could not be made."
@@ -71,14 +71,14 @@ load_shared() {
     done
     rm -rf "$load_dir"
     trap - 0 HUP INT TERM
-    load_say SUCCESS "Loaded $# file$load_s in $(took "$load_t0")."
+    load_say SUCCESS "Loaded '$#' file$load_s in '$(took "$load_t0")'."
 }
 # <--Febkosq8 loader - end-->
 
 install_packages() {
     if command -v apt-get >/dev/null 2>&1; then
         DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
-        DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" </dev/null
+        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "$@" </dev/null
     elif command -v dnf >/dev/null 2>&1; then
         dnf install -y "$@" </dev/null
     else
@@ -90,10 +90,15 @@ check_interfaces() {
     set -f
     [ -n "$1" ] || echo "Choose at least one network interface. The option is --firewall-interface <interfaceName>."
     for interface in $1; do
+        if [ "$interface" = tailscale0 ] && [ "$has_tailscale" -eq 1 ]; then continue; fi
         ip link show dev "$interface" >/dev/null 2>&1 && continue
-        printf 'Network interface %s does not exist. List them with: ip -br link\n' "$interface"
+        printf "Network interface '%s' does not exist. List them with: ip -br link\n" "$interface"
         return 0
     done
+}
+
+check_more_ports() {
+    [ -z "$1" ] || check_ports "$1"
 }
 
 main() {
@@ -112,7 +117,7 @@ main() {
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
             --no-state-file) shift ;;
-            *) fail "Unknown option: $1. Usage: $usage" ;;
+            *) fail "Unknown option: '$1'. Usage: $usage" ;;
         esac
     done
 
@@ -133,7 +138,8 @@ main() {
     default_interface=$(ip route show default | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
     default_interface=${default_interface%%@*}
     has_tailscale=0
-    ! ip link show dev tailscale0 >/dev/null 2>&1 || has_tailscale=1
+    # An installed Tailscale counts too. Its interface can come later, and a UFW rule for one that is not there yet is fine.
+    if command -v tailscale >/dev/null 2>&1 || ip link show dev tailscale0 >/dev/null 2>&1; then has_tailscale=1; fi
     debug "Default interface: ${default_interface:-none}. Tailscale found: $has_tailscale."
 
     check_given check_interfaces "${interfaces# }"
@@ -145,9 +151,31 @@ main() {
 
     if [ -z "$interfaces" ]; then
         suggested=$default_interface
-        [ "$has_tailscale" -eq 0 ] || suggested="$suggested tailscale0"
-        tick "Network interfaces to allow SSH on" "$suggested" "$(interfaces_list)" check_interfaces
+        entries=$(interface_rows)
+        if [ "$has_tailscale" -eq 1 ]; then
+            # Never Tailscale alone, as that would close SSH on the main network without a question.
+            [ -z "$default_interface" ] || suggested="$suggested tailscale0"
+            printf '%s\n' "$entries" | grep -q '^tailscale0[[:space:]]' || entries="$entries
+$(printf 'tailscale0\tNot connected\t-')"
+        fi
+        # The ones of an earlier run stay ticked, so a rerun closes SSH nowhere by itself. One that is gone is left out.
+        if command -v ufw >/dev/null 2>&1; then
+            for interface in $(ufw show added | sed -n "s/^ufw allow in on \([^ ]*\) .* comment 'SSH over .*/\1/p"); do
+                case " $suggested " in *" $interface "*) continue ;; esac
+                [ -n "$(check_interfaces "$interface")" ] || suggested="$suggested $interface"
+            done
+        fi
+        table_rows 'Interface|State|Addresses' "$entries"
+        tick "Network interfaces to allow SSH on" "$suggested" "$table_body" check_interfaces "$table_head"
         interfaces=$answer
+    fi
+    if [ -z "$open_ports" ]; then
+        if can_ask && command -v ufw >/dev/null 2>&1; then
+            open_now=$(ufw show added | sed -n "s/.* comment 'Extra port \([^ ]*\) over .*/\1/p" | sed 's#/tcp$##' | awk '!seen[$0]++' | paste -sd , -)
+            [ -z "$open_now" ] || log "Other ports open now: $open_now. The ones you leave out are closed."
+        fi
+        ask "Other ports to open, separated by commas, such as 80,443 or 51820/udp. Leave empty for none" '' check_more_ports
+        open_ports=$answer
     fi
     if [ -z "$forward" ]; then
         forward=0
@@ -167,6 +195,7 @@ main() {
 
     if ! command -v ufw >/dev/null 2>&1; then
         log "Installing UFW."
+        enable_epel
         install_packages ufw
     fi
 
@@ -174,7 +203,7 @@ main() {
     ssh_kept=
     for interface in $interfaces; do
         for port in $ssh_ports; do
-            log "Allowing SSH on $interface, port $port."
+            log "Allowing SSH on '$interface', port '$port'."
             ufw allow in on "$interface" to any port "$port" proto tcp comment "SSH over $interface on port $port"
             ssh_kept="$ssh_kept
 SSH over $interface on port $port"
@@ -187,7 +216,7 @@ SSH over $interface on port $port"
         proto=tcp
         [ "$port" = "$open_port" ] || proto=udp
         for interface in $interfaces; do
-            log "Opening port $port/$proto on $interface."
+            log "Opening port '$port/$proto' on '$interface'."
             ufw allow in on "$interface" to any port "$port" proto "$proto" comment "Extra port $port/$proto over $interface"
             port_kept="$port_kept
 Extra port $port/$proto over $interface"
@@ -195,7 +224,7 @@ Extra port $port/$proto over $interface"
     done
     forward_kept=
     if [ "$forward" -eq 1 ]; then
-        log "Allowing traffic from Tailscale to $default_interface."
+        log "Allowing traffic from Tailscale to '$default_interface'."
         ufw route allow in on tailscale0 out on "$default_interface" comment "Forward Tailscale to $default_interface"
         forward_kept="Forward Tailscale to $default_interface"
     fi

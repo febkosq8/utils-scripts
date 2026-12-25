@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.3.0'
+version='1.4.0'
 title='Docker setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Docker, starts it, and can let a user run it without sudo.'
@@ -36,7 +36,7 @@ load_say() {
 }
 
 load_fail() {
-    say_as core ERROR "Could not load $load_name from GitHub: $1" >&2
+    say_as core ERROR "Could not load '$load_name' from GitHub: $1" >&2
     exit 1
 }
 
@@ -49,7 +49,7 @@ load_shared() {
     load_at=0
     load_lines=
     shared_files=
-    load_say INFO "Loading $# shared file$load_s from GitHub."
+    load_say INFO "Loading '$#' shared file$load_s from GitHub."
     command -v curl >/dev/null 2>&1 || load_fail "curl is not installed."
     # Only this user can write to the new folder, so no one can swap a file.
     load_dir=$(mktemp -d 2>/dev/null) || load_fail "a temporary folder could not be made."
@@ -71,12 +71,12 @@ load_shared() {
     done
     rm -rf "$load_dir"
     trap - 0 HUP INT TERM
-    load_say SUCCESS "Loaded $# file$load_s in $(took "$load_t0")."
+    load_say SUCCESS "Loaded '$#' file$load_s in '$(took "$load_t0")'."
 }
 # <--Febkosq8 loader - end-->
 
 check_user() {
-    id "$1" >/dev/null 2>&1 || printf 'User %s does not exist.\n' "$1"
+    id "$1" >/dev/null 2>&1 || printf "User '%s' does not exist.\n" "$1"
 }
 
 main() {
@@ -91,7 +91,7 @@ main() {
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
             --no-state-file) shift ;;
-            *) fail "Unknown option: $1. Usage: $usage" ;;
+            *) fail "Unknown option: '$1'. Usage: $usage" ;;
         esac
     done
 
@@ -102,7 +102,8 @@ main() {
 
     check_given check_user "$user"
     if [ -z "$user" ]; then
-        choose "User who may run Docker without sudo. This gives them root power" none "$(echo none; login_users)"
+        table_rows 'User|ID|Home' "$(echo none; login_users | user_rows)"
+        choose "User who may run Docker without sudo. This gives them root power" none "$table_body" "$table_head"
         [ "$answer" = none ] || user=$answer
     fi
     debug "User for Docker: ${user:-none}."
@@ -119,7 +120,7 @@ main() {
     elif grep -Eq '^ID="?kali"?$' /etc/os-release; then
         debug "OS: Kali. Using its own docker.io package."
         DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
-        DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-compose </dev/null
+        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y docker.io docker-compose </dev/null
     else
         debug "Using the installer from get.docker.com."
         curl -fsSL https://get.docker.com -o "$work_dir/get-docker.sh" || fail "Could not download the Docker installer."
@@ -129,7 +130,7 @@ main() {
 
     if [ -n "$user" ]; then
         usermod -aG docker "$user"
-        warn "User $user can use Docker without sudo after logging in again. This gives them the same power as root."
+        warn "User '$user' can use Docker without sudo after logging in again. This gives them the same power as root."
     fi
     success "Installed: $(docker --version)"
 }

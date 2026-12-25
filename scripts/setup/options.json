@@ -15,7 +15,7 @@
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/base-system.sh | sudo sh",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/base-system.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/base-system.sh | sudo sh -s -- {args}",
       "notes": [
         "Works on systems that use systemd and apt, dnf or pacman.",
@@ -52,7 +52,7 @@
           "valueName": "<pathToStateFolder>",
           "group": "Run",
           "description": "Writes the state file of this run to <pathToStateFolder>.",
-          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "default": "~/.local/state/febkosq8-utils-scripts of the user who runs the script, also with sudo",
           "example": "/root/setup-logs",
           "conflicts": [
             "--no-state-file"
@@ -80,7 +80,7 @@
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh | sudo sh",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh | sudo sh -s -- {args}",
       "notes": [
         "The script does not delete the old default user.",
@@ -186,7 +186,56 @@
           "valueName": "<pathToStateFolder>",
           "group": "Run",
           "description": "Writes the state file of this run to <pathToStateFolder>.",
-          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "default": "~/.local/state/febkosq8-utils-scripts of the user who runs the script, also with sudo",
+          "example": "/root/setup-logs",
+          "conflicts": [
+            "--no-state-file"
+          ]
+        },
+        {
+          "flag": "--no-state-file",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Leaves no state file or other log on this machine. If a run fails, there is then nothing to look at afterwards.",
+          "default": false,
+          "conflicts": [
+            "--state-dir"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "latest-git",
+      "name": "Latest Git",
+      "description": "Installs the newest Git from a source that your system trusts.",
+      "path": "scripts/setup/latest-git.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/latest-git.sh",
+      "platforms": [
+        "Linux"
+      ],
+      "runAs": "root",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/latest-git.sh | sudo sh -s --",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/latest-git.sh | sudo sh -s -- {args}",
+      "notes": [
+        "On Ubuntu it adds the Git team's own package source, and on Debian the backports of Debian if they have a newer Git. Other systems use their own packages.",
+        "On RHEL-like systems, the newest Git can be behind the newest release.",
+        "On Arch it updates the whole system, because Arch does not support updating one package alone."
+      ],
+      "options": [
+        {
+          "flag": "--verbose",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also shows DEBUG lines. They always go into the state file.",
+          "default": false
+        },
+        {
+          "flag": "--state-dir",
+          "type": "string",
+          "valueName": "<pathToStateFolder>",
+          "group": "Run",
+          "description": "Writes the state file of this run to <pathToStateFolder>.",
+          "default": "~/.local/state/febkosq8-utils-scripts of the user who runs the script, also with sudo",
           "example": "/root/setup-logs",
           "conflicts": [
             "--no-state-file"
@@ -214,7 +263,7 @@
         "Linux"
       ],
       "runAs": "user",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh -s --",
       "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh -s -- {args}",
       "notes": [
         "Run it as your own user, without sudo."
@@ -281,7 +330,7 @@
           "valueName": "<pathToStateFolder>",
           "group": "Run",
           "description": "Writes the state file of this run to <pathToStateFolder>.",
-          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "default": "~/.local/state/febkosq8-utils-scripts of the user who runs the script, also with sudo",
           "example": "/root/setup-logs",
           "conflicts": [
             "--no-state-file"
@@ -309,10 +358,12 @@
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/tailscale.sh | sudo sh",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/tailscale.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/tailscale.sh | sudo sh -s -- {args}",
       "notes": [
         "Shared networks and exit nodes also need your approval in the Tailscale admin console.",
+        "A sign-in ends after 180 days by default. For a server, disable key expiry in the admin console.",
+        "Settings from an earlier run stay on when you leave the option out.",
         "A Proxmox container needs /dev/net/tun first: Resources > Add > Device Passthrough, then enter /dev/net/tun."
       ],
       "options": [
@@ -341,6 +392,13 @@
           "default": false
         },
         {
+          "flag": "--tailscale-sign-in-later",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Does not wait for the sign-in. Shows the command that signs in later and then applies your settings.",
+          "default": false
+        },
+        {
           "flag": "--defaults",
           "type": "boolean",
           "group": "Run",
@@ -360,7 +418,7 @@
           "valueName": "<pathToStateFolder>",
           "group": "Run",
           "description": "Writes the state file of this run to <pathToStateFolder>.",
-          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "default": "~/.local/state/febkosq8-utils-scripts of the user who runs the script, also with sudo",
           "example": "/root/setup-logs",
           "conflicts": [
             "--no-state-file"
@@ -388,13 +446,14 @@
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh -s -- {args}",
       "notes": [
         "The script stops before changing anything if a user has no SSH key, or if a firewall on the system blocks the port. With --ssh-allow-password-login, a user with a password needs no key.",
         "If SSH does not come back on the new port, it puts the old settings back.",
         "If your cloud provider has its own firewall, open the port there first. The script cannot see that one.",
         "Keep your session open and test from a new terminal.",
+        "After you change the port, run Firewall and Fail2Ban again if you use them.",
         "The settings are in /etc/ssh/sshd_config.d/00-harden-ssh.conf."
       ],
       "options": [
@@ -435,6 +494,37 @@
           "warning": "Anyone who can reach the SSH port can then try passwords."
         },
         {
+          "flag": "--ssh-max-login-tries",
+          "type": "number",
+          "valueName": "<tryCount>",
+          "group": "SSH",
+          "description": "How many login tries one connection gets. Each key your SSH program offers counts as a try, so raise it if you have many keys.",
+          "default": 3,
+          "min": 1,
+          "max": 10
+        },
+        {
+          "flag": "--ssh-block-forwarding",
+          "type": "boolean",
+          "group": "SSH",
+          "description": "Blocks tunnels, agent forwarding and X11 forwarding.",
+          "default": false,
+          "warning": "VS Code Remote and ProxyJump through this server need forwarding, so they stop working.",
+          "conflicts": [
+            "--ssh-allow-x11-forwarding"
+          ]
+        },
+        {
+          "flag": "--ssh-allow-x11-forwarding",
+          "type": "boolean",
+          "group": "SSH",
+          "description": "Lets programs on this server show their windows on your own screen.",
+          "default": false,
+          "conflicts": [
+            "--ssh-block-forwarding"
+          ]
+        },
+        {
           "flag": "--defaults",
           "type": "boolean",
           "group": "Run",
@@ -454,7 +544,7 @@
           "valueName": "<pathToStateFolder>",
           "group": "Run",
           "description": "Writes the state file of this run to <pathToStateFolder>.",
-          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "default": "~/.local/state/febkosq8-utils-scripts of the user who runs the script, also with sudo",
           "example": "/root/setup-logs",
           "conflicts": [
             "--no-state-file"
@@ -482,12 +572,13 @@
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/firewall.sh | sudo sh",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/firewall.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/firewall.sh | sudo sh -s -- {args}",
       "notes": [
-        "Running it again replaces the rules it added before, so an old port or interface does not stay open. Other UFW rules stay.",
+        "Running it again replaces the rules it added before, so an old port does not stay open. The interfaces of an earlier run stay, unless you untick one or name only the ones you want with --firewall-interface. Other UFW rules stay.",
         "Allow any other service you use, such as the Proxmox dashboard, before you run this.",
-        "UFW does not block ports that Docker containers publish."
+        "UFW does not block ports that Docker containers publish.",
+        "On RHEL-like systems it also adds EPEL, the extra package source of the Fedora project."
       ],
       "options": [
         {
@@ -496,7 +587,7 @@
           "valueName": "<interfaceName>",
           "group": "Firewall",
           "description": "Allow SSH on this interface instead. Repeat it for more.",
-          "default": "the main network interface, and tailscale0 if Tailscale is installed",
+          "default": "the main network interface, tailscale0 if Tailscale is installed, and the interfaces of an earlier run",
           "repeatable": true,
           "example": "eth0"
         },
@@ -537,7 +628,7 @@
           "valueName": "<pathToStateFolder>",
           "group": "Run",
           "description": "Writes the state file of this run to <pathToStateFolder>.",
-          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "default": "~/.local/state/febkosq8-utils-scripts of the user who runs the script, also with sudo",
           "example": "/root/setup-logs",
           "conflicts": [
             "--no-state-file"
@@ -565,10 +656,12 @@
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/fail2ban.sh | sudo sh",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/fail2ban.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/fail2ban.sh | sudo sh -s -- {args}",
       "notes": [
-        "This computer and Tailscale devices are never banned."
+        "This computer and Tailscale devices are never banned.",
+        "Running it again without an option puts that setting back to its default.",
+        "On RHEL-like systems it also adds EPEL, the extra package source of the Fedora project."
       ],
       "options": [
         {
@@ -621,7 +714,7 @@
           "valueName": "<pathToStateFolder>",
           "group": "Run",
           "description": "Writes the state file of this run to <pathToStateFolder>.",
-          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "default": "~/.local/state/febkosq8-utils-scripts of the user who runs the script, also with sudo",
           "example": "/root/setup-logs",
           "conflicts": [
             "--no-state-file"
@@ -642,14 +735,14 @@
     {
       "id": "shell-profile",
       "name": "Shell profile",
-      "description": "Adds the Bash settings to ~/.bashrc: longer history, Vim as the editor, and short commands such as aup to update the system. They sit in a marked block, and running the script again replaces only that block.",
+      "description": "Adds the Bash settings to ~/.bashrc: longer history, Vim as the editor, and short commands such as aup. aup updates all packages and apps and cleans up, on any system with apt, dnf, pacman or Homebrew. It asks nothing except your sudo password, and never restarts the machine. The settings sit in a marked block, and running the script again replaces only that block.",
       "path": "scripts/setup/shell-profile.sh",
       "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shell-profile.sh",
       "platforms": [
         "Linux"
       ],
       "runAs": "user",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shell-profile.sh | sh",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shell-profile.sh | sh -s --",
       "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shell-profile.sh | sh -s -- {args}",
       "notes": [
         "Run it as your own user, without sudo."
@@ -692,7 +785,7 @@
           "valueName": "<pathToStateFolder>",
           "group": "Run",
           "description": "Writes the state file of this run to <pathToStateFolder>.",
-          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "default": "~/.local/state/febkosq8-utils-scripts of the user who runs the script, also with sudo",
           "example": "/root/setup-logs",
           "conflicts": [
             "--no-state-file"
@@ -720,7 +813,7 @@
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/docker.sh | sudo sh",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/docker.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/docker.sh | sudo sh -s -- {args}",
       "options": [
         {
@@ -752,7 +845,7 @@
           "valueName": "<pathToStateFolder>",
           "group": "Run",
           "description": "Writes the state file of this run to <pathToStateFolder>.",
-          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "default": "~/.local/state/febkosq8-utils-scripts of the user who runs the script, also with sudo",
           "example": "/root/setup-logs",
           "conflicts": [
             "--no-state-file"
@@ -780,11 +873,12 @@
         "Linux"
       ],
       "runAs": "user",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/node.sh | sh",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/node.sh | sh -s --",
       "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/node.sh | sh -s -- {args}",
       "notes": [
         "Run it as your own user, without sudo.",
-        "Run it after Shell Profile if you use zsh."
+        "Run it after Shell Profile if you use zsh.",
+        "On an update, your global npm packages come along in their newest versions. Only those whose files match the npm registry do. Linked packages and those from git or a file are named, so you can add them again yourself."
       ],
       "options": [
         {
@@ -795,6 +889,13 @@
           "description": "Installs this Node.js version instead, such as 24.",
           "default": "lts/* (the newest long-term version)",
           "example": "24"
+        },
+        {
+          "flag": "--node-skip-global-packages",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "Does not bring your global packages along or update them.",
+          "default": false
         },
         {
           "flag": "--pnpm",
@@ -830,7 +931,7 @@
           "valueName": "<pathToStateFolder>",
           "group": "Run",
           "description": "Writes the state file of this run to <pathToStateFolder>.",
-          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "default": "~/.local/state/febkosq8-utils-scripts of the user who runs the script, also with sudo",
           "example": "/root/setup-logs",
           "conflicts": [
             "--no-state-file"
@@ -858,7 +959,7 @@
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/cloudflared.sh | sudo sh",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/cloudflared.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/cloudflared.sh | sudo sh -s -- {args}",
       "notes": [
         "This script takes no options."
@@ -877,7 +978,7 @@
           "valueName": "<pathToStateFolder>",
           "group": "Run",
           "description": "Writes the state file of this run to <pathToStateFolder>.",
-          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "default": "~/.local/state/febkosq8-utils-scripts of the user who runs the script, also with sudo",
           "example": "/root/setup-logs",
           "conflicts": [
             "--no-state-file"
@@ -905,7 +1006,7 @@
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh | sudo sh",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh | sudo sh -s -- {args}",
       "notes": [
         "This script takes no options."
@@ -924,7 +1025,7 @@
           "valueName": "<pathToStateFolder>",
           "group": "Run",
           "description": "Writes the state file of this run to <pathToStateFolder>.",
-          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "default": "~/.local/state/febkosq8-utils-scripts of the user who runs the script, also with sudo",
           "example": "/root/setup-logs",
           "conflicts": [
             "--no-state-file"
@@ -945,18 +1046,18 @@
     {
       "id": "vs-code",
       "name": "VS Code",
-      "description": "Installs VS Code on apt and dnf systems. To open this computer from a browser, run code tunnel as your own user.",
+      "description": "Installs VS Code from Microsoft's package source, or its open source build on Arch.",
       "path": "scripts/setup/vscode.sh",
       "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode.sh",
       "platforms": [
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode.sh | sudo sh",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode.sh | sudo sh -s -- {args}",
       "notes": [
         "This script takes no options.",
-        "Works on apt and dnf systems only."
+        "To open this computer from a browser on an apt or dnf system, run code tunnel as your own user."
       ],
       "options": [
         {
@@ -972,7 +1073,7 @@
           "valueName": "<pathToStateFolder>",
           "group": "Run",
           "description": "Writes the state file of this run to <pathToStateFolder>.",
-          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "default": "~/.local/state/febkosq8-utils-scripts of the user who runs the script, also with sudo",
           "example": "/root/setup-logs",
           "conflicts": [
             "--no-state-file"
@@ -1000,11 +1101,14 @@
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/remote-desktop.sh | sudo sh",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/remote-desktop.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/remote-desktop.sh | sudo sh -s -- {args}",
       "notes": [
         "The desktop itself must already be installed.",
-        "The script stops if the firewall is off, because xRDP listens on every interface."
+        "The script stops if the firewall is off, because xRDP listens on every interface.",
+        "It does not work on Arch, which has xRDP only in the AUR.",
+        "GNOME works up to version 48. Newer ones have no session that xRDP can open.",
+        "On RHEL-like systems it also adds EPEL, the extra package source of the Fedora project."
       ],
       "options": [
         {
@@ -1058,7 +1162,153 @@
           "valueName": "<pathToStateFolder>",
           "group": "Run",
           "description": "Writes the state file of this run to <pathToStateFolder>.",
-          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "default": "~/.local/state/febkosq8-utils-scripts of the user who runs the script, also with sudo",
+          "example": "/root/setup-logs",
+          "conflicts": [
+            "--no-state-file"
+          ]
+        },
+        {
+          "flag": "--no-state-file",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Leaves no state file or other log on this machine. If a run fails, there is then nothing to look at afterwards.",
+          "default": false,
+          "conflicts": [
+            "--state-dir"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "quiet-messages",
+      "name": "Quiet messages",
+      "description": "Hides the welcome text of the system at login, and the package news of Ubuntu.",
+      "path": "scripts/setup/quiet-messages.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/quiet-messages.sh",
+      "platforms": [
+        "Linux"
+      ],
+      "runAs": "root",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/quiet-messages.sh | sudo sh -s --",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/quiet-messages.sh | sudo sh -s -- {args}",
+      "notes": [
+        "On Arch this also hides the welcome text when you log in at the machine itself.",
+        "Only Ubuntu shows package news. The other systems have none to hide."
+      ],
+      "options": [
+        {
+          "flag": "--verbose",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also shows DEBUG lines. They always go into the state file.",
+          "default": false
+        },
+        {
+          "flag": "--state-dir",
+          "type": "string",
+          "valueName": "<pathToStateFolder>",
+          "group": "Run",
+          "description": "Writes the state file of this run to <pathToStateFolder>.",
+          "default": "~/.local/state/febkosq8-utils-scripts of the user who runs the script, also with sudo",
+          "example": "/root/setup-logs",
+          "conflicts": [
+            "--no-state-file"
+          ]
+        },
+        {
+          "flag": "--no-state-file",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Leaves no state file or other log on this machine. If a run fails, there is then nothing to look at afterwards.",
+          "default": false,
+          "conflicts": [
+            "--state-dir"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "automatic-updates",
+      "name": "Automatic updates",
+      "description": "Installs updates every day at 03:00, in the system's time zone. It starts at a random moment up to 15 minutes later.",
+      "path": "scripts/setup/auto-updates.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/auto-updates.sh",
+      "platforms": [
+        "Linux"
+      ],
+      "runAs": "root",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/auto-updates.sh | sudo sh -s --",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/auto-updates.sh | sudo sh -s -- {args}",
+      "notes": [
+        "If the system was off at 03:00, it updates when it is on again. Running this script starts no update.",
+        "If an update needs a restart, the system restarts by itself at 03:45, and all apps stop for a short time. To stop a planned restart, run sudo shutdown -c.",
+        "An update that finishes after 03:45, or that runs later in the day, restarts the system at the next 03:45. With --auto-updates-reboot-after, an update that runs in the day also restarts the system in the day.",
+        "The settings are in /etc/apt/apt.conf.d/52auto-updates, /etc/dnf/automatic.conf or /etc/systemd/system/auto-updates.service.",
+        "On apt systems, packages from added sources, such as Docker or VS Code, do not update by themselves.",
+        "On Arch, updates sometimes need a step by hand, so read the Arch news now and then. There, only a new kernel leads to a restart."
+      ],
+      "options": [
+        {
+          "flag": "--auto-updates-reboot-at",
+          "type": "string",
+          "valueName": "<hour>:<minute>",
+          "group": "Updates",
+          "description": "If an update needs a restart, the system restarts at this time.",
+          "default": "03:45",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "example": "04:30",
+          "conflicts": [
+            "--auto-updates-reboot-after",
+            "--auto-updates-no-reboot"
+          ]
+        },
+        {
+          "flag": "--auto-updates-reboot-after",
+          "type": "number",
+          "valueName": "<minuteCount>",
+          "group": "Updates",
+          "description": "If an update needs a restart, the system restarts this many minutes after the update has finished.",
+          "min": 1,
+          "max": 1440,
+          "example": 20,
+          "conflicts": [
+            "--auto-updates-reboot-at",
+            "--auto-updates-no-reboot"
+          ]
+        },
+        {
+          "flag": "--auto-updates-no-reboot",
+          "type": "boolean",
+          "group": "Updates",
+          "description": "Never restarts the system by itself.",
+          "default": false,
+          "conflicts": [
+            "--auto-updates-reboot-at",
+            "--auto-updates-reboot-after"
+          ]
+        },
+        {
+          "flag": "--defaults",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Skips the questions and uses the default for everything you leave out.",
+          "default": false
+        },
+        {
+          "flag": "--verbose",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also shows DEBUG lines. They always go into the state file.",
+          "default": false
+        },
+        {
+          "flag": "--state-dir",
+          "type": "string",
+          "valueName": "<pathToStateFolder>",
+          "group": "Run",
+          "description": "Writes the state file of this run to <pathToStateFolder>.",
+          "default": "~/.local/state/febkosq8-utils-scripts of the user who runs the script, also with sudo",
           "example": "/root/setup-logs",
           "conflicts": [
             "--no-state-file"

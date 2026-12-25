@@ -2,7 +2,7 @@
 # Reads SSH keys and names from GitHub, the web and this machine. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.1.0
+# Version: 1.3.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Usage: github_name VALUE. Prints the account name in a name or github.com address, or nothing if it is neither.
@@ -15,7 +15,7 @@ github_name() {
 
 check_github() {
     [ -z "$1" ] || [ -n "$(github_name "$1")" ] ||
-        printf 'Not a GitHub account: %s. Use a name such as your-name, or its https://github.com address.\n' "$1"
+        printf "Not a GitHub account: '%s'. Use a name such as your-name, or its https://github.com address.\n" "$1"
 }
 
 # Usage: github_profile ACCOUNT. Reads the public name and email of a GitHub account, for Git.
@@ -24,7 +24,7 @@ check_github() {
 github_profile() {
     profile_dir=$(mktemp -d)
     : >"$profile_dir/answer"
-    log "Reading the name and email of github.com/$1 for Git."
+    log "Reading the name and email of 'github.com/$1' for Git."
     # Https only, no redirects, no settings from a .curlrc, and limits on time and size.
     code=$(ulimit -f 256; curl -q -s -g --proto '=https' --connect-timeout 10 --max-time 20 --max-filesize 65536 \
         -o "$profile_dir/answer" -w '%{http_code}' "https://api.github.com/users/$1" 2>/dev/null) || code="curl error $?"
@@ -43,7 +43,7 @@ github_profile() {
     [ "$code" = 200 ] && [ -n "$login" ] && [ "$(github_name "$login")" = "$login" ] || problem=odd
     case $account_id in ''|*[!0-9]*) problem=odd ;; esac
     case $profile_email in *\\*) problem=odd ;; esac
-    [ -z "$problem" ] || problem="Could not read a Git name and email from github.com/$1 (answer: $code)."
+    [ -z "$problem" ] || problem="Could not read a Git name and email from 'github.com/$1' (answer: '$code')."
 }
 
 # Usage: profile_field NAME. Prints a field of the GitHub answer in $profile, or nothing when it is null or missing.
@@ -62,10 +62,10 @@ check_url() {
         *[[:space:]]*) echo "An address has no spaces." ;;
         *)
             case $host in *@*) echo "Leave the name and password out of the address."; return 0 ;; esac
-            case $1 in https://*) ;; *) printf 'Not an https address: %s. It must start with https://\n' "$1"; return 0 ;; esac
+            case $1 in https://*) ;; *) printf "Not an https address: '%s'. It must start with https://\n" "$1"; return 0 ;; esac
             [ "${#1}" -le 1000 ] && printf '%s\n' "$1" | LC_ALL=C grep -Eq \
                 "^https://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?([/?#][][A-Za-z0-9._~:/?#@!\$&'()*+,;=%-]*)?\$" ||
-                printf 'Not a valid address: %s. Use one such as https://example.com/keys.pub\n' "$1" ;;
+                printf "Not a valid address: '%s'. Use one such as https://example.com/keys.pub\n" "$1" ;;
     esac
 }
 
@@ -77,7 +77,7 @@ github_fetch() {
     [ -n "$1" ] && [ -z "$problem" ] || return 0
     name=$(github_name "$1")
     keys_fetch "https://github.com/$name.keys" "github.com/$name"
-    [ "$curl_rc:$code" != 0:404 ] || problem="GitHub has no account called $name."
+    [ "$curl_rc:$code" != 0:404 ] || problem="GitHub has no account called '$name'."
     [ -n "$fetched" ] || return 0
     github=$name github_keys=$fetched
 }
@@ -102,29 +102,29 @@ keys_fetch() {
     fetch_site=${fetch_site%%[/?#]*}
     shift 2
     if ! command -v curl >/dev/null 2>&1 || ! command -v ssh-keygen >/dev/null 2>&1; then
-        problem="Reading keys from $fetch_site needs curl and ssh-keygen. Install them first."
+        problem="Reading keys from '$fetch_site' needs curl and ssh-keygen. Install them first."
         return 0
     fi
     fetch_dir=$(mktemp -d)
     : >"$fetch_dir/answer"
-    log "Reading the SSH keys from $fetch_name."
+    log "Reading the SSH keys from '$fetch_name'."
     # These keys can log in, so: https only, no redirects unless asked for, no settings from a .curlrc, and limits on
     # time and size. Some curl versions only know the size up front, so ulimit also stops a file that keeps growing.
     code=$(ulimit -f 256; curl -q -s -g --proto '=https' --connect-timeout 10 --max-time 20 --max-filesize 65536 "$@" \
         -o "$fetch_dir/answer" -w '%{http_code}' "$fetch_url" 2>/dev/null) || curl_rc=$?
     case $curl_rc:$code in
         0:200) keys_read ;;
-        0:404) problem="$fetch_site has no such file (HTTP 404). Check the address." ;;
-        0:429|0:5??) problem="$fetch_site is busy or limits requests right now (HTTP $code). Try again later." ;;
-        0:*) problem="$fetch_site gave an answer that is not keys (HTTP $code)." ;;
-        1:*) problem="$fetch_site redirects to an address that is not https. Nothing was read from there." ;;
-        6:*) problem="Could not find $fetch_site. Check the address, the network and DNS." ;;
-        7:*) problem="Could not connect to $fetch_site. Check the address and the network." ;;
-        28:*) problem="$fetch_site did not answer in time. Try again later." ;;
-        47:*) problem="$fetch_site redirects too many times." ;;
-        51:*|60:*) problem="The certificate of $fetch_site is not valid, so its keys cannot be trusted." ;;
-        63:*|153:*) problem="$fetch_site sent too much to be a list of keys." ;;
-        *) problem="Could not read from $fetch_site (curl error $curl_rc)." ;;
+        0:404) problem="'$fetch_site' has no such file (HTTP 404). Check the address." ;;
+        0:429|0:5??) problem="'$fetch_site' is busy or limits requests right now (HTTP '$code'). Try again later." ;;
+        0:*) problem="'$fetch_site' gave an answer that is not keys (HTTP '$code')." ;;
+        1:*) problem="'$fetch_site' redirects to an address that is not https. Nothing was read from there." ;;
+        6:*) problem="Could not find '$fetch_site'. Check the address, the network and DNS." ;;
+        7:*) problem="Could not connect to '$fetch_site'. Check the address and the network." ;;
+        28:*) problem="'$fetch_site' did not answer in time. Try again later." ;;
+        47:*) problem="'$fetch_site' redirects too many times." ;;
+        51:*|60:*) problem="The certificate of '$fetch_site' is not valid, so its keys cannot be trusted." ;;
+        63:*|153:*) problem="'$fetch_site' sent too much to be a list of keys." ;;
+        *) problem="Could not read from '$fetch_site' (curl error '$curl_rc')." ;;
     esac
     rm -rf "$fetch_dir"
 }
@@ -132,13 +132,13 @@ keys_fetch() {
 # Keeps only plain public keys from the answer, without options or comments.
 keys_read() {
     if [ "$(wc -c <"$fetch_dir/answer")" -gt 65536 ]; then
-        problem="$fetch_site sent too much to be a list of keys."
+        problem="'$fetch_site' sent too much to be a list of keys."
         return 0
     fi
     # Files made on Windows can start with a byte order mark, and end their lines with a carriage return.
     LC_ALL=C tr -d '\r' <"$fetch_dir/answer" | LC_ALL=C sed "1s/^$(printf '\357\273\277')//" >"$fetch_dir/lines"
     if LC_ALL=C grep -Eq 'BEGIN .*PRIVATE KEY|PRIVATE KEY FILE FORMAT|^PuTTY-User-Key-File' "$fetch_dir/lines"; then
-        problem="There is a private key in $fetch_name. Nothing from it was used. Others may have read that key, so stop using it, and give the address of the public key."
+        problem="There is a private key in '$fetch_name'. Nothing from it was used. Others may have read that key, so stop using it, and give the address of the public key."
         return 0
     fi
     : >"$fetch_dir/keys"
@@ -161,14 +161,14 @@ keys_read() {
         fi
     done <"$fetch_dir/lines"
     if [ ! -s "$fetch_dir/keys" ]; then
-        problem="$fetch_site gave an answer that is not keys."
-        [ "$fetch_bad" -gt 0 ] || problem="$fetch_name has no SSH keys."
+        problem="'$fetch_site' gave an answer that is not keys."
+        [ "$fetch_bad" -gt 0 ] || problem="'$fetch_name' has no SSH keys."
         return 0
     fi
     fetched=$(cat "$fetch_dir/keys")
     fetched_count=$(wc -l <"$fetch_dir/keys" | tr -d ' ')
-    [ "$fetch_bad" -eq 0 ] || warn "Left out $fetch_bad lines from $fetch_site that are not plain SSH keys."
-    log "SSH keys from $fetch_name. Whoever holds one of them can log in:"
+    [ "$fetch_bad" -eq 0 ] || warn "Left out '$fetch_bad' lines from '$fetch_site' that are not plain SSH keys."
+    log "SSH keys from '$fetch_name'. Whoever holds one of them can log in:"
     printf '%s' "$fetch_prints"
 }
 
@@ -185,7 +185,7 @@ ask_keys() {
             say ERROR "$problem" >&2
             continue
         fi
-        if [ "$fetched_count" -eq 1 ]; then ask_yes "Add this key?" n; else ask_yes "Add these $fetched_count keys?" n; fi
+        if [ "$fetched_count" -eq 1 ]; then ask_yes "Add this key?" n; else ask_yes "Add these '$fetched_count' keys?" n; fi
         [ "$answer" -eq 0 ] || return 0
     done
 }
@@ -201,24 +201,24 @@ private_key_read() {
         echo "There is no such private key file. Give the full path of the file, not the key itself."
         return 0
     elif [ ! -f "$1" ]; then
-        printf '%s is not a normal file.\n' "$1"
+        printf "'%s' is not a normal file.\n" "$1"
         return 0
     fi
     # ssh-keygen refuses a key that others can read, and also looks at FILE.pub. So it only gets this copy.
     if ! (umask 077 && head -c 65537 <"$1" >"$2/key") 2>/dev/null; then
-        printf 'Could not read %s.\n' "$1"
+        printf "Could not read '%s'.\n" "$1"
         return 0
     elif [ "$(wc -c <"$2/key")" -gt 65536 ]; then
-        printf '%s is over 64 KB. That is too big for a private SSH key.\n' "$1"
+        printf "'%s' is over 64 KB. That is too big for a private SSH key.\n" "$1"
         return 0
     elif LC_ALL=C grep -Eq '^(ssh-|ecdsa-|sk-)[^ ]+ +AAAA' "$2/key"; then
-        printf '%s is a public key. Give the private one. Its name does not end in .pub.\n' "$1"
+        printf "'%s' is a public key. Give the private one. Its name does not end in .pub.\n" "$1"
         return 0
     fi
     # The empty passphrase stops ssh-keygen from asking for one.
     if ! head -n 1 "$2/key" | LC_ALL=C grep -Eq '^-----BEGIN ([A-Z]+ )?PRIVATE KEY-----' ||
         { ! ssh-keygen -y -P '' -f "$2/key" >"$2/made" 2>"$2/error" </dev/null && ! grep -q passphrase "$2/error"; }; then
-        printf '%s is not a private SSH key that ssh can read.\n' "$1"
+        printf "'%s' is not a private SSH key that ssh can read.\n" "$1"
         return 0
     fi
     key_print=$(ssh-keygen -l -f "$2/key" 2>/dev/null </dev/null | awk '{ print $NF, $2 }')
@@ -231,7 +231,7 @@ private_key_read() {
         '(ECDSA-SK) '*) echo id_ecdsa_sk ;;
     esac >"$2/name"
     if [ ! -s "$2/name" ]; then
-        printf 'The type of the key in %s is not known. Only ED25519, ECDSA and RSA keys work. If it has a passphrase, this may help: ssh-keygen -p -f <pathToPrivateKey>\n' "$1"
+        printf "The type of the key in '%s' is not known. Only ED25519, ECDSA and RSA keys work. If it has a passphrase, this may help: ssh-keygen -p -f <pathToPrivateKey>\n" "$1"
         return 0
     fi
     printf '%s' "$key_print" >"$2/print"
@@ -284,7 +284,7 @@ private_keys_read() {
         [ -z "$problem" ] || return 0
         key_name=$(cat "$2/new/name")
         if [ -e "$2/$key_name" ]; then
-            problem="$(cat "$2/$key_name/path") and $key_path have the same type, so both would be ~/.ssh/$key_name. Choose one of them."
+            problem="'$(cat "$2/$key_name/path")' and '$key_path' have the same type, so both would be '~/.ssh/$key_name'. Choose one of them."
             return 0
         fi
         printf '%s\n' "$key_path" >"$2/new/path"
@@ -325,8 +325,8 @@ private_keys_look() {
         [ -d "$key_part" ] || continue
         key_path=$(cat "$key_part/path")
         case $(root_login_key "$key_path" "$key_part") in
-            yes) printf '%s can log in to this machine as root. Whoever gets the copy then controls this machine.\n' "$key_path" ;;
-            unknown) printf 'The passphrase of %s hides its public key. So it could not be checked if it can log in to this machine as root.\n' "$key_path" ;;
+            yes) printf "'%s' can log in to %s as root. Whoever gets the copy then controls it.\n" "$key_path" "$this_machine" ;;
+            unknown) printf "The passphrase of '%s' hides its public key. So it could not be checked if it can log in to %s as root.\n" "$key_path" "$this_machine" ;;
         esac
     done
 }
@@ -341,8 +341,8 @@ private_keys_check() {
     fi
 }
 
-# Looks for private keys in the ~/.ssh of root and of each login user. Prints "key PATH", its public key and a note, with
-# tabs between them, or "root PATH" for a key that can log in as root. It needs a shell of its own too.
+# Looks for private keys in the ~/.ssh of root and of each login user. Prints the path, the public key and a note of each
+# key, with tabs between them. It needs a shell of its own too.
 private_keys_find() {
     key_dir=$(mktemp -d)
     trap 'rm -rf "$key_dir"' 0
@@ -357,52 +357,39 @@ private_keys_find() {
             rm -rf "$key_dir/new"
             mkdir "$key_dir/new"
             [ -z "$(private_key_read "$key_path" "$key_dir/new")" ] || continue
-            if [ "$(root_login_key "$key_path" "$key_dir/new")" = yes ]; then
-                printf 'root %s\n' "$key_path"
-                continue
-            fi
-            # The comment is text from someone else, so only plain characters stay. A long key loses its middle.
+            # The comment is text from someone else, so only plain characters stay. A key loses its middle, so
+            # that it fits next to its comment in 80 columns. All ED25519 keys start the same, so the end tells them apart.
             key_text=$(LC_ALL=C tr -cd '\n\40-\176' <"$key_dir/new/pub" | awk 'NR == 1 {
                 key = $2
-                if (length(key) > 80) key = substr(key, 1, 20) "..." substr(key, length(key) - 15)
+                if (length(key) > 40) key = substr(key, 1, 20) "..." substr(key, length(key) - 15)
                 note = $0
                 sub(/^[^ ]+ +[^ ]+ */, "", note)
                 print $1, key, substr(note, 1, 60)
             }')
             [ -n "$key_text" ] || key_text=$(cat "$key_dir/new/print")
             [ -n "$key_text" ] || key_text=$(cat "$key_dir/new/name")
-            # Without a passphrase, ssh-keygen could make the public key.
             key_note=
-            [ -s "$key_dir/new/made" ] || key_note='has a passphrase'
-            printf 'key %s\t%s\t%s\n' "$key_path" "$key_text" "$key_note"
+            [ "$(root_login_key "$key_path" "$key_dir/new")" != yes ] || key_note='can log in as root'
+            # Without a passphrase, ssh-keygen could make the public key.
+            [ -s "$key_dir/new/made" ] || key_note="$key_note${key_note:+, }has a passphrase"
+            printf '%s\t%s\t%s\n' "$key_path" "$key_text" "$key_note"
         done
     done
 }
 
 # Usage: ask_private_keys USER. Asks which private keys USER gets. Their paths go into $private_keys, one per line.
 ask_private_keys() {
-    ask_yes "Copy private SSH keys to $1, for example for GitHub?" n
+    ask_yes "Copy private SSH keys from $this_machine to '$1'?" n
     [ "$answer" -eq 1 ] || return 0
-    log "Looking for private SSH keys of the users on this machine."
+    log "Looking for private SSH keys of the users on $this_machine."
     keys_found=$(private_keys_find)
-    printf '%s\n' "$keys_found" | sed -n 's/^root //p' | while IFS= read -r key_path; do
-        log "Left out $key_path. It can log in to this machine as root, so whoever gets a copy controls this machine."
-    done
-    keys_found=$(printf '%s\n' "$keys_found" | sed -n 's/^key //p')
-    if [ -n "$keys_found" ]; then
-        # The rows of the list below are cut to the width of the terminal, so the public keys are here.
-        state_flush
-        printf '%s\n' "$keys_found" | awk -F '\t' '
-            { printf "%-6s %s%s\n       %s\n", "key" NR, $1, ($3 == "" ? "" : " (" $3 ")"), $2 }' >/dev/tty
-    else
-        log "Found no private SSH key to choose from."
-    fi
+    [ -n "$keys_found" ] || log "Found no private SSH key to choose from."
     while :; do
         private_keys=
         answer='file'
-        [ -z "$keys_found" ] || tick "Private SSH keys to copy to $1, one of each type" '' \
-            "$(printf '%s\n' "$keys_found" | awk -F '\t' '{ print "key" NR, $1 }')
-file Another file" check_anything
+        [ -z "$keys_found" ] || tick "Private SSH keys to copy to '$1', one of each type" '' \
+            "$(printf '%s\n' "$keys_found" | awk -F '\t' '{ printf "%-5s %s\t%s\n", "key" NR, $1 ($3 == "" ? "" : " (" $3 ")"), $2 }')
+file  Another file" check_anything 'Key   File'
         for key_choice in $answer; do
             if [ "$key_choice" = file ]; then
                 ask "Private SSH key file. Leave empty for none" '' check_private_key

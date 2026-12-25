@@ -1,11 +1,11 @@
 #!/bin/sh
 # Shows a warning banner before SSH login and a short system summary after it.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh | sudo sh
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh | sudo sh -s -- [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.3.0'
+version='1.4.0'
 title='Login messages setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Shows a warning banner before SSH login and a short system summary after it.'
@@ -41,7 +41,7 @@ load_say() {
 }
 
 load_fail() {
-    say_as core ERROR "Could not load $load_name from GitHub: $1" >&2
+    say_as core ERROR "Could not load '$load_name' from GitHub: $1" >&2
     exit 1
 }
 
@@ -54,7 +54,7 @@ load_shared() {
     load_at=0
     load_lines=
     shared_files=
-    load_say INFO "Loading $# shared file$load_s from GitHub."
+    load_say INFO "Loading '$#' shared file$load_s from GitHub."
     command -v curl >/dev/null 2>&1 || load_fail "curl is not installed."
     # Only this user can write to the new folder, so no one can swap a file.
     load_dir=$(mktemp -d 2>/dev/null) || load_fail "a temporary folder could not be made."
@@ -76,7 +76,7 @@ load_shared() {
     done
     rm -rf "$load_dir"
     trap - 0 HUP INT TERM
-    load_say SUCCESS "Loaded $# file$load_s in $(took "$load_t0")."
+    load_say SUCCESS "Loaded '$#' file$load_s in '$(took "$load_t0")'."
 }
 # <--Febkosq8 loader - end-->
 
@@ -88,7 +88,7 @@ main() {
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
             --no-state-file) shift ;;
-            *) fail "Unknown option: $1. Usage: $usage" ;;
+            *) fail "Unknown option: '$1'. Usage: $usage" ;;
         esac
     done
 
@@ -108,22 +108,22 @@ main() {
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
     for file in login-banner.txt login-summary.sh; do
-        curl -fsSL "$files_url/$file" -o "$work_dir/$file" || fail "Could not download $file."
-        [ -s "$work_dir/$file" ] || fail "The downloaded $file is empty."
+        curl -fsSL "$files_url/$file" -o "$work_dir/$file" || fail "Could not download '$file'."
+        [ -s "$work_dir/$file" ] || fail "The downloaded '$file' is empty."
     done
     sh -n "$work_dir/login-summary.sh" || fail "The downloaded login-summary.sh is broken."
 
     if [ -f "$summary_file" ] && ! cmp -s "$work_dir/login-summary.sh" "$summary_file"; then
         backup="$summary_file.$(state_stamp).bak"
         cp -p "$summary_file" "$backup"
-        warn "Old $summary_file saved as $backup."
+        warn "Old '$summary_file' saved as '$backup'."
     fi
     install -m 644 "$work_dir/login-banner.txt" "$banner_file"
     install -m 644 "$work_dir/login-summary.sh" "$summary_file"
-    debug "Wrote $banner_file and $summary_file."
+    debug "Wrote '$banner_file' and '$summary_file'."
 
     printf '# Written by login-messages.sh. Running it again replaces this file.\nBanner %s\nPrintLastLog no\n' "$banner_file" > "$config_file"
-    debug "Wrote $config_file."
+    debug "Wrote '$config_file'."
     mkdir -p /run/sshd
     if ! sshd -t; then
         rm -f "$config_file"

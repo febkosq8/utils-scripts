@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.0'
+version='1.6.0'
 title='Remote desktop setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs xRDP, so a Linux desktop can be opened with Remote Desktop, and allows it on one network interface only.'
@@ -36,7 +36,7 @@ load_say() {
 }
 
 load_fail() {
-    say_as core ERROR "Could not load $load_name from GitHub: $1" >&2
+    say_as core ERROR "Could not load '$load_name' from GitHub: $1" >&2
     exit 1
 }
 
@@ -49,7 +49,7 @@ load_shared() {
     load_at=0
     load_lines=
     shared_files=
-    load_say INFO "Loading $# shared file$load_s from GitHub."
+    load_say INFO "Loading '$#' shared file$load_s from GitHub."
     command -v curl >/dev/null 2>&1 || load_fail "curl is not installed."
     # Only this user can write to the new folder, so no one can swap a file.
     load_dir=$(mktemp -d 2>/dev/null) || load_fail "a temporary folder could not be made."
@@ -71,7 +71,7 @@ load_shared() {
     done
     rm -rf "$load_dir"
     trap - 0 HUP INT TERM
-    load_say SUCCESS "Loaded $# file$load_s in $(took "$load_t0")."
+    load_say SUCCESS "Loaded '$#' file$load_s in '$(took "$load_t0")'."
 }
 # <--Febkosq8 loader - end-->
 
@@ -84,11 +84,18 @@ desktop_session() {
     esac
 }
 
+# xRDP needs an X11 session, and GNOME comes without one since version 49.
+gnome_too_new() {
+    gnome_version=$(gnome-shell --version 2>/dev/null | tr -dc '0-9.')
+    gnome_version=${gnome_version%%.*}
+    [ "${gnome_version:-0}" -ge 49 ]
+}
+
 check_user() {
     if [ -z "$1" ]; then
         echo "Give the desktop user. The option is --user <userName>."
     elif ! id "$1" >/dev/null 2>&1; then
-        printf 'User %s does not exist.\n' "$1"
+        printf "User '%s' does not exist.\n" "$1"
     fi
 }
 
@@ -97,7 +104,9 @@ check_desktop() {
     if [ -z "$session" ]; then
         echo "Give the desktop with --remote-desktop-session xfce, --remote-desktop-session gnome or --remote-desktop-session kde."
     elif ! command -v "$session" >/dev/null 2>&1; then
-        printf '%s was not found. Install the %s desktop first.\n' "$session" "$1"
+        printf "'%s' was not found. Install the '%s' desktop first.\n" "$session" "$1"
+    elif [ "$1" = gnome ] && gnome_too_new; then
+        echo "xRDP cannot open GNOME 49 or newer. Install the xfce desktop and choose that."
     fi
 }
 
@@ -105,7 +114,7 @@ check_interface() {
     if [ -z "$1" ]; then
         echo "Give the network interface to allow with --remote-desktop-interface <interfaceName>. List them with: ip -br link"
     elif ! ip link show dev "$1" >/dev/null 2>&1; then
-        printf 'Network interface %s does not exist. List them with: ip -br link\n' "$1"
+        printf "Network interface '%s' does not exist. List them with: ip -br link\n" "$1"
     fi
 }
 
@@ -125,7 +134,7 @@ main() {
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
             --no-state-file) shift ;;
-            *) fail "Unknown option: $1. Usage: $usage" ;;
+            *) fail "Unknown option: '$1'. Usage: $usage" ;;
         esac
     done
 
@@ -143,15 +152,16 @@ main() {
     machine_check "is there a desktop to open"
     installed=
     for name in xfce gnome kde; do
+        if [ "$name" = gnome ] && gnome_too_new; then continue; fi
         ! command -v "$(desktop_session "$name")" >/dev/null 2>&1 || installed="$installed${installed:+
 }$name"
     done
     if [ -n "$installed" ]; then
         machine_passed "desktops found: $(printf '%s\n' "$installed" | paste -sd ' ' -)."
     else
-        machine_failed "no desktop was found. Install xfce, gnome or kde first."
+        machine_failed "no desktop was found that xRDP can open. Install xfce or kde first. GNOME works up to version 48."
     fi
-    machine_packages "xRDP is only packaged for apt and dnf systems." apt-get dnf
+    machine_packages "xRDP needs apt or dnf. Arch has it only in the AUR, whose packages Arch does not check, so this script does not install it there." apt-get dnf
     machine_end
 
     check_given check_user "$user"
@@ -160,17 +170,19 @@ main() {
     if [ -z "$user" ]; then
         users=$(login_users)
         [ -n "$users" ] || fail "There is no user to log in with. Run create-user.sh first."
-        choose "User who opens the desktop" '' "$users"
+        table_rows 'User|ID|Home' "$(printf '%s\n' "$users" | user_rows)"
+        choose "User who opens the desktop" '' "$table_body" "$table_head"
         user=$answer
         check check_user "$user"
     fi
     if [ -z "$desktop" ]; then
-        choose "Desktop to open" '' "$installed"
+        choose "Desktop to open" '' "$installed" 'Desktop'
         desktop=$answer
         check check_desktop "$desktop"
     fi
     if [ -z "$interface" ]; then
-        choose "Network interface that may connect. tailscale0 is the safest" '' "$(interfaces_list)"
+        table_rows 'Interface|State|Addresses' "$(interface_rows)"
+        choose "Network interface that may connect. tailscale0 is the safest" '' "$table_body" "$table_head"
         interface=$answer
         check check_interface "$interface"
     fi
@@ -181,9 +193,10 @@ main() {
     if command -v apt-get >/dev/null 2>&1; then
         debug "Package manager: apt."
         DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
-        DEBIAN_FRONTEND=noninteractive apt-get install -y xrdp xorgxrdp </dev/null
+        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y xrdp xorgxrdp </dev/null
     else
         debug "Package manager: dnf."
+        enable_epel
         dnf install -y xrdp xorgxrdp </dev/null
     fi
 
@@ -196,20 +209,21 @@ unset DBUS_SESSION_BUS_ADDRESS
 unset XDG_RUNTIME_DIR
 exec $session
 EOF
-    session_file="$(getent passwd "$user" | cut -d: -f6)/.xsession"
-    if [ -f "$session_file" ] && ! cmp -s "$work_dir/xsession" "$session_file"; then
+    # The user controls this folder, so all of this runs as the user. As root, a planted link could lead to any file.
+    session_file="$(home_of "$user")/.xsession"
+    if [ -f "$session_file" ] && ! runuser -u "$user" -- cmp -s - "$session_file" <"$work_dir/xsession"; then
         backup="$session_file.$(state_stamp).bak"
-        cp -p "$session_file" "$backup"
-        warn "Old $session_file saved as $backup."
+        runuser -u "$user" -- cp -p "$session_file" "$backup" </dev/null || fail "Could not save '$session_file' as '$backup' as user '$user'."
+        warn "Old '$session_file' saved as '$backup'."
     fi
-    install -m 755 -o "$user" -g "$(id -gn "$user")" "$work_dir/xsession" "$session_file"
-    debug "Wrote $session_file."
+    user_write "$user" "$session_file" 755 <"$work_dir/xsession" || fail "Could not write '$session_file' as user '$user'."
+    debug "Wrote '$session_file'."
 
     ufw allow in on "$interface" to any port 3389 proto tcp comment "Remote Desktop over $interface"
     remove_old_rules 'Remote Desktop over ' "Remote Desktop over $interface"
     systemctl enable --quiet xrdp
     systemctl restart xrdp
-    warn "Connect to port 3389 through $interface and log in as $user with their Linux password."
+    warn "Connect to port 3389 through '$interface' and log in as '$user' with their Linux password."
 }
 
 main "$@"

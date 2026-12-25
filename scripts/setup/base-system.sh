@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.3.0'
+version='1.4.0'
 title='Base system setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Updates the system, installs basic tools and turns on time sync.'
@@ -36,7 +36,7 @@ load_say() {
 }
 
 load_fail() {
-    say_as core ERROR "Could not load $load_name from GitHub: $1" >&2
+    say_as core ERROR "Could not load '$load_name' from GitHub: $1" >&2
     exit 1
 }
 
@@ -49,7 +49,7 @@ load_shared() {
     load_at=0
     load_lines=
     shared_files=
-    load_say INFO "Loading $# shared file$load_s from GitHub."
+    load_say INFO "Loading '$#' shared file$load_s from GitHub."
     command -v curl >/dev/null 2>&1 || load_fail "curl is not installed."
     # Only this user can write to the new folder, so no one can swap a file.
     load_dir=$(mktemp -d 2>/dev/null) || load_fail "a temporary folder could not be made."
@@ -71,7 +71,7 @@ load_shared() {
     done
     rm -rf "$load_dir"
     trap - 0 HUP INT TERM
-    load_say SUCCESS "Loaded $# file$load_s in $(took "$load_t0")."
+    load_say SUCCESS "Loaded '$#' file$load_s in '$(took "$load_t0")'."
 }
 # <--Febkosq8 loader - end-->
 
@@ -91,14 +91,14 @@ install_tools() {
             dnf install -y "$tool" </dev/null
         else
             pacman -S --needed --noconfirm "$tool" </dev/null
-        fi || warn "Could not install $tool. Going on without it."
+        fi || warn "Could not install '$tool'. Going on without it."
     done
 }
 
 check_timezone() {
     # Some systems leave their own current zone out of the list.
     [ -z "$1" ] || [ "$1" = "$current" ] || timedatectl list-timezones | grep -Fxq -e "$1" ||
-        printf 'Not a time zone: %s. Use one such as Europe/London. List them with: timedatectl list-timezones\n' "$1"
+        printf "Not a time zone: '%s'. Use one such as Europe/London. List them with: timedatectl list-timezones\n" "$1"
 }
 
 main() {
@@ -113,7 +113,7 @@ main() {
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
             --no-state-file) shift ;;
-            *) fail "Unknown option: $1. Usage: $usage" ;;
+            *) fail "Unknown option: '$1'. Usage: $usage" ;;
         esac
     done
 
@@ -140,7 +140,8 @@ main() {
     elif command -v dnf >/dev/null 2>&1; then
         debug "Package manager: dnf."
         dnf upgrade --refresh -y </dev/null
-        dnf install -y sudo vim-enhanced iputils curl wget gnupg2 ca-certificates </dev/null
+        # Without curl: it is there already, and its package clashes with curl-minimal on RHEL-like systems.
+        dnf install -y sudo vim-enhanced iputils wget gnupg2 ca-certificates </dev/null
         dig_package=bind-utils
     else
         debug "Package manager: pacman."
@@ -170,10 +171,11 @@ main() {
 
     if [ -n "$timezone" ]; then
         timedatectl set-timezone "$timezone"
-        success "Time zone set to $timezone."
+        success "Time zone set to '$timezone'."
     fi
 
-    warn "Restart the system if a new kernel was installed."
+    # A container uses the kernel of its host.
+    systemd-detect-virt --container --quiet || warn "Restart the system if a new kernel was installed."
 }
 
 main "$@"

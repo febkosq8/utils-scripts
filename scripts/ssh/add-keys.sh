@@ -1,14 +1,19 @@
 #!/bin/sh
 # Adds this repository's SSH keys to a marked block in ~/.ssh/authorized_keys without duplicates.
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh | sh
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh | sh -s --
 set -eu
 
+# Prints the time in UTC, such as 25-Dec-2026 17:05:04 UTC.
+utc_time() {
+    LC_ALL=C date -u '+%d-%b-%Y %H:%M:%S UTC'
+}
+
 log() {
-    printf '[add-ssh-keys] %s\n' "$*"
+    printf '[%s] [INFO] [add-keys] %s\n' "$(utc_time)" "$*"
 }
 
 log_error() {
-    printf '[add-ssh-keys] ERROR: %s\n' "$*" >&2
+    printf '[%s] [ERROR] [add-keys] %s\n' "$(utc_time)" "$*" >&2
 }
 
 umask 077
@@ -48,11 +53,11 @@ if [ -f "$authorized_keys" ] && ! awk '
     /^# <--Febkosq8 .* keys - end-->$/ { if (inside != $2 " " $3) exit bad = 1; inside = "" }
     END { exit bad || inside != "" }
 ' "$authorized_keys"; then
-    log_error "The start and end lines of a Febkosq8 block in $authorized_keys do not match up. Fix them by hand first."
+    log_error "The start and end lines of a Febkosq8 block in '$authorized_keys' do not match up. Fix them by hand first."
     exit 1
 fi
 
-log "Updating $authorized_keys."
+log "Updating '$authorized_keys'."
 mkdir -p "$ssh_dir"
 touch "$authorized_keys"
 chmod 700 "$ssh_dir"
@@ -159,7 +164,7 @@ done < "$key_file"
 
 cat "$remaining_file" > "$output_file"
 if [ -s "$managed_file" ]; then
-    last_sync=$(LC_ALL=C date -u '+%d-%b-%Y %H:%M:%S UTC')
+    last_sync=$(utc_time)
     log "Writing marked SSH key block."
     printf '%s\n' "$begin_marker" >> "$output_file"
     cat "$managed_file" >> "$output_file"
@@ -170,4 +175,4 @@ chmod 600 "$output_file"
 mv "$output_file" "$authorized_keys"
 output_file=
 
-log "Finished: added $added key(s); $already_present already present."
+log "Finished: keys added: $added, already there: $already_present."

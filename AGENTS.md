@@ -28,14 +28,20 @@ This repository is a public collection of utilities and scripts for setup, maint
 ## Shared code for the setup scripts
 
 - Code that two or more scripts in `scripts/setup/` need lives once, in `scripts/setup/shared/`: `common.sh` (log lines, errors, state file), `questions.sh` (questions and checks) and `keys.sh` (SSH keys and GitHub). `login-summary.sh` stands alone and loads nothing.
+- A script in `scripts/setup/` works on `apt`, `dnf` and `pacman` systems, or says in its machine checks why it cannot. Use only packages from a source the system trusts, and call `enable_epel` before you install a package that RHEL-like systems only have in EPEL.
 - Each script has the same loader block. `main` starts with `load_shared` and the files it needs, in that order. Change the block in all scripts at once.
 - The loader downloads from `main`, never from a local folder. Keep the last line of a shared file as it is, because the loader checks it.
 - Raise `# Version:` in a shared file when you change it, and `version` in a script when you change that.
 - A function in a shared file replaces one with the same name in a script, so do not reuse a name.
+- State files go in the home folder of the user who ran the script, also with `sudo`. Root never writes, links or deletes there itself, as a planted link could hit any file: use `state_as`. For any other file in a user's home folder, use `user_write` or `runuser`.
+- `proxmox/ubuntu-container.sh` never waits after the user confirms. Something only the user can do goes in its to-do script with `todo_add`, which root runs, so it stays in a folder that only root can change and holds no secret.
 - To add a check of the machine, put it between `machine_start` and `machine_end`: `machine_check "QUESTION"`, then `machine_passed` or `machine_failed` with the text. A check that two or more scripts need goes in `common.sh`. Checks of options and answers stay where they are.
-- In a README, put a bold label above each code block: **Interactive mode**, **With options**, **No questions**, **Run** or what it does.
+- In a README, each script starts with its main command under the bold label **Interactive mode**, or **Run** if it asks nothing. It ends with `sh -s --`, so options can be typed right behind it. Below it comes **Examples with CLI flags**, with one code block per example: first a short comment that says what it does, then the full command. The first example is `--verbose`. Two examples of one script never have the same comment.
+- Every other code block in a README also starts with such a comment, without a label above it. Use only plain words in these comments, no quotes, brackets, question marks or other signs, as zsh can choke on them when pasted.
 - In a README, put a sentence that matters in a quote box instead of the text, about one per script section and never in a table or list: `> [!CAUTION]` can lock you out or gives away control, `> [!WARNING]` a real risk, `> [!IMPORTANT]` needed for it to work, `> [!TIP]` handy, `> [!NOTE]` good to know.
 - Write each value the reader must replace as `<camelCase>`, with a name that says what goes there, such as `<userName>` or `<urlToPublicKeys>`. Use the same name for the same value in every README (inside code marks), in the help text and messages of the scripts (inside quotes) and in `options.json`.
+- In a sentence that a script shows, put single quotes around every part that is filled in at run time, also counts and durations: `All '4' checks passed.` Not in the front of a log line, `Label: value` lines, tables, lists, usage text, commands to copy and output of other programs.
+- Every list to choose from is a table, also with one column: give `choose` or `tick` a header line, and line up the columns with `table_rows`. Values in a row get no quotes.
 - Write every time in full and in UTC: `utc_time` for text, `state_stamp` for file names. Lines from shared parts have the tag `[core]`.
 
 ## Options files

@@ -1,15 +1,15 @@
 #!/bin/sh
 # Installs Tailscale, signs in and turns on automatic updates. It can also share networks or act as an exit node.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/tailscale.sh | sudo sh -s -- [--tailscale-routes <networkRange>,<networkRange>] [--tailscale-exit-node] [--tailscale-accept-routes] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/tailscale.sh | sudo sh -s -- [--tailscale-routes <networkRange>,<networkRange>] [--tailscale-exit-node] [--tailscale-accept-routes] [--tailscale-sign-in-later] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.0'
+version='1.5.0'
 title='Tailscale setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Tailscale, signs in and turns on automatic updates. It can also share networks or act as an exit node.'
-usage='tailscale.sh [--tailscale-routes <networkRange>,<networkRange>] [--tailscale-exit-node] [--tailscale-accept-routes] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
+usage='tailscale.sh [--tailscale-routes <networkRange>,<networkRange>] [--tailscale-exit-node] [--tailscale-accept-routes] [--tailscale-sign-in-later] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 # The name in the log lines and of the state file.
 state_script='tailscale'
@@ -36,7 +36,7 @@ load_say() {
 }
 
 load_fail() {
-    say_as core ERROR "Could not load $load_name from GitHub: $1" >&2
+    say_as core ERROR "Could not load '$load_name' from GitHub: $1" >&2
     exit 1
 }
 
@@ -49,7 +49,7 @@ load_shared() {
     load_at=0
     load_lines=
     shared_files=
-    load_say INFO "Loading $# shared file$load_s from GitHub."
+    load_say INFO "Loading '$#' shared file$load_s from GitHub."
     command -v curl >/dev/null 2>&1 || load_fail "curl is not installed."
     # Only this user can write to the new folder, so no one can swap a file.
     load_dir=$(mktemp -d 2>/dev/null) || load_fail "a temporary folder could not be made."
@@ -71,7 +71,7 @@ load_shared() {
     done
     rm -rf "$load_dir"
     trap - 0 HUP INT TERM
-    load_say SUCCESS "Loaded $# file$load_s in $(took "$load_t0")."
+    load_say SUCCESS "Loaded '$#' file$load_s in '$(took "$load_t0")'."
 }
 # <--Febkosq8 loader - end-->
 
@@ -83,15 +83,27 @@ check_routes() {
     IFS=,
     for range in $ranges; do
         is_range "$range" && continue
-        printf 'Not a network range: %s. Use ranges such as 192.168.1.0/24, separated by commas.\n' "${range:-nothing}"
+        printf "Not a network range: '%s'. Use ranges such as 192.168.1.0/24, separated by commas.\n" "$range"
         return 0
     done
+}
+
+# Usage: apply SETTING TEXT. Changes a Tailscale setting and says so. Without a sign-in it goes into the command for later.
+apply() {
+    if [ "$later" -eq 1 ]; then
+        later_settings="$later_settings $1"
+    else
+        tailscale set "$1"
+        success "$2"
+    fi
 }
 
 main() {
     load_shared common.sh questions.sh
     state_start "$@"
     defaults=0
+    later=0
+    later_settings=
     routes=
     exit_node=
     accept_routes=
@@ -100,11 +112,12 @@ main() {
             --tailscale-routes) [ $# -ge 2 ] || fail "--tailscale-routes needs a value."; routes=$2; shift 2 ;;
             --tailscale-exit-node) exit_node=1; shift ;;
             --tailscale-accept-routes) accept_routes=1; shift ;;
+            --tailscale-sign-in-later) later=1; shift ;;
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
             --no-state-file) shift ;;
-            *) fail "Unknown option: $1. Usage: $usage" ;;
+            *) fail "Unknown option: '$1'. Usage: $usage" ;;
         esac
     done
 
@@ -121,7 +134,15 @@ main() {
     machine_end
 
     check_given check_routes "$routes"
-    [ -n "$routes" ] || { ask "Networks to share, separated by commas. Leave empty for none" '' check_routes; routes=$answer; }
+    if [ -z "$routes" ]; then
+        if can_ask; then
+            # Without the networks of Docker and of Tailscale itself.
+            near=$(ip -4 route show scope link 2>/dev/null | awk '$1 ~ "/" && !/ dev (docker|br-|veth|tailscale)/ && !seen[$1]++ { print $1 }' | paste -sd , -)
+            [ -z "$near" ] || log "Networks this device is on: $near"
+        fi
+        ask "Networks to share, separated by commas. Leave empty for none" '' check_routes
+        routes=$answer
+    fi
     [ -n "$exit_node" ] || { ask_yes "Offer this device as an exit node?" n; exit_node=$answer; }
     [ -n "$accept_routes" ] || { ask_yes "Use networks shared by your other devices?" n; accept_routes=$answer; }
     debug "Routes: ${routes:-none}. Exit node: $exit_node. Accept routes: $accept_routes."
@@ -140,33 +161,33 @@ main() {
 
     if tailscale status >/dev/null 2>&1; then
         log "This device is already signed in."
-    else
+        later=0
+    elif [ "$later" -eq 0 ]; then
         warn "Open the link below to sign in."
         tailscale up
     fi
 
-    tailscale set --accept-dns=true
-    tailscale set --auto-update=true || warn "Automatic updates are not available here. Continuing."
-    if [ "$accept_routes" -eq 1 ]; then
-        tailscale set --accept-routes=true
-        success "This device uses networks shared by other devices."
+    # The first "tailscale up" puts every setting back to its default, so settings from before the sign-in would be lost.
+    if [ "$later" -eq 0 ]; then
+        tailscale set --accept-dns=true
+        tailscale set --auto-update=true || warn "Automatic updates are not available here. Continuing."
     fi
+    [ "$accept_routes" -eq 0 ] || apply --accept-routes=true "This device uses networks shared by other devices."
 
     if [ -n "$routes" ] || [ "$exit_node" -eq 1 ]; then
         printf 'net.ipv4.ip_forward = 1\nnet.ipv6.conf.all.forwarding = 1\n' > /etc/sysctl.d/99-tailscale.conf
         debug "Wrote /etc/sysctl.d/99-tailscale.conf."
         sysctl -p /etc/sysctl.d/99-tailscale.conf
-        if [ -n "$routes" ]; then
-            tailscale set --advertise-routes="$routes"
-            success "Shared networks: $routes"
-        fi
-        if [ "$exit_node" -eq 1 ]; then
-            tailscale set --advertise-exit-node=true
-            success "This device is offered as an exit node."
-        fi
-        warn "Approve this in the Tailscale admin console: https://login.tailscale.com/admin/machines"
+        [ -z "$routes" ] || apply "--advertise-routes=$routes" "Shared networks: $routes"
+        [ "$exit_node" -eq 0 ] || apply --advertise-exit-node=true "This device is offered as an exit node."
+        warn "Approve this in the Tailscale admin console${later_settings:+ after you sign in}: https://login.tailscale.com/admin/machines"
     fi
-    warn "Run firewall.sh next, so SSH also works over Tailscale."
+    if [ "$later" -eq 1 ]; then
+        # Automatic updates go last, as they are not available everywhere.
+        warn "This device is not signed in to Tailscale yet. To do that later, run on this device: sudo sh -c 'tailscale up && tailscale set --accept-dns=true$later_settings && tailscale set --auto-update=true'"
+    else
+        warn "Run firewall.sh next, so SSH also works over Tailscale."
+    fi
 }
 
 main "$@"

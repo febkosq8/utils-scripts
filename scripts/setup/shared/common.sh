@@ -2,17 +2,26 @@
 # Log lines, errors, run time and the state file. Also two helpers that keep files and firewall rules clean.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.1.0
+# Version: 1.3.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Lines look like [25-Dec-2026 17:05:04 UTC] [LEVEL] [script] message, with [core] for the shared parts. The loader block in
 # each script has say_as and utc_time for that. ERROR goes to stderr. DEBUG shows only with --verbose.
-# Everything a run prints is also copied to a state file, for debugging: /var/log/febkosq8-utils-scripts
-# as root, or ~/.local/state/febkosq8-utils-scripts otherwise. The last 10 runs of each script are kept.
+# Everything a run prints is also copied to a state file, for debugging, in ~/.local/state/febkosq8-utils-scripts of the
+# person who ran the script. With sudo that is the user who called sudo. The last 10 runs of each script are kept.
 # With --no-state-file there is none.
+# In a sentence, each part that is filled in has single quotes. The value of a "Label: value" line has none.
 state_file=
+state_owner=
+# A script with stages keeps here where it is, such as "stage 1 of 7 (Checks)", for the last line of a run that stops.
+state_where=
 state_t0=$load_t0
+state_break='
+'
 verbose=0
+# The scripts run on a host and in its containers, so this says which one is meant: this machine ('name').
+this_machine=$(uname -n | tr -cd 'A-Za-z0-9._-')
+this_machine="this machine${this_machine:+ ('$this_machine')}"
 
 say() {
     say_as "$state_script" "$1" "$2"
@@ -34,7 +43,7 @@ debug() {
     if [ "$verbose" -eq 1 ]; then
         say DEBUG "$*"
     elif [ -n "$state_file" ]; then
-        say DEBUG "$*" >>"$state_file"
+        state_add "$(say DEBUG "$*")"
     fi
 }
 
@@ -78,7 +87,7 @@ state_start() {
     for state_arg in "$@"; do
         if [ "$state_prev" = --state-dir ]; then
             state_given_dir=$state_arg
-            case $state_arg in ''|-*) core_fail "--state-dir needs a folder." ;; esac
+            case $state_arg in ''|-*|*"$state_break"*) core_fail "--state-dir needs a folder." ;; esac
         elif [ "$state_arg" = --no-state-file ] && ! state_takes_value "$state_prev"; then
             state_off=1
         elif [ "$state_arg" = -h ] || [ "$state_arg" = --help ]; then
@@ -103,6 +112,8 @@ state_start() {
         say_as core WARN "This run is not saved to a local state file, as it could not be made."
     fi
     state_flush
+    # No option takes a line break. The text can be a private key, so it stops here, before an error can repeat it.
+    case $* in *"$state_break"*) core_fail "An option has a line break in it. Use plain text only." ;; esac
 }
 
 # Prints the name, title, description, version and repository of this script.
@@ -110,17 +121,89 @@ state_info() {
     printf '%-10s : %s\n' Script "$state_script.sh" Title "$title" Desc "$desc" Version "$version" Repo "$repo"
 }
 
+# Usage: state_as COMMAND... Runs a command that writes in the state folder. If that folder is in the hands of a user, as with
+# sudo, it runs as $state_owner, never as root, because a link planted in a folder that a user controls could send what root writes to any file.
+# setpriv is in util-linux. It turns into the command instead of waiting for it, so Ctrl-C cannot stop the copy early.
+state_as() {
+    if [ -n "$state_owner" ]; then
+        setpriv --reuid "$state_uid" --regid "$state_gid" --init-groups -- "$@"
+    else
+        "$@"
+    fi
+}
+
+# Usage: state_add TEXT. Adds lines to the state file only.
+state_add() {
+    if [ -n "$state_owner" ]; then
+        printf '%s\n' "$1" | state_as tee -a "$state_file" >/dev/null || :
+    else
+        printf '%s\n' "$1" >>"$state_file"
+    fi
+}
+
+# Prints the state folder of root itself. pct exec can leave HOME empty, so this does not use it.
+state_root_dir() {
+    state_root=$(getent passwd root | cut -d: -f6)
+    printf '%s/.local/state/febkosq8-utils-scripts\n' "${state_root:-/root}"
+}
+
+# Finds the user who called sudo, and sets $state_owner and $state_dir. Returns 1 when there is none, or when it is root.
+state_sudo_user() {
+    [ -n "${SUDO_USER:-}" ] || return 1
+    IFS=: read -r state_name _ state_uid state_gid _ state_home _ <<EOF
+$(getent passwd "$SUDO_USER")
+EOF
+    [ "$state_name" = "$SUDO_USER" ] && [ "$state_uid" -ne 0 ] && [ -d "$state_home" ] || return 1
+    state_owner=$state_name
+    state_dir=$state_home/.local/state/febkosq8-utils-scripts
+}
+
+# Looks for a user who can swap $state_dir, or a folder above it, for a link, and sets $state_owner to that user. It looks at
+# the path as given and at the real one. Returns 1, with the reason in $state_why, when root cannot write there safely.
+state_dir_owner() {
+    state_there=$state_dir
+    while [ ! -e "$state_there" ] && [ ! -L "$state_there" ]; do state_there=$(dirname "$state_there"); done
+    state_real=$(cd -P -- "$state_there" 2>/dev/null && pwd -P) || state_real=
+    for state_part in "$state_there" "${state_real:-/}"; do
+        while :; do
+            read -r state_mode _ state_part_uid _ <<EOF
+$(ls -nd "$state_part")
+EOF
+            if [ "$state_part_uid" != 0 ]; then
+                if [ -z "$state_owner" ]; then
+                    IFS=: read -r state_owner _ state_uid state_gid _ <<EOF
+$(getent passwd "$state_part_uid")
+EOF
+                    state_part_owner=$state_part_uid
+                fi
+                [ -n "$state_owner" ] || { state_why="'$state_part' belongs to user ID '$state_part_uid', which has no name here."; return 1; }
+                [ "$state_part_owner" = "$state_part_uid" ] || { state_why="More than one user can change '$state_dir' or a folder above it."; return 1; }
+            else
+                # In a folder with the sticky bit, such as /tmp, users can only swap what is theirs. The mode of a link means nothing.
+                case $state_mode in
+                    l*|?????????[tT]*) ;;
+                    ?????w*|????????w*) state_why="Other users can change '$state_part'."; return 1 ;;
+                esac
+            fi
+            [ "$state_part" != / ] || break
+            state_part=$(dirname "$state_part")
+        done
+    done
+}
+
 # Creates an empty state file, $state_new, in $state_dir. If the name is taken, it tries the next second.
 state_create() {
     # The umask makes a new folder 0700 and the file 0600. A folder that is already there keeps its mode.
-    (umask 077 && mkdir -p "$state_dir") || return 1
+    (umask 077 && state_as mkdir -p "$state_dir") || return 1
     while :; do
         state_new=$state_dir/$state_script-$(state_stamp).log
         # set -C refuses a file that is already there, but still opens pipes and devices, so check for those too.
-        if [ ! -e "$state_new" ] && [ ! -L "$state_new" ] && (umask 077 && set -C && : >"$state_new") 2>/dev/null; then
-            # shellcheck disable=SC3067 # dash, bash and busybox all have -O.
-            [ -f "$state_new" ] && [ ! -L "$state_new" ] && [ -O "$state_new" ]
-            return
+        if [ ! -e "$state_new" ] && [ ! -L "$state_new" ]; then
+            state_made=0
+            # Exit code 3 is for a file that was made, but is not a plain file of this user.
+            # shellcheck disable=SC2016 # The inner shell expands these.
+            (umask 077 && state_as sh -c 'set -C; true >"$1" || exit 1; [ -f "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] || exit 3' sh "$state_new") 2>/dev/null || state_made=$?
+            case $state_made in 0) return 0 ;; 3) return 1 ;; esac
         fi
         [ -e "$state_new" ] || [ -L "$state_new" ] || return 1
         sleep 1
@@ -132,36 +215,47 @@ state_open() {
     if [ -n "$state_given_dir" ]; then
         case $state_given_dir in /*) ;; *) state_given_dir=$PWD/$state_given_dir ;; esac
         state_dir=$state_given_dir
+        if [ "$(id -u)" -eq 0 ]; then
+            # Again once the folder is there, as someone could have been faster. After that, only the real path counts.
+            state_dir_owner && { (umask 077 && state_as mkdir -p "$state_dir") 2>/dev/null || :; } && state_dir_owner ||
+                core_fail "Root does not write state files to '$state_dir'. $state_why Choose another folder with --state-dir <pathToStateFolder>."
+            [ ! -d "$state_dir" ] || state_dir=${state_real:-$state_dir}
+        fi
     elif [ "$(id -u)" -eq 0 ]; then
-        state_dir=/var/log/febkosq8-utils-scripts
+        state_sudo_user || state_dir=$(state_root_dir)
     else
         state_dir=${XDG_STATE_HOME:-$HOME/.local/state}/febkosq8-utils-scripts
     fi
     if ! state_create; then
-        [ -z "$state_given_dir" ] || core_fail "Cannot write state files to $state_dir. Choose another folder with --state-dir <pathToStateFolder>."
+        [ -z "$state_given_dir" ] || core_fail "Cannot write state files to '$state_dir'. Choose another folder with --state-dir <pathToStateFolder>."
         return 0
     fi
     state_tmp=$(mktemp -d) && mkfifo "$state_tmp/out" "$state_tmp/err" || return 0
     state_file=$state_new
-    printf '%s\n%s.sh %s\n%s\nShared files: %s\nArgs: %s\nHost: %s\nOS: %s\nUser: %s\nStart: %s\n\n' "$title" "$state_script" "$version" "$repo" "$shared_files" "$*" \
-        "$(uname -n)" "$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"')" "$(id -un)" \
-        "$(utc_time)" >>"$state_file"
-    printf '%s' "$load_lines" >>"$state_file"
-    # In a shared folder the old link and files can belong to another user. That must not stop the script.
-    ln -sfn "${state_file##*/}" "$state_dir/$state_script-latest.log" 2>/dev/null || :
+    # A text with a line break can be a private key that was pasted into the wrong option.
+    state_args=
+    for state_arg in "$@"; do
+        case $state_arg in *"$state_break"*) state_arg='[has a line break]' ;; esac
+        state_args="$state_args${state_args:+ }$state_arg"
+    done
+    state_add "$(printf '%s\n%s.sh %s\n%s\nShared files: %s\nArgs: %s\nHost: %s\nOS: %s\nUser: %s\nStart: %s' "$title" "$state_script" "$version" "$repo" "$shared_files" "$state_args" \
+        "$(uname -n)" "$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"')" "$(id -un)" "$(utc_time)")
+
+${load_lines%?}"
     # Newest first by file time, as the names do not sort by date.
+    # In a shared folder the old files can belong to another user. That must not stop the script.
     # shellcheck disable=SC2010,SC2012 # The names are this script's own, with no odd characters.
     ls -t "$state_dir" | grep -x "$state_script-[0-9]\{2\}-[A-Z][a-z]\{2\}-[0-9]\{4\}_[0-9]\{2\}-[0-9]\{2\}-[0-9]\{2\}_UTC\.log" | tail -n +11 |
-        while IFS= read -r state_old; do rm -f "$state_dir/$state_old" 2>/dev/null || :; done
+        while IFS= read -r state_old; do state_as rm -f "$state_dir/$state_old" 2>/dev/null </dev/null || :; done
     state_copy
 }
 
 # Copies all output from now on to the state file, through the two pipes in $state_tmp.
 state_copy() {
     # Two copies, so errors still reach the screen on stderr.
-    (trap '' HUP INT TERM && exec tee -a "$state_file") <"$state_tmp/out" &
+    (trap '' HUP INT TERM && state_as tee -a "$state_file") <"$state_tmp/out" &
     state_tee_out=$!
-    (trap '' HUP INT TERM && exec tee -a "$state_file" >&2) <"$state_tmp/err" &
+    (trap '' HUP INT TERM && state_as tee -a "$state_file" >&2) <"$state_tmp/err" &
     state_tee_err=$!
     exec 3>&1 4>&2 >"$state_tmp/out" 2>"$state_tmp/err"
     state_copying=1
@@ -192,15 +286,15 @@ state_flush() {
 state_end() {
     state_rc=${1:-$?}
     if [ "$state_rc" -eq 0 ]; then
-        state_line=$(say_as core SUCCESS "Finished in $(took "$state_t0").")
+        state_line=$(say_as core SUCCESS "Finished in '$(took "$state_t0")'.")
     else
-        state_line=$(say_as core ERROR "Failed after $(took "$state_t0"), exit code $state_rc.")
+        state_line=$(say_as core ERROR "Failed after '$(took "$state_t0")', exit code '$state_rc'${state_where:+, in $state_where}.")
     fi
     if [ -n "$state_file" ]; then
         state_stop
-        say_as core INFO "State file: $state_file" | tee -a "$state_file"
-        printf '%s\n\nExit code: %s\nEnd: %s\nRun time: %s\n' "$state_line" "$state_rc" \
-            "$(utc_time)" "$(took "$state_t0")" >>"$state_file"
+        say_as core INFO "State file: $state_file" | state_as tee -a "$state_file"
+        state_add "$(printf '%s\n\nExit code: %s\nEnd: %s\nRun time: %s' "$state_line" "$state_rc" \
+            "$(utc_time)" "$(took "$state_t0")")"
     fi
     if [ "$state_rc" -eq 0 ]; then printf '%s\n' "$state_line"; else printf '%s\n' "$state_line" >&2; fi
 }
@@ -211,20 +305,20 @@ state_end() {
 # Without root, tools such as sshd can look missing, so those checks come after a passed machine_root.
 machine_start() {
     machine_count=0 machine_bad=0 machine_ok=1
-    log "Checking this machine."
+    log "Checking $this_machine."
 }
 
 # Usage: machine_check QUESTION. Call it before the work of the check, so the log shows a check that hangs.
 machine_check() {
     machine_count=$((machine_count + 1))
     machine_t0=$(date +%s)
-    debug "Check $machine_count starts: $1."
+    debug "Check '$machine_count' starts: $1."
 }
 
 machine_passed() {
     machine_ok=1
     success "Check passed: $*"
-    debug "Check $machine_count finished in $(took "$machine_t0")."
+    debug "Check '$machine_count' finished in '$(took "$machine_t0")'."
 }
 
 machine_failed() {
@@ -233,7 +327,7 @@ machine_failed() {
     state_flush
     say ERROR "Check failed: $*" >&2
     state_flush
-    debug "Check $machine_count finished in $(took "$machine_t0")."
+    debug "Check '$machine_count' finished in '$(took "$machine_t0")'."
 }
 
 machine_end() {
@@ -241,9 +335,9 @@ machine_end() {
     [ "$machine_count" -gt 1 ] || machine_s=
     if [ "$machine_bad" -gt 0 ]; then
         state_flush
-        fail "$machine_bad of $machine_count check$machine_s failed. Nothing was changed."
+        fail "'$machine_bad' of '$machine_count' check$machine_s failed. Nothing was changed."
     fi
-    if [ "$machine_count" -gt 1 ]; then success "All $machine_count checks passed."; else success "The only check passed."; fi
+    if [ "$machine_count" -gt 1 ]; then success "All '$machine_count' checks passed."; else success "The only check passed."; fi
 }
 
 # Usage: machine_root [HOW].
@@ -275,16 +369,6 @@ machine_sshd() {
     fi
 }
 
-machine_ubuntu() {
-    machine_check "is this Ubuntu"
-    if grep -Eq '^ID="?ubuntu"?$' /etc/os-release; then
-        machine_os=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | tr -d '"')
-        machine_passed "${machine_os:-Ubuntu}."
-    else
-        machine_failed "this is not Ubuntu. This script is for Ubuntu only."
-    fi
-}
-
 # Usage: machine_packages PROBLEM COMMAND... Looks for the first package manager of COMMAND, such as apt-get.
 machine_packages() {
     machine_check "is there a package manager this script supports"
@@ -296,7 +380,7 @@ machine_packages_find() {
     shift
     for machine_tool in "$@"; do
         command -v "$machine_tool" >/dev/null 2>&1 || continue
-        machine_passed "package manager is ${machine_tool%-get}."
+        machine_passed "package manager is '${machine_tool%-get}'."
         return 0
     done
     machine_failed "$machine_problem"
@@ -304,19 +388,42 @@ machine_packages_find() {
 
 # Usage: machine_installs COMMAND NAME. For a tool that the script installs when it is missing.
 machine_installs() {
-    machine_check "is $2 installed, or a package manager that can install it"
+    machine_check "is '$2' installed, or a package manager that can install it"
     if command -v "$1" >/dev/null 2>&1; then
-        machine_passed "$2 is installed."
+        machine_passed "'$2' is installed."
     else
-        machine_packages_find "$2 is not installed. This script can install it with apt, dnf or pacman, but none of them was found." apt-get dnf pacman
+        machine_packages_find "'$2' is not installed. This script can install it with apt, dnf or pacman, but none of them was found." apt-get dnf pacman
     fi
+}
+
+# Adds EPEL, the extra package source of the Fedora project, on RHEL-like systems. They need it for packages such as UFW.
+# It does nothing on Fedora, which has these packages itself, and on systems without dnf.
+enable_epel() {
+    command -v dnf >/dev/null 2>&1 || return 0
+    ! grep -Eq '^ID="?fedora"?$' /etc/os-release || return 0
+    ! dnf -q repolist </dev/null | grep -qi epel || return 0
+    log "Adding EPEL, the extra package source of the Fedora project."
+    epel_major=$(sed -n 's/^VERSION_ID="\{0,1\}\([0-9]*\).*/\1/p' /etc/os-release)
+    # RHEL itself has no epel-release package, so that one comes from the Fedora project.
+    dnf install -y epel-release </dev/null ||
+        dnf install -y "https://dl.fedoraproject.org/pub/epel/epel-release-latest-$epel_major.noarch.rpm" </dev/null ||
+        fail "Could not add EPEL. Add it by hand first: https://docs.fedoraproject.org/en-US/epel/"
+}
+
+# Usage: user_write USER FILE MODE. Puts what it reads in place of FILE, in the home folder of USER. It runs as USER, never as
+# root, so a link planted there leads nowhere the user cannot write. The old FILE stays until the new one is complete.
+user_write() {
+    # shellcheck disable=SC2016 # The user's shell expands these.
+    runuser -u "$1" -- sh -c 'umask 077
+[ ! -d "$1" ] && new=$(mktemp "$1.XXXXXX") || exit 1
+cat >"$new" && chmod "$2" "$new" && mv -f "$new" "$1" || { rm -f "$new"; exit 1; }' sh "$2" "$3"
 }
 
 # Usage: update_block FILE SETTINGS NAME. Replaces the marked block in FILE, or adds it at the end.
 update_block() {
     begin="# <--Febkosq8 $3 - start-->"
     end="# <--Febkosq8 $3 - end-->"
-    [ "$(head -n 1 "$2")" = "$begin" ] && [ "$(tail -n 1 "$2")" = "$end" ] || fail "The settings for $3 are incomplete."
+    [ "$(head -n 1 "$2")" = "$begin" ] && [ "$(tail -n 1 "$2")" = "$end" ] || fail "The settings for '$3' are incomplete."
     touch "$1"
 
     # Without a matching end line, removing the old block could remove your own settings.
@@ -324,7 +431,7 @@ update_block() {
         $0 == begin { if (inside) exit bad = 1; inside = 1 }
         $0 == end { if (!inside) exit bad = 1; inside = 0 }
         END { exit bad || inside }
-    ' "$1" || fail "The \"$begin\" and \"$end\" lines in $1 do not match up. Fix them by hand first."
+    ' "$1" || fail "The '$begin' and '$end' lines in '$1' do not match up. Fix them by hand first."
 
     # The block stays where it is, so running this again changes nothing else in the file.
     awk -v begin="$begin" -v end="$end" -v block="$2" '
@@ -336,7 +443,7 @@ update_block() {
     ' "$1" > "$work_dir/new"
     # Write into the file, so its owner, permissions and any link stay the same.
     cat "$work_dir/new" > "$1"
-    success "Updated $1."
+    success "Updated '$1'."
 }
 
 # Usage: remove_old_rules PREFIX KEPT. Rules this script added before have a comment that starts with PREFIX.
@@ -354,7 +461,7 @@ remove_old_rules() {
         ! printf '%s\n' "$kept" | grep -qxF -- "$note" || continue
         rule=${line#ufw }
         rule=${rule%" comment '"*}
-        log "Removing the old rule: $note."
+        log "Removing the old rule '$note'."
         # The rule is plain words such as "allow in on eth0 to any port 22 proto tcp", so splitting it is safe.
         # shellcheck disable=SC2086
         case $rule in

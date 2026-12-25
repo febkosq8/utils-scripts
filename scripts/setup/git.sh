@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.0'
+version='1.5.0'
 title='Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Git if it is missing and sets the current user'\''s name, email and preferences.'
@@ -36,7 +36,7 @@ load_say() {
 }
 
 load_fail() {
-    say_as core ERROR "Could not load $load_name from GitHub: $1" >&2
+    say_as core ERROR "Could not load '$load_name' from GitHub: $1" >&2
     exit 1
 }
 
@@ -49,7 +49,7 @@ load_shared() {
     load_at=0
     load_lines=
     shared_files=
-    load_say INFO "Loading $# shared file$load_s from GitHub."
+    load_say INFO "Loading '$#' shared file$load_s from GitHub."
     command -v curl >/dev/null 2>&1 || load_fail "curl is not installed."
     # Only this user can write to the new folder, so no one can swap a file.
     load_dir=$(mktemp -d 2>/dev/null) || load_fail "a temporary folder could not be made."
@@ -71,7 +71,7 @@ load_shared() {
     done
     rm -rf "$load_dir"
     trap - 0 HUP INT TERM
-    load_say SUCCESS "Loaded $# file$load_s in $(took "$load_t0")."
+    load_say SUCCESS "Loaded '$#' file$load_s in '$(took "$load_t0")'."
 }
 # <--Febkosq8 loader - end-->
 
@@ -79,7 +79,7 @@ install_packages() {
     if command -v apt-get >/dev/null 2>&1; then
         debug "Package manager: apt."
         sudo apt-get update </dev/null
-        sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" </dev/null
+        sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "$@" </dev/null
     elif command -v dnf >/dev/null 2>&1; then
         debug "Package manager: dnf."
         sudo dnf install -y "$@" </dev/null
@@ -97,19 +97,19 @@ check_git_email() {
     if [ -z "$1" ]; then
         echo "Give your email. The option is --git-email <gitEmail>."
     elif ! printf '%s\n' "$1" | grep -Eq '^[^@[:space:]]+@[^@[:space:]]+$'; then
-        printf 'Not an email address: %s. Use one such as you@example.com.\n' "$1"
+        printf "Not an email address: '%s'. Use one such as you@example.com.\n" "$1"
     fi
 }
 
 check_signing_key() {
     gpg --list-secret-keys "$1" >/dev/null 2>&1 ||
-        printf 'Signing key %s is not on this system. Import it first: gpg --import <pathToGpgKey>\n' "$1"
+        printf "Signing key '%s' is not on this system. Import it first: gpg --import <pathToGpgKey>\n" "$1"
 }
 
-# Lists the GPG keys that can sign: the ID, then the name.
+# Lists the GPG keys that can sign: the ID, a tab and the name.
 signing_keys() {
     gpg --list-secret-keys --with-colons 2>/dev/null |
-        awk -F: '$1 == "sec" { id = $5 } $1 == "uid" && id != "" { print id, $10; id = "" }'
+        awk -F: '$1 == "sec" { id = $5 } $1 == "uid" && id != "" { print id "\t" $10; id = "" }'
 }
 
 main() {
@@ -132,7 +132,7 @@ main() {
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
             --no-state-file) shift ;;
-            *) fail "Unknown option: $1. Usage: $usage" ;;
+            *) fail "Unknown option: '$1'. Usage: $usage" ;;
         esac
     done
 
@@ -161,7 +161,8 @@ main() {
     [ -n "$git_name" ] || { ask "Name for your commits" "$default_name" check_git_name; git_name=$answer; }
     [ -n "$git_email" ] || { ask "Email for your commits" "$default_email" check_git_email; git_email=$answer; }
     if [ -z "$signing_key" ]; then
-        choose "GPG key that signs your commits" none "$(echo none; signing_keys)"
+        table_rows 'Key|Name' "$(echo none; signing_keys)"
+        choose "GPG key that signs your commits" none "$table_body" "$table_head"
         [ "$answer" = none ] || signing_key=$answer
     fi
     [ -n "$github_ssh" ] || { ask_yes "Use SSH for every GitHub address?" n; github_ssh=$answer; }
@@ -179,7 +180,7 @@ main() {
         git config --global gpg.program "$(command -v gpg)"
         git config --global user.signingkey "$signing_key"
         git config --global commit.gpgsign true
-        success "Commits are signed with key $signing_key."
+        success "Commits are signed with key '$signing_key'."
     fi
 
     if [ "$github_ssh" -eq 1 ]; then

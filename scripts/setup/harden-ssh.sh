@@ -1,15 +1,15 @@
 #!/bin/sh
 # Moves SSH to a chosen port and lets only chosen users log in, by default only with a key. Undoes itself if SSH does not come back.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh -s -- --ssh-port <sshPort> --user <userName> [--user <userName>] [--ssh-allow-root-login] [--ssh-allow-password-login] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh -s -- --ssh-port <sshPort> --user <userName> [--user <userName>] [--ssh-allow-root-login] [--ssh-allow-password-login] [--ssh-max-login-tries <tryCount>] [--ssh-block-forwarding | --ssh-allow-x11-forwarding] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.0'
+version='1.5.0'
 title='SSH hardening'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Moves SSH to a chosen port and lets only chosen users log in, by default only with a key. Undoes itself if SSH does not come back.'
-usage='harden-ssh.sh --ssh-port <sshPort> --user <userName> [--user <userName>] [--ssh-allow-root-login] [--ssh-allow-password-login] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
+usage='harden-ssh.sh --ssh-port <sshPort> --user <userName> [--user <userName>] [--ssh-allow-root-login] [--ssh-allow-password-login] [--ssh-max-login-tries <tryCount>] [--ssh-block-forwarding | --ssh-allow-x11-forwarding] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 main_config=/etc/ssh/sshd_config
 config_dir=/etc/ssh/sshd_config.d
@@ -41,7 +41,7 @@ load_say() {
 }
 
 load_fail() {
-    say_as core ERROR "Could not load $load_name from GitHub: $1" >&2
+    say_as core ERROR "Could not load '$load_name' from GitHub: $1" >&2
     exit 1
 }
 
@@ -54,7 +54,7 @@ load_shared() {
     load_at=0
     load_lines=
     shared_files=
-    load_say INFO "Loading $# shared file$load_s from GitHub."
+    load_say INFO "Loading '$#' shared file$load_s from GitHub."
     command -v curl >/dev/null 2>&1 || load_fail "curl is not installed."
     # Only this user can write to the new folder, so no one can swap a file.
     load_dir=$(mktemp -d 2>/dev/null) || load_fail "a temporary folder could not be made."
@@ -76,7 +76,7 @@ load_shared() {
     done
     rm -rf "$load_dir"
     trap - 0 HUP INT TERM
-    load_say SUCCESS "Loaded $# file$load_s in $(took "$load_t0")."
+    load_say SUCCESS "Loaded '$#' file$load_s in '$(took "$load_t0")'."
 }
 # <--Febkosq8 loader - end-->
 
@@ -90,17 +90,18 @@ restart_ssh() {
     fi
 }
 
+# The comment in the ufw command starts like the ones of firewall.sh, so that script replaces the rule later.
 check_firewall() {
     if command -v ufw >/dev/null 2>&1; then
         rules=$(ufw status)
         if printf '%s\n' "$rules" | grep -q '^Status: active' &&
             ! printf '%s\n' "$rules" | grep -Eq "^$port(/tcp)?[[:space:]].*ALLOW"; then
-            fail "The firewall does not allow port $port. Run: sudo ufw allow $port/tcp comment 'SSH on port $port'"
+            fail "The firewall does not allow port '$port'. Run: sudo ufw allow $port/tcp comment 'SSH over every interface on port $port'"
         fi
     fi
     if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --quiet --state 2>/dev/null &&
         ! firewall-cmd --quiet --query-port="$port/tcp"; then
-        fail "The firewall does not allow port $port. Run: sudo firewall-cmd --permanent --add-port=$port/tcp && sudo firewall-cmd --reload"
+        fail "The firewall does not allow port '$port'. Run: sudo firewall-cmd --permanent --add-port=$port/tcp && sudo firewall-cmd --reload"
     fi
 }
 
@@ -112,8 +113,8 @@ selinux_is_on() {
 allow_port_in_selinux() {
     selinux_is_on || return 0
     if ! semanage port -l | awk '$1 == "ssh_port_t"' | tr -d ',' | tr ' ' '\n' | grep -Fxq "$port"; then
-        semanage port -a -t ssh_port_t -p tcp "$port" || fail "SELinux did not allow SSH on port $port. Choose another port."
-        success "SELinux now allows SSH on port $port."
+        semanage port -a -t ssh_port_t -p tcp "$port" || fail "SELinux did not allow SSH on port '$port'. Choose another port."
+        success "SELinux now allows SSH on port '$port'."
     fi
 }
 
@@ -138,9 +139,13 @@ is_listening() {
 check_port() {
     case $1 in
         '') echo "Give the SSH port. The option is --ssh-port <sshPort>." ;;
-        0*|*[!0-9]*|??????*) printf 'Not a valid port: %s. Use a number from 1 to 65535.\n' "$1" ;;
-        *) [ "$1" -le 65535 ] || printf 'Not a valid port: %s. Use a number from 1 to 65535.\n' "$1" ;;
+        0*|*[!0-9]*|??????*) printf "Not a valid port: '%s'. Use a number from 1 to 65535.\n" "$1" ;;
+        *) [ "$1" -le 65535 ] || printf "Not a valid port: '%s'. Use a number from 1 to 65535.\n" "$1" ;;
     esac
+}
+
+check_tries() {
+    in_range "$1" 1 10 || printf "Not a number of login tries: '%s'. Use a whole number from 1 to 10.\n" "$1"
 }
 
 # Usage: has_password USER. Not for a locked or an empty password.
@@ -154,11 +159,11 @@ check_users() {
     [ -n "$1" ] || echo "Choose at least one user who may log in. The option is --user <userName>."
     for user in $1; do
         if ! printf '%s\n' "$user" | grep -Eq '^[a-z_][a-z0-9_-]*$'; then
-            printf 'Not a valid user name: %s\n' "$user"
+            printf "Not a valid user name: '%s'\n" "$user"
         elif [ "$user" = root ] && [ "$allow_root" != 1 ]; then
             echo "Root login is turned off by this script. Choose another user, or add --ssh-allow-root-login."
         elif ! id "$user" >/dev/null 2>&1; then
-            printf 'User %s does not exist.\n' "$user"
+            printf "User '%s' does not exist.\n" "$user"
         else
             keys_file="$(getent passwd "$user" | cut -d: -f6)/.ssh/authorized_keys"
             # Cloud images give root keys that only run a command, such as one that says to use another user.
@@ -166,10 +171,10 @@ check_users() {
             [ "$user" != root ] || only_command='^[^#]*command="'
             grep -Ev "$only_command" "$keys_file" 2>/dev/null | grep -Eq '^[^#]*(ssh-|ecdsa-|sk-)[^ ]+ +AAAA' && continue
             if [ "$allow_password" != 1 ]; then
-                printf 'User %s has no SSH key in %s. Add one first.\n' "$user" "$keys_file"
+                printf "User '%s' has no SSH key in '%s'. Add one first.\n" "$user" "$keys_file"
             else
                 ! has_password "$user" || continue
-                printf 'User %s has no password, and no SSH key in %s. Add one of them first.\n' "$user" "$keys_file"
+                printf "User '%s' has no password, and no SSH key in '%s'. Add one of them first.\n" "$user" "$keys_file"
             fi
         fi
         return 0
@@ -184,17 +189,23 @@ main() {
     users=
     allow_root=
     allow_password=
+    max_tries=
+    block_forwarding=
+    allow_x11=
     while [ $# -gt 0 ]; do
         case $1 in
             --ssh-port) [ $# -ge 2 ] || fail "--ssh-port needs a value."; port=$2; shift 2 ;;
             --user) [ $# -ge 2 ] || fail "--user needs a value."; users="$users $2"; shift 2 ;;
             --ssh-allow-root-login) allow_root=1; shift ;;
             --ssh-allow-password-login) allow_password=1; shift ;;
+            --ssh-max-login-tries) [ $# -ge 2 ] || fail "--ssh-max-login-tries needs a value."; max_tries=$2; shift 2 ;;
+            --ssh-block-forwarding) block_forwarding=1; shift ;;
+            --ssh-allow-x11-forwarding) allow_x11=1; shift ;;
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
             --no-state-file) shift ;;
-            *) fail "Unknown option: $1. Usage: $usage" ;;
+            *) fail "Unknown option: '$1'. Usage: $usage" ;;
         esac
     done
 
@@ -203,11 +214,11 @@ main() {
     if [ "$machine_ok" -eq 1 ]; then
         machine_sshd
         if [ "$machine_ok" -eq 1 ]; then
-            machine_check "does $main_config read $config_dir"
+            machine_check "does '$main_config' read '$config_dir'"
             if grep -Eiq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$main_config"; then
-                machine_passed "$main_config includes $config_dir/*.conf."
+                machine_passed "'$main_config' includes '$config_dir/*.conf'."
             else
-                machine_failed "$main_config does not include $config_dir/*.conf, so the new settings would be ignored."
+                machine_failed "'$main_config' does not include '$config_dir/*.conf', so the new settings would be ignored."
             fi
         fi
         machine_check "can the SSH port change under SELinux"
@@ -223,7 +234,17 @@ main() {
 
     check_given check_port "$port"
     check_given check_users "${users# }"
-    [ -n "$port" ] || { ask "SSH port to use" '' check_port; port=$answer; }
+    check_given check_tries "$max_tries"
+    [ "$block_forwarding$allow_x11" != 11 ] ||
+        fail "--ssh-block-forwarding also blocks X11 forwarding, so it cannot be used with --ssh-allow-x11-forwarding. Leave one of them out."
+    # sshd refuses to show its settings without this folder.
+    mkdir -p /run/sshd
+    port_before=$(sshd -T 2>/dev/null | awk 'tolower($1) == "port" { print $2 }' | sort -u | paste -sd ' ' -)
+    if [ -z "$port" ]; then
+        ! can_ask || log "SSH port now: ${port_before:-unknown}"
+        ask "SSH port to use" '' check_port
+        port=$answer
+    fi
     [ -n "$allow_password" ] || { ask_yes "Allow logins with a password? Anyone who can reach the port can then try passwords" n; allow_password=$answer; }
     if [ -z "$allow_root" ]; then
         while :; do
@@ -248,20 +269,30 @@ main() {
                 [ "$allow_password" -eq 0 ] || getent passwd | cut -d: -f1 | while read -r name; do ! has_password "$name" || printf '%s\n' "$name"; done
             } | awk '$0 != "root" && !seen[$0]++')
             [ -n "$can_log_in" ] || fail "No user has $with yet. Run create-user.sh first."
-            # The user who runs this is the one most likely to need it.
-            ticked=${SUDO_USER:-}
+            # The user who runs this is the one most likely to need it. The users of an earlier run stay ticked.
+            ticked="${SUDO_USER:-} $(sed -n 's/^AllowUsers //p' "$config_file" 2>/dev/null || :)"
         fi
-        tick "Users who may log in. Only users with $with are listed" "$ticked" "$can_log_in" check_users
+        table_rows 'User|ID|Home' "$(printf '%s\n' "$can_log_in" | user_rows)"
+        tick "Users who may log in. Only users with $with are listed" "$ticked" "$table_body" check_users "$table_head"
         users=" $answer"
     fi
     case "$allow_root$users " in 0*|*' root '*) ;; *) users=" root$users" ;; esac
+    [ -n "$max_tries" ] || { ask "Login tries per connection, from 1 to 10. Each key your SSH program offers counts as one" 3 check_tries; max_tries=$answer; }
+    # The two cannot go together, so a yes to one answers the other.
+    [ -z "$allow_x11" ] || block_forwarding=0
+    [ -n "$block_forwarding" ] || { ask_yes "Block forwarding, such as tunnels? VS Code Remote and ProxyJump through this server need it" n; block_forwarding=$answer; }
+    [ "$block_forwarding" -eq 0 ] || allow_x11=0
+    [ -n "$allow_x11" ] || { ask_yes "Allow X11 forwarding, to show programs of this server on your own screen?" n; allow_x11=$answer; }
+    disable_forwarding=no x11_forwarding=no
+    [ "$block_forwarding" -eq 0 ] || disable_forwarding=yes
+    [ "$allow_x11" -eq 0 ] || x11_forwarding=yes
     root_login=no password_login=no
     [ "$allow_root" -eq 0 ] || root_login=prohibit-password
     if [ "$allow_password" -eq 1 ]; then
         password_login=yes
         [ "$allow_root" -eq 0 ] || root_login=yes
     fi
-    debug "Port: $port. Users: ${users# }. Root login: $root_login. Password login: $password_login."
+    debug "Port: $port. Users: ${users# }. Root login: $root_login. Password login: $password_login. Login tries: $max_tries. Block forwarding: $disable_forwarding. X11 forwarding: $x11_forwarding."
 
     check_firewall
 
@@ -274,7 +305,7 @@ main() {
     for file in "$main_config" "$config_dir"/*.conf; do
         [ -f "$file" ] && [ "$file" != "$config_file" ] || continue
         for other_port in $(awk 'tolower($1) == "port" { print $2 }' "$file"); do
-            [ "$other_port" = "$port" ] || fail "$file already sets port $other_port. Remove that line and run this again."
+            [ "$other_port" = "$port" ] || fail "'$file' already sets port '$other_port'. Remove that line and run this again."
             write_port=0
         done
     done
@@ -286,7 +317,7 @@ main() {
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
     [ ! -f "$config_file" ] || cp "$config_file" "$work_dir/previous.conf"
 
-    log "Writing $config_file."
+    log "Writing '$config_file'."
     {
         printf '# Written by harden-ssh.sh. Running it again replaces this file.\n'
         [ "$write_port" -eq 0 ] || printf 'Port %s\n' "$port"
@@ -295,15 +326,14 @@ main() {
         printf 'PubkeyAuthentication yes\n'
         printf 'PasswordAuthentication %s\n' "$password_login"
         printf 'KbdInteractiveAuthentication no\n'
-        printf 'X11Forwarding no\n'
-        printf 'MaxAuthTries 3\n'
+        printf 'DisableForwarding %s\n' "$disable_forwarding"
+        printf 'X11Forwarding %s\n' "$x11_forwarding"
+        printf 'MaxAuthTries %s\n' "$max_tries"
         printf 'AllowUsers%s\n' "$users"
     } > "$work_dir/new.conf"
     install -m 644 "$work_dir/new.conf" "$config_file"
-    debug "Wrote $config_file."
+    debug "Wrote '$config_file'."
 
-    # sshd refuses to check its settings without this folder.
-    mkdir -p /run/sshd
     if ! sshd -t; then
         restore
         fail "SSH did not accept the settings. The old settings are back."
@@ -315,26 +345,30 @@ main() {
     fi
     # They also print prohibit-password under its old name.
     effective=$(tr '[:upper:]' '[:lower:]' < "$work_dir/effective" | sed 's/^permitrootlogin without-password$/permitrootlogin prohibit-password/')
-    for wanted in "port $port" "permitrootlogin $root_login" "passwordauthentication $password_login" 'kbdinteractiveauthentication no'; do
+    for wanted in "port $port" "permitrootlogin $root_login" "passwordauthentication $password_login" 'kbdinteractiveauthentication no' \
+        "disableforwarding $disable_forwarding" "x11forwarding $x11_forwarding" "maxauthtries $max_tries"; do
         if ! printf '%s\n' "$effective" | grep -Fxq "$wanted"; then
             restore
-            fail "Another SSH setting overrides \"$wanted\". The old settings are back."
+            fail "Another SSH setting overrides '$wanted'. The old settings are back."
         fi
     done
 
-    log "Restarting SSH on port $port."
+    log "Restarting SSH on port '$port'."
     if ! restart_ssh || ! is_listening; then
         restore
         restart_ssh || true
-        fail "SSH did not start on port $port. The old settings are back."
+        fail "SSH did not start on port '$port'. The old settings are back."
     fi
 
     log "Users who can log in: $(printf '%s\n' "$effective" | awk '$1 == "allowusers" { printf "%s%s", sep, $2; sep = " " }')"
     if [ "$allow_password" -eq 1 ]; then
-        success "SSH uses port $port and accepts keys and passwords."
-        warn "Password login is on. Anyone who can reach port $port can try passwords."
+        success "SSH uses port '$port' and accepts keys and passwords."
+        warn "Password login is on. Anyone who can reach port '$port' can try passwords."
     else
-        success "SSH uses port $port and accepts keys only."
+        success "SSH uses port '$port' and accepts keys only."
+    fi
+    if [ "$port_before" != "$port" ] && { command -v ufw || command -v fail2ban-client; } >/dev/null 2>&1; then
+        warn "The SSH port changed. If you use firewall.sh or fail2ban.sh, run them again."
     fi
     warn "Keep this session open. Test from a new terminal: ssh -p $port ${users##* }@<address>"
 }

@@ -1,14 +1,14 @@
 #!/bin/sh
-# Installs Visual Studio Code from Microsoft's package source.
+# Installs Visual Studio Code from Microsoft's package source, or its open source build on Arch.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode.sh | sudo sh
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode.sh | sudo sh -s -- [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.3.0'
+version='1.5.0'
 title='VS Code setup'
 repo='https://github.com/febkosq8/utils-scripts'
-desc='Installs Visual Studio Code from Microsoft'\''s package source.'
+desc='Installs Visual Studio Code from Microsoft'\''s package source, or its open source build on Arch.'
 usage='vscode.sh [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 key_url='https://packages.microsoft.com/keys/microsoft.asc'
@@ -38,7 +38,7 @@ load_say() {
 }
 
 load_fail() {
-    say_as core ERROR "Could not load $load_name from GitHub: $1" >&2
+    say_as core ERROR "Could not load '$load_name' from GitHub: $1" >&2
     exit 1
 }
 
@@ -51,7 +51,7 @@ load_shared() {
     load_at=0
     load_lines=
     shared_files=
-    load_say INFO "Loading $# shared file$load_s from GitHub."
+    load_say INFO "Loading '$#' shared file$load_s from GitHub."
     command -v curl >/dev/null 2>&1 || load_fail "curl is not installed."
     # Only this user can write to the new folder, so no one can swap a file.
     load_dir=$(mktemp -d 2>/dev/null) || load_fail "a temporary folder could not be made."
@@ -73,7 +73,7 @@ load_shared() {
     done
     rm -rf "$load_dir"
     trap - 0 HUP INT TERM
-    load_say SUCCESS "Loaded $# file$load_s in $(took "$load_t0")."
+    load_say SUCCESS "Loaded '$#' file$load_s in '$(took "$load_t0")'."
 }
 # <--Febkosq8 loader - end-->
 
@@ -85,13 +85,13 @@ main() {
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
             --no-state-file) shift ;;
-            *) fail "Unknown option: $1. Usage: $usage" ;;
+            *) fail "Unknown option: '$1'. Usage: $usage" ;;
         esac
     done
 
     machine_start
     machine_root
-    machine_packages "Microsoft only offers packages for apt and dnf systems." apt-get dnf
+    machine_packages "this script supports apt, dnf and pacman. None of them was found." apt-get dnf pacman
     machine_end
 
     if command -v apt-get >/dev/null 2>&1; then
@@ -112,7 +112,12 @@ EOF
         # Stops the package from adding the same source a second time.
         echo 'code code/add-microsoft-repo boolean false' | debconf-set-selections
         DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
-        DEBIAN_FRONTEND=noninteractive apt-get install -y code </dev/null
+        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y code </dev/null
+    elif command -v pacman >/dev/null 2>&1; then
+        debug "Package manager: pacman."
+        log "This is the open source build of VS Code from Arch's own packages. It leaves out Microsoft's own parts."
+        pacman -S --needed --noconfirm code </dev/null
+        return 0
     else
         debug "Package manager: dnf."
         cat > /etc/yum.repos.d/vscode.repo <<EOF

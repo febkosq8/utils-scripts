@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.0'
+version='1.5.0'
 title='User setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates a sudo user and gives it SSH keys. An existing user is kept and updated.'
@@ -39,7 +39,7 @@ load_say() {
 }
 
 load_fail() {
-    say_as core ERROR "Could not load $load_name from GitHub: $1" >&2
+    say_as core ERROR "Could not load '$load_name' from GitHub: $1" >&2
     exit 1
 }
 
@@ -52,7 +52,7 @@ load_shared() {
     load_at=0
     load_lines=
     shared_files=
-    load_say INFO "Loading $# shared file$load_s from GitHub."
+    load_say INFO "Loading '$#' shared file$load_s from GitHub."
     command -v curl >/dev/null 2>&1 || load_fail "curl is not installed."
     # Only this user can write to the new folder, so no one can swap a file.
     load_dir=$(mktemp -d 2>/dev/null) || load_fail "a temporary folder could not be made."
@@ -74,7 +74,7 @@ load_shared() {
     done
     rm -rf "$load_dir"
     trap - 0 HUP INT TERM
-    load_say SUCCESS "Loaded $# file$load_s in $(took "$load_t0")."
+    load_say SUCCESS "Loaded '$#' file$load_s in '$(took "$load_t0")'."
 }
 # <--Febkosq8 loader - end-->
 
@@ -84,15 +84,15 @@ check_user() {
     elif [ "$1" = root ]; then
         echo "Choose a user other than root."
     elif ! printf '%s\n' "$1" | grep -Eq '^[a-z_][a-z0-9_-]{0,31}$'; then
-        printf 'Not a valid user name: %s. Use up to 32 lowercase letters, digits, - and _, starting with a letter.\n' "$1"
+        printf "Not a valid user name: '%s'. Use up to 32 lowercase letters, digits, - and _, starting with a letter.\n" "$1"
     fi
 }
 
 check_copy_from() {
     if ! id "$1" >/dev/null 2>&1; then
-        printf 'User %s does not exist.\n' "$1"
+        printf "User '%s' does not exist.\n" "$1"
     elif [ ! -s "$(home_of "$1")/.ssh/authorized_keys" ]; then
-        printf '%s is missing or empty.\n' "$(home_of "$1")/.ssh/authorized_keys"
+        printf "'%s' is missing or empty.\n" "$(home_of "$1")/.ssh/authorized_keys"
     fi
 }
 
@@ -110,7 +110,7 @@ own_lines() {
         { start = end = 0 }
         END { exit bad || inside != "" }
     ' "$1" >"$work_dir/own" ||
-        fail "The start and end lines of a Febkosq8 block in $keys_file do not match up. Fix them by hand first."
+        fail "The start and end lines of a Febkosq8 block in '$keys_file' do not match up. Fix them by hand first."
 }
 
 # Usage: keys_block TITLE KEYS FILE. Puts KEYS into a marked block in FILE, in place of the one from an earlier run.
@@ -158,11 +158,11 @@ private_key_plan() {
             ! cmp -s "$1/key" "$1/there/key" || : >"$1/key_there"
             [ -z "$key_print" ] || [ "$(cat "$1/there/print")" != "$key_print" ] || : >"$1/key_there"
         fi
-        [ -e "$1/key_there" ] || fail "$key_target is there already and is not the same key. Nothing was changed. Move it away first to use the new one."
+        [ -e "$1/key_there" ] || fail "'$key_target' is there already and is not the same key. Nothing was changed. Move it away first to use the new one."
     elif [ -e "$key_target.pub" ] || [ -L "$key_target.pub" ]; then
         [ -f "$key_target.pub" ] && [ -n "$key_print" ] &&
             [ "$(ssh-keygen -l -f "$key_target.pub" 2>/dev/null </dev/null | awk '{ print $NF, $2 }')" = "$key_print" ] ||
-            fail "$key_target.pub is there already and is not known to belong to this key. Nothing was changed. Move it away first."
+            fail "'$key_target.pub' is there already and is not known to belong to this key. Nothing was changed. Move it away first."
         : >"$1/pub_there"
     fi
 }
@@ -174,23 +174,23 @@ private_key_write() {
     key_target=$user_home/.ssh/$key_name
     if [ -e "$1/key_there" ]; then
         if ! key_changed=$(key_private "$key_name"); then
-            warn "Could not check or set the mode of $key_target. ssh refuses a key that others can read."
+            warn "Could not check or set the mode of '$key_target'. ssh refuses a key that others can read."
         elif [ -n "$key_changed" ]; then
-            success "The private SSH key is already in $key_target. Others could read it, so its mode is now 0600."
+            success "The private SSH key is already in '$key_target'. Others could read it, so its mode is now 0600."
         else
-            log "The private SSH key is already in $key_target. Nothing changed there."
+            log "The private SSH key is already in '$key_target'. Nothing changed there."
         fi
         return 0
     fi
-    user_file "$key_name" 600 <"$1/key" || fail "Could not write $key_target."
+    user_file "$key_name" 600 <"$1/key" || fail "Could not write '$key_target'."
     if [ -e "$1/pub_there" ]; then
         :
     elif [ -s "$1/pub" ]; then
-        user_file "$key_name.pub" 644 <"$1/pub" || fail "Could not write $key_target.pub."
+        user_file "$key_name.pub" 644 <"$1/pub" || fail "Could not write '$key_target.pub'."
     else
         log "The key has a passphrase and no matching .pub file next to it, so its public part was left out."
     fi
-    success "Private SSH key copied to $key_target.${key_print:+ Fingerprint: ${key_print#* }.}"
+    success "Private SSH key copied to '$key_target'.${key_print:+ Fingerprint: ${key_print#* }.}"
 }
 
 # Usage: user_file NAME MODE. Writes what it reads to a new file in the user's ~/.ssh. It runs as the user, so a link there
@@ -246,7 +246,7 @@ main() {
             *)
                 # The unknown option can then be a line of the key.
                 [ "$mask_on" -eq 0 ] || fail "The value of --add-private-ssh-key is not a file."
-                fail "Unknown option: $1. Usage: $usage" ;;
+                fail "Unknown option: '$1'. Usage: $usage" ;;
         esac
     done
 
@@ -254,8 +254,8 @@ main() {
     machine_root
     if [ "$machine_ok" -eq 1 ]; then
         for tool in useradd visudo runuser; do
-            machine_check "is $tool there"
-            if command -v "$tool" >/dev/null 2>&1; then machine_passed "$tool is there."; else machine_failed "$tool is missing. Run base-system.sh first."; fi
+            machine_check "is '$tool' there"
+            if command -v "$tool" >/dev/null 2>&1; then machine_passed "'$tool' is there."; else machine_failed "'$tool' is missing. Run base-system.sh first."; fi
         done
     fi
     machine_end
@@ -279,27 +279,39 @@ main() {
         [ -z "$problem" ] || fail "$problem"
     fi
 
-    [ -n "$user" ] || { ask "User to create or update" '' check_user; user=$answer; }
+    if [ -z "$user" ]; then
+        if can_ask; then
+            there=$(login_users | paste -sd ' ' -)
+            log "Login users on this machine: ${there:-none}"
+        fi
+        ask "User to create or update" '' check_user
+        user=$answer
+    fi
 
     [ "$add_github" -eq 0 ] || [ -n "$github" ] || ask_keys github_fetch "GitHub name or address" check_github
 
     # Where the user's SSH keys come from, without what an option already set.
     with_keys=$(key_users)
     sources=
-    [ -n "$copy_from" ] || [ -z "$with_keys" ] || sources="user Copy them from another user on this system
+    tab=$(printf '\t')
+    [ -n "$copy_from" ] || [ -z "$with_keys" ] || sources="user${tab}The keys of another user on this system
 "
-    [ "$add_github" -eq 1 ] || sources="${sources}github Take them from a GitHub profile
+    [ "$add_github" -eq 1 ] || sources="${sources}github${tab}The keys of a GitHub profile
 "
-    [ -n "$url" ] || sources="${sources}url Take them from a text file on the web
+    [ -n "$url" ] || sources="${sources}url${tab}The keys in a text file on the web
 "
-    [ -n "$add_febkosq8_ssh_keys" ] || sources="${sources}febkosq8 Febkosq8's own keys, for Febkosq8's servers
+    [ -n "$add_febkosq8_ssh_keys" ] || sources="${sources}febkosq8${tab}Febkosq8's own keys, for Febkosq8's servers
 "
     add_febkosq8_ssh_keys=${add_febkosq8_ssh_keys:-0}
     if [ -n "$sources" ]; then
-        tick "Public SSH keys that can log in as $user" '' "${sources%?}" check_anything
+        table_rows 'Source|What it adds' "${sources%?}"
+        tick "Public SSH keys that can log in as '$user'" '' "$table_body" check_anything "$table_head"
         for source in $answer; do
             case $source in
-                user) choose "Copy the SSH keys of" '' "$with_keys"; copy_from=$answer ;;
+                user)
+                    table_rows 'User|ID|Home' "$(printf '%s\n' "$with_keys" | user_rows)"
+                    choose "Copy the SSH keys of" '' "$table_body" "$table_head"
+                    copy_from=$answer ;;
                 github) ask_keys github_fetch "GitHub name or address" check_github ;;
                 url) ask_keys url_fetch "The https address of the keys. Whoever controls it decides who can log in" check_url ;;
                 febkosq8) add_febkosq8_ssh_keys=1 ;;
@@ -307,7 +319,7 @@ main() {
         done
     fi
     [ -n "$private_keys" ] || ask_private_keys "$user"
-    [ -n "$passwordless" ] || { ask_yes "Let $user use sudo without a password?" n; passwordless=$answer; }
+    [ -n "$passwordless" ] || { ask_yes "Let '$user' use sudo without a password?" n; passwordless=$answer; }
 
     debug "User: $user. Copy keys from: ${copy_from:-none}. GitHub: ${github:-none}. Address: ${url:-none}. Febkosq8's keys: $add_febkosq8_ssh_keys. Private keys: $(printf '%s\n' "${private_keys:-none}" | paste -sd ' ' -). Passwordless sudo: $passwordless."
 
@@ -325,23 +337,28 @@ main() {
     fi
 
     if id "$user" >/dev/null 2>&1; then
-        log "User $user already exists."
+        log "User '$user' already exists."
     else
         useradd --create-home --shell /bin/bash "$user"
-        success "User $user created."
+        success "User '$user' created."
     fi
 
-    # Lets the user read system logs, which the login summary needs.
-    ! getent group systemd-journal >/dev/null || usermod -aG systemd-journal "$user"
+    # Lets the user read system logs, which the login summary needs: the journal, and on Debian and Ubuntu the files in /var/log.
+    for group in systemd-journal adm; do
+        ! getent group "$group" >/dev/null || usermod -aG "$group" "$user"
+    done
 
     user_home=$(home_of "$user")
-    user_group=$(id -gn "$user")
 
     if [ -n "$copy_from$github$url" ]; then
         keys_file="$user_home/.ssh/authorized_keys"
-        install -d -m 700 -o "$user" -g "$user_group" "$user_home/.ssh"
+        # The user controls this folder, so root reads and writes nothing in it. A planted link could lead to any file.
+        # shellcheck disable=SC2016 # The user's shell expands these.
+        runuser -u "$user" -- sh -c 'umask 077; mkdir -p "$1" && chmod 700 "$1"' sh "$user_home/.ssh" </dev/null ||
+            fail "Could not set up '$user_home/.ssh' as user '$user'. It must belong to '$user'."
         : > "$work_dir/old"
-        [ ! -f "$keys_file" ] || cat "$keys_file" > "$work_dir/old"
+        [ ! -f "$keys_file" ] || runuser -u "$user" -- cat "$keys_file" </dev/null > "$work_dir/old" ||
+            fail "Could not read '$keys_file' as user '$user'. It must belong to '$user'."
         # The lines that are there stay as they are. From the other user come only lines that are not among your own yet,
         # and no key that one of your own lines limits, such as with from=: a second line would lift that limit.
         # This also ends the last line, if it has no end.
@@ -363,15 +380,15 @@ main() {
             ' own=1 "$work_dir/own" own=0 "$(home_of "$copy_from")/.ssh/authorized_keys" >> "$work_dir/keys"
             left_out=$(wc -l < "$work_dir/left_out" | tr -d ' ')
             [ "$left_out" -eq 0 ] ||
-                warn "Left out $left_out keys of $copy_from, because $user has them on lines with options, such as from=."
+                warn "Left out '$left_out' keys of '$copy_from', because '$user' has them on lines with options, such as from=."
         fi
         [ -z "$github" ] || keys_block GitHub "$github_keys" "$work_dir/keys"
         [ -z "$url" ] || keys_block URL "$url_keys" "$work_dir/keys"
-        install -m 600 -o "$user" -g "$user_group" "$work_dir/keys" "$keys_file"
-        debug "Wrote $keys_file."
-        [ -z "$copy_from" ] || success "SSH keys copied from $copy_from."
-        [ -z "$github" ] || success "SSH keys of github.com/$github are in place."
-        [ -z "$url" ] || success "SSH keys from $url are in place."
+        user_write "$user" "$keys_file" 600 <"$work_dir/keys" || fail "Could not write '$keys_file' as user '$user'."
+        debug "Wrote '$keys_file'."
+        [ -z "$copy_from" ] || success "SSH keys copied from '$copy_from'."
+        [ -z "$github" ] || success "SSH keys of 'github.com/$github' are in place."
+        [ -z "$url" ] || success "SSH keys from '$url' are in place."
     fi
 
     if [ "$add_febkosq8_ssh_keys" -eq 1 ]; then
@@ -391,25 +408,33 @@ main() {
     fi
     visudo -cf "$work_dir/sudoers" >/dev/null || fail "The sudo rule is not valid. Nothing was changed for sudo."
     install -m 440 -o root -g root "$work_dir/sudoers" "/etc/sudoers.d/90-$user"
-    debug "Wrote /etc/sudoers.d/90-$user."
+    debug "Wrote '/etc/sudoers.d/90-$user'."
 
     if [ "$passwordless" -eq 1 ]; then
-        success "User $user can use sudo without a password."
+        success "User '$user' can use sudo without a password."
     elif passwd -S "$user" | awk '{ exit $2 ~ /^PS?$/ }'; then
         # sudo asks for a password, and this user does not have one yet.
         if can_ask; then
-            warn "Choose a password for $user. It is needed for sudo."
+            warn "Choose a password for '$user'. It is needed for sudo."
             state_flush
-            passwd "$user" </dev/tty
+            # passwd can stop after a typing error, so it gets three tries.
+            passwd "$user" </dev/tty || passwd "$user" </dev/tty || passwd "$user" </dev/tty ||
+                warn "User '$user' still has no password, so sudo will not work yet. Run: sudo passwd $user"
         else
-            warn "User $user has no password, so sudo will not work yet. Run: sudo passwd $user"
+            warn "User '$user' has no password, so sudo will not work yet. Run: sudo passwd $user"
         fi
     fi
 
     if [ ! -s "$user_home/.ssh/authorized_keys" ]; then
-        warn "User $user has no SSH keys yet. Add them before you run harden-ssh.sh."
+        warn "User '$user' has no SSH keys yet. Add them before you run harden-ssh.sh."
     fi
-    warn "Log in as $user from a new terminal before you remove any other user."
+    # harden-ssh.sh names every user who may log in.
+    allowed=$(sed -n 's/^AllowUsers//p' /etc/ssh/sshd_config.d/00-harden-ssh.conf 2>/dev/null) || :
+    case "$allowed " in
+        ' '|*" $user "*) ;;
+        *) warn "SSH does not let '$user' log in yet. Run harden-ssh.sh again, and choose '$user' too." ;;
+    esac
+    warn "Log in as '$user' from a new terminal before you remove any other user."
 }
 
 main "$@"

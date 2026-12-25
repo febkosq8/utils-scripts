@@ -8,20 +8,23 @@
     {
       "id": "ubuntu-container",
       "name": "Ubuntu container",
-      "description": "Creates an Ubuntu container, starts it, and runs the Linux and Ubuntu setup scripts inside it.",
+      "description": "Creates an Ubuntu container, starts it, and runs the Linux setup scripts inside it.",
       "path": "scripts/setup/proxmox/ubuntu-container.sh",
       "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh",
       "platforms": [
         "Proxmox"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh -s --",
       "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh -s -- {args}",
       "notes": [
         "Run it as root on the Proxmox host.",
         "Before creating anything, it shows every setting and asks you to confirm.",
-        "It writes a note on the container's Summary page in Proxmox, with the command to make it again, the important details and whether the setup finished.",
-        "It never changes a container that already exists."
+        "It writes a note on the container's Summary page in Proxmox, with its host name as the title, the important details and a command to make another one like it, without a fixed address. While the setup runs, or if it stopped, the note says so.",
+        "First you tick the scripts to run. Then each of them that has something to set shows one table of settings. A setting from the command line is not asked again.",
+        "The last step updates every package in the container. If that needs a restart, the end shows the line for it.",
+        "It never changes a container that already exists.",
+        "It never waits after you confirm. What only you can do, such as the Tailscale sign-in and the passwords, is left for a to-do script that you start with one line."
       ],
       "options": [
         {
@@ -31,7 +34,8 @@
           "group": "Container",
           "description": "The container ID.",
           "default": "the next free ID",
-          "min": 100
+          "min": 100,
+          "max": 999999999
         },
         {
           "flag": "--hostname",
@@ -103,7 +107,7 @@
           "valueName": "<sizeInMb>",
           "group": "Container",
           "description": "Swap in MB. 0 for none.",
-          "default": 512,
+          "default": 1024,
           "min": 0
         },
         {
@@ -187,7 +191,7 @@
           "type": "string",
           "valueName": "<userName>",
           "group": "Setup",
-          "description": "The user to create inside the container.",
+          "description": "The user to create inside the container. Not a name the system uses itself, such as games or sudo.",
           "required": true,
           "pattern": "^[a-z_][a-z0-9_-]{0,31}$"
         },
@@ -273,7 +277,7 @@
           "type": "number",
           "valueName": "<sshPort>",
           "group": "Setup",
-          "description": "The SSH port.",
+          "description": "The SSH port. Needs the harden-ssh step.",
           "default": 22,
           "min": 1,
           "max": 65535
@@ -293,6 +297,36 @@
           "description": "Users can log in over SSH with a password too. Needs the harden-ssh step.",
           "default": false,
           "warning": "Anyone who can reach the SSH port can then try passwords."
+        },
+        {
+          "flag": "--ssh-max-login-tries",
+          "type": "number",
+          "valueName": "<tryCount>",
+          "group": "Setup",
+          "description": "Login tries per SSH connection. Each key your SSH program offers counts as one. Needs the harden-ssh step.",
+          "default": 3,
+          "min": 1,
+          "max": 10
+        },
+        {
+          "flag": "--ssh-block-forwarding",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "Blocks all SSH forwarding, such as tunnels and X11. Needs the harden-ssh step.",
+          "default": false,
+          "conflicts": [
+            "--ssh-allow-x11-forwarding"
+          ]
+        },
+        {
+          "flag": "--ssh-allow-x11-forwarding",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "Shows windows of the container's programs on your own screen. Needs the harden-ssh step.",
+          "default": false,
+          "conflicts": [
+            "--ssh-block-forwarding"
+          ]
         },
         {
           "flag": "--skip",
@@ -323,6 +357,30 @@
           "example": "80,443,51820/udp"
         },
         {
+          "flag": "--firewall-interface",
+          "type": "choice",
+          "valueName": "<interfaceName>",
+          "group": "Setup",
+          "description": "Where SSH is allowed. Repeat it for both. eth0 must be one of them, so SSH on the main network stays open. Needs the firewall step.",
+          "default": "eth0, and tailscale0 with --tailscale",
+          "repeatable": true,
+          "choices": [
+            "eth0",
+            "tailscale0"
+          ]
+        },
+        {
+          "flag": "--firewall-forward-tailscale",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "Tailscale devices can reach the main network through the container. Needs the firewall step.",
+          "default": false,
+          "requires": [
+            "--tailscale"
+          ],
+          "warning": "Every device in your Tailscale network can then reach your main network."
+        },
+        {
           "flag": "--fail2ban-never-ban",
           "type": "string",
           "valueName": "<addressOrRange>",
@@ -333,21 +391,102 @@
           "example": "192.168.1.0/24"
         },
         {
+          "flag": "--fail2ban-ban-after-failed-logins",
+          "type": "number",
+          "valueName": "<failedLoginCount>",
+          "group": "Setup",
+          "description": "Failed logins before a ban. Needs the fail2ban step.",
+          "default": 3,
+          "min": 1
+        },
+        {
+          "flag": "--fail2ban-ban-duration",
+          "type": "string",
+          "valueName": "<banDuration>",
+          "group": "Setup",
+          "description": "How long a ban lasts, in minutes, hours or days. Needs the fail2ban step.",
+          "default": "1h",
+          "pattern": "^[1-9][0-9]{0,4}[mhd]$",
+          "example": "7d"
+        },
+        {
           "flag": "--auto-updates-reboot-at",
           "type": "string",
           "valueName": "<hour>:<minute>",
           "group": "Setup",
-          "description": "Restarts the container at this time when an update needs it. Needs the auto-updates step.",
-          "default": "never",
+          "description": "When an update needs a restart, the container restarts by itself at this time. Needs the auto-updates step.",
+          "default": "03:45",
           "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
-          "example": "03:30"
+          "example": "04:30",
+          "conflicts": [
+            "--auto-updates-reboot-after",
+            "--auto-updates-no-reboot"
+          ]
+        },
+        {
+          "flag": "--auto-updates-reboot-after",
+          "type": "number",
+          "valueName": "<minuteCount>",
+          "group": "Setup",
+          "description": "When an update needs a restart, the container restarts this many minutes after the update has finished, instead of at a fixed time. Needs the auto-updates step.",
+          "default": "none",
+          "min": 1,
+          "max": 1440,
+          "example": "20",
+          "conflicts": [
+            "--auto-updates-reboot-at",
+            "--auto-updates-no-reboot"
+          ]
+        },
+        {
+          "flag": "--auto-updates-no-reboot",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "The container never restarts by itself. Needs the auto-updates step.",
+          "default": false,
+          "conflicts": [
+            "--auto-updates-reboot-at",
+            "--auto-updates-reboot-after"
+          ]
         },
         {
           "flag": "--tailscale",
           "type": "boolean",
           "group": "Extras",
-          "description": "Installs Tailscale and gives the container /dev/net/tun. Needs Proxmox 8.1 or newer. The script waits while you open the sign-in link.",
+          "description": "Installs Tailscale and gives the container /dev/net/tun. Needs Proxmox 8.1 or newer. You sign in at the end, with the to-do script.",
           "default": false
+        },
+        {
+          "flag": "--tailscale-routes",
+          "type": "string",
+          "valueName": "<networkRange>,<networkRange>",
+          "group": "Extras",
+          "description": "Shares these networks with your Tailscale devices. You approve them in the Tailscale admin console after the sign-in.",
+          "default": "none",
+          "requires": [
+            "--tailscale"
+          ],
+          "example": "192.168.1.0/24"
+        },
+        {
+          "flag": "--tailscale-exit-node",
+          "type": "boolean",
+          "group": "Extras",
+          "description": "Offers the container as an exit node. You approve it in the Tailscale admin console after the sign-in.",
+          "default": false,
+          "requires": [
+            "--tailscale"
+          ]
+        },
+        {
+          "flag": "--tailscale-accept-routes",
+          "type": "boolean",
+          "group": "Extras",
+          "description": "The container uses networks that your other devices share.",
+          "default": false,
+          "requires": [
+            "--tailscale"
+          ]
         },
         {
           "flag": "--docker",
@@ -411,10 +550,10 @@
           "default": false
         },
         {
-          "flag": "--latest-git",
+          "flag": "--git",
           "type": "boolean",
           "group": "Extras",
-          "description": "Installs the newest Git from the Git team.",
+          "description": "Installs the newest Git from the Git team, and sets it up for the user. Needs a name and email, from --github-user or from --git-name and --git-email. This is already on with any of those.",
           "default": false
         },
         {
@@ -429,7 +568,10 @@
           "type": "string",
           "valueName": "<gitName>",
           "group": "Extras",
-          "description": "The name on the user's commits. With --github-user, the default is the name on that GitHub profile. Without it, Git is set up only when you give this and --git-email.",
+          "description": "The name on the user's commits. With --github-user, the default is the name on that GitHub profile. Without it, --git-email is needed too.",
+          "implies": [
+            "--git"
+          ],
           "default": "the name of --github-user, or else none"
         },
         {
@@ -438,13 +580,16 @@
           "valueName": "<gitEmail>",
           "group": "Extras",
           "description": "The email on the user's commits. With --github-user, the default is the public email of that GitHub account, or its noreply address. Without it, --git-name is needed too.",
+          "implies": [
+            "--git"
+          ],
           "default": "the email of --github-user, or else none"
         },
         {
           "flag": "--git-use-github-ssh",
           "type": "boolean",
           "group": "Extras",
-          "description": "Git uses SSH for every GitHub address. The user then needs an SSH key that GitHub knows, for example from --add-private-ssh-key. Needs a Git name and email.",
+          "description": "Git uses SSH for every GitHub address. The user then needs an SSH key that GitHub knows, for example from --add-private-ssh-key. Needs --git.",
           "default": false
         },
         {
@@ -467,7 +612,7 @@
           "valueName": "<pathToStateFolder>",
           "group": "Run",
           "description": "Writes the state files to <pathToStateFolder>, on the host and, for the steps that run as root, inside the container. The new user's steps use that user's default folder.",
-          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "default": "~/.local/state/febkosq8-utils-scripts of the user who runs the script, also with sudo",
           "example": "/root/setup-logs",
           "conflicts": [
             "--no-state-file"

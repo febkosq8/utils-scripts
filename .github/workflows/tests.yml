@@ -45,7 +45,7 @@ jobs:
       matrix:
         include:
           - area: base
-            name: Base system, users and Ubuntu
+            name: Base system, users and updates
           - area: network
             name: SSH, firewall and remote access
           - area: tools

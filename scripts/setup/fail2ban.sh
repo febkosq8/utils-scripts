@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.0'
+version='1.6.0'
 title='Fail2ban setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Fail2Ban and bans addresses with too many failed SSH logins. By default for one hour, after three in ten minutes.'
@@ -38,7 +38,7 @@ load_say() {
 }
 
 load_fail() {
-    say_as core ERROR "Could not load $load_name from GitHub: $1" >&2
+    say_as core ERROR "Could not load '$load_name' from GitHub: $1" >&2
     exit 1
 }
 
@@ -51,7 +51,7 @@ load_shared() {
     load_at=0
     load_lines=
     shared_files=
-    load_say INFO "Loading $# shared file$load_s from GitHub."
+    load_say INFO "Loading '$#' shared file$load_s from GitHub."
     command -v curl >/dev/null 2>&1 || load_fail "curl is not installed."
     # Only this user can write to the new folder, so no one can swap a file.
     load_dir=$(mktemp -d 2>/dev/null) || load_fail "a temporary folder could not be made."
@@ -73,14 +73,14 @@ load_shared() {
     done
     rm -rf "$load_dir"
     trap - 0 HUP INT TERM
-    load_say SUCCESS "Loaded $# file$load_s in $(took "$load_t0")."
+    load_say SUCCESS "Loaded '$#' file$load_s in '$(took "$load_t0")'."
 }
 # <--Febkosq8 loader - end-->
 
 install_packages() {
     if command -v apt-get >/dev/null 2>&1; then
         DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
-        DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" </dev/null
+        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "$@" </dev/null
     elif command -v dnf >/dev/null 2>&1; then
         dnf install -y "$@" </dev/null
     else
@@ -89,20 +89,20 @@ install_packages() {
 }
 
 check_failed_logins() {
-    in_range "$1" 1 999999999 || printf 'Not a number of failed logins: %s. Use a whole number, from 1.\n' "$1"
+    in_range "$1" 1 999999999 || printf "Not a number of failed logins: '%s'. Use a whole number, from 1.\n" "$1"
 }
 
 check_duration() {
     printf '%s\n' "$1" | grep -Eq '^[1-9][0-9]{0,4}[mhd]$' ||
-        printf 'Not a ban time: %s. Use a number with m, h or d, such as 30m, 1h or 7d.\n' "$1"
+        printf "Not a ban time: '%s'. Use a number with m, h or d, such as 30m, 1h or 7d.\n" "$1"
 }
 
 main() {
     load_shared common.sh questions.sh
     state_start "$@"
     defaults=0
-    failed_logins=3
-    duration=1h
+    failed_logins=
+    duration=
     # This computer, and the address range Tailscale uses.
     ignore='127.0.0.1/8 ::1 100.64.0.0/10'
     extra=
@@ -115,7 +115,7 @@ main() {
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
             --no-state-file) shift ;;
-            *) fail "Unknown option: $1. Usage: $usage" ;;
+            *) fail "Unknown option: '$1'. Usage: $usage" ;;
         esac
     done
 
@@ -126,22 +126,31 @@ main() {
     machine_end
 
     check_given check_addresses "${extra# }"
-    check check_failed_logins "$failed_logins"
-    check check_duration "$duration"
+    check_given check_failed_logins "$failed_logins"
+    check_given check_duration "$duration"
+    if can_ask && [ -f "$config_file" ]; then
+        log "Settings now: $(grep -E '^(ignoreip|maxretry|bantime) = ' "$config_file" | paste -sd , - | sed 's/,/, /g')"
+    fi
     if [ -z "$extra" ]; then
         ask "Other addresses to never ban, separated by spaces. Leave empty for none" '' check_addresses
         extra=$answer
     fi
+    [ -n "$failed_logins" ] || { ask "Failed logins before a ban" 3 check_failed_logins; failed_logins=$answer; }
+    [ -n "$duration" ] || { ask "Ban time, such as 30m, 1h or 7d" 1h check_duration; duration=$answer; }
     for address in $extra; do ignore="$ignore $address"; done
 
     mkdir -p /run/sshd
     ports=$(sshd -T | awk 'tolower($1) == "port" { print $2 }' | sort -u | paste -sd, -)
     [ -n "$ports" ] || fail "Could not read the SSH port."
-    debug "SSH ports: $ports. Never ban: $ignore. Ban after $failed_logins failed logins, for $duration."
+    debug "SSH ports: $ports. Never ban: $ignore. Ban after '$failed_logins' failed logins, for '$duration'."
 
     log "Installing Fail2Ban."
     if command -v pacman >/dev/null 2>&1; then
         install_packages fail2ban nftables python-systemd
+    elif command -v dnf >/dev/null 2>&1; then
+        enable_epel
+        # The package fail2ban also brings firewalld, which clashes with UFW.
+        install_packages fail2ban-server nftables python3-systemd
     else
         install_packages fail2ban nftables python3-systemd
     fi
@@ -150,7 +159,7 @@ main() {
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
     [ ! -f "$config_file" ] || cp "$config_file" "$work_dir/previous"
 
-    log "Writing $config_file for port $ports."
+    log "Writing '$config_file' for port '$ports'."
     cat > "$config_file" <<EOF
 # Written by fail2ban.sh. Running it again replaces this file.
 [sshd]
@@ -163,7 +172,7 @@ findtime = 10m
 maxretry = $failed_logins
 banaction = nftables-multiport
 EOF
-    debug "Wrote $config_file."
+    debug "Wrote '$config_file'."
 
     if ! fail2ban-client -t; then
         if [ -f "$work_dir/previous" ]; then

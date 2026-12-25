@@ -10,7 +10,6 @@ A static website that lists every script in this repository, lets the user pick 
 - **One `options.json` per script folder:**
   - `scripts/ssh/options.json`
   - `scripts/setup/options.json`
-  - `scripts/setup/ubuntu/options.json`
   - `scripts/setup/proxmox/options.json`
 - **`optcheck.py`**, a local test in the homelab test folder, checks each file against its script's real flags. It should move into the repository as the CI check (see [CI](#ci)).
 
@@ -36,7 +35,6 @@ Use an **index file**, checked by CI.
   "files": [
     "scripts/ssh/options.json",
     "scripts/setup/options.json",
-    "scripts/setup/ubuntu/options.json",
     "scripts/setup/proxmox/options.json"
   ]
 }
@@ -126,7 +124,7 @@ From `options.schema.json`, version 1.
 ## Hosting
 
 - **Host:** GitHub Pages, from this repository: a `site/` folder, or a separate repository. The user creates and publishes the repository; the agent prepares the files only.
-- **Code:** plain HTML, CSS and JavaScript, with no build step unless one is needed. The data is small: 4 files, about 25 KB.
+- **Code:** plain HTML, CSS and JavaScript, with no build step unless one is needed. The data is small: 3 files, about 80 KB.
 - **No secrets:** no tracking, and no secrets anywhere. The site only reads public files.
 
 ## CI

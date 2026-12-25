@@ -37,7 +37,7 @@ fake() { rm -f "$BIN/$1" "$BIN/$1.fake"; printf '%s\n' "$2" > "$BIN/$1.fake"; ln
 
 # The only real commands a script under test can reach, linked by name into $STORE/tools. Never put
 # /usr/bin on TESTPATH: a case that removes a fake, such as apt-get, would run the real one on Linux.
-TOOLS='awk basename bash cat chmod cmp cp cut dash date dd dirname env git grep head ln ls mkdir mkfifo mktemp mv od paste readlink rm sed sh sleep sort ssh-keygen stty tail tee touch tr true uname wc zsh'
+TOOLS='awk basename bash cat chmod cmp cp cut dash date dd dirname env find git grep gzip head ln ls mkdir mkfifo mktemp mv od paste readlink rm sed sh sha256sum sleep sort ssh-keygen stty tail tar tee touch tr true uname wc zsh'
 
 # Builds $STORE. tests/run.sh calls this once, before the parts, with STORE_INIT set.
 store_build() {
@@ -51,16 +51,19 @@ store_build() {
     printf '#!/bin/bash\n. "$0.fake"\n' > "$STORE/fake"; chmod +x "$STORE/fake"
     BIN=$STORE/bin
     fake id 'case "$*" in -u) echo 0;; -un) echo me;; "-gn "*) echo grp;; *) [ "$1" != nobody2 ];; esac'
-    fake getent 'if [ "$*" = passwd ]; then for u in root me ubuntu; do echo "$u:x:1000:1000::$TD/root/home/$u:/bin/sh"; done; elif [ "$1" = passwd ]; then echo "$2:x:1:1::$TD/root/home/$2:/bin/sh"; else echo "$2:x:9:"; fi'
+    fake getent 'if [ "$*" = passwd ]; then for u in root me ubuntu; do echo "$u:x:1000:1000::$TD/root/home/$u:/bin/sh"; done; elif [ "$1" = passwd ]; then echo "$2:x:1:1::$TD/root/home/$2:/bin/sh"; else echo "${2:-sudo}:x:9:"; fi'
     fake sshd "exec $SSHD"' "$@" -f "$TD/root/etc/ssh/sshd_config"'
     fake install 'a=(); while [ $# -gt 0 ]; do case $1 in -o|-g) shift 2;; -D) shift;; *) a+=("$1"); shift;; esac; done; exec '"$INSTALL"' "${a[@]}"'
     fake systemctl 'echo "systemctl $*" >> "$TD/calls"; case "$*" in "is-enabled --quiet ssh.socket") [ -f "$TD/flag.socket" ];; esac'
+    fake uname 'case $* in -n) echo proxmox;; *) exec '"$STORE"'/tools/uname "$@";; esac'
     fake ss '[ -f "$TD/flag.dead" ] || echo LISTEN'
     # A short real sleep, not ":": the scripts wait a second for a free state-file name, and a
     # no-op sleep turns that wait into a spin that starts a "date" process per round.
     fake sleep 'exec '"$SLEEP"' 0.25'
-    fake ip 'case "$*" in "route show default") echo "default via 1.1.1.1 dev eth0@if5 proto dhcp";; "-br addr show") printf "lo UNKNOWN 127.0.0.1/8\neth0@if5 UP 10.0.0.5/24\neth1 UP 10.0.1.5/24\n"; [ ! -f "$TD/flag.ts" ] || echo "tailscale0 UNKNOWN 100.64.0.1/32";; *"type bridge") printf "3: vmbr0: <UP> mtu\n4: vmbr1: <UP> mtu\n9: fwbr100i0: <UP> mtu\n";; *tailscale0) [ -f "$TD/flag.ts" ];; *nope*) exit 1;; esac'
-    fake runuser 'echo "runuser $*" >> "$TD/calls"; cat >/dev/null'
+    fake ip 'case "$*" in "route show default") echo "default via 1.1.1.1 dev eth0@if5 proto dhcp";; "-br addr show") printf "lo UNKNOWN 127.0.0.1/8\neth0@if5 UP 10.0.0.5/24\neth1 UP 10.0.1.5/24\n"; [ ! -f "$TD/flag.ts" ] || echo "tailscale0 UNKNOWN 100.64.0.1/32";; "-br -4 addr show dev vmbr1") echo "vmbr1 UP 192.0.2.5/24";; *"type bridge") printf "3: vmbr0: <UP> mtu\n4: vmbr1: <UP> mtu\n9: fwbr100i0: <UP> mtu\n";; *tailscale0) [ -f "$TD/flag.ts" ];; *nope*) exit 1;; esac'
+    # Runs the command, except for a script that comes in through stdin, such as add-keys.sh. AS_USER is for the spies below.
+    fake runuser 'echo "runuser $(printf %s "$*" | tr "\n" " ")" >> "$TD/calls"; while [ "$1" != -- ]; do shift; done; shift; export AS_USER=1; case "$*" in *" sh") cat >/dev/null;; *) exec "$@";; esac'
+    fake setpriv 'echo "setpriv $*" >> "$TD/calls"; while [ "$1" != -- ]; do shift; done; shift; exec "$@"'
     fake visudo ':'; fake passwd 'echo "$2 P x"'
     fake pro 'echo "pro $*" >> "$TD/calls"'
     fake timedatectl 'echo "timedatectl $*" >> "$TD/calls"; case "$1" in list-timezones) echo Europe/London;; show) echo no;; esac'
@@ -70,14 +73,16 @@ store_build() {
     fake curl 'o=; while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift 2;; http*) u=$1; shift;; *) shift;; esac; done; f='"$SRC"'/${u##*/}; [ -f "$f" ] || f=/dev/null; case $u in https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shared/*) f=${u##*/}; if [ -f "$TD/flag.nofile.$f" ]; then echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; elif [ -f "$TD/flag.cut.$f" ]; then head -n "$(cat "$TD/flag.cut.$f")" "$TD/scripts/shared/$f" > "$o"; else cat "$TD/scripts/shared/$f" > "$o"; fi;; */ssh/add-keys.sh) echo x > "$o";; */ssh/ssh-keys.pub) cat "$TD/keys" > "$o";; https://github.com/*.keys) echo "$u" >> "$TD/calls"; cat "$TD/github" > "$o"; cat "$TD/flag.http" 2>/dev/null || printf 200;; https://api.github.com/*) echo "$u" >> "$TD/calls"; if [ -f "$TD/flag.profile" ]; then cat "$TD/flag.profile" > "$o"; printf 200; else printf 403; fi;; https://keys.example/*) echo "$u" >> "$TD/calls"; cat "$TD/web" > "$o"; printf 200;; *) cat "$f" > "$o";; esac'
     # BSD sed needs an empty suffix after -i; GNU sed takes "-i" on its own, so it needs no fake.
     [ "$bsd" = 1 ] && fake sed 'if [ "$1" = -i ]; then shift; exec '"$SED"' -i "" "$@"; else exec '"$SED"' "$@"; fi'
-    for c in apt-get useradd usermod ufw fail2ban-client apt-config tailscale sysctl sudo docker cloudflared debconf-set-selections add-apt-repository; do fake $c "echo \"$c \$*\" >> \$TD/calls"; done
+    # Not tailscale: firewall.sh looks for that command, so a case that needs it makes its own.
+    for c in apt-get useradd usermod ufw fail2ban-client apt-config sysctl sudo docker cloudflared debconf-set-selections add-apt-repository; do fake $c "echo \"$c \$*\" >> \$TD/calls"; done
     fake ufw 'echo "ufw $*" >> "$TD/calls"; [ "$*" != "show added" ] || cat "$TD/flag.added" 2>/dev/null; [ "$1" != status ] || [ ! -f "$TD/flag.ufwon" ] || echo "Default: deny (incoming), allow (outgoing)"; true'
     # The Proxmox fakes replace some of the ones above, so they live in their own folder.
     BIN=$STORE/bin-pve
     # Notes go to $TD/note-first and $TD/note, not to calls: other cases look for step names there.
-    fake pct 'if [ "$1 $3" = "set --description" ]; then echo "pct set $2 --description" >> "$TD/calls"; [ ! -f "$TD/flag.nonote" ] || exit 1; [ -f "$TD/note-first" ] || printf "%s\n" "$4" > "$TD/note-first"; printf "%s\n" "$4" > "$TD/note"; exit; fi; echo "pct $*" >> "$TD/calls"; echo "$1 $(umask)" >> "$TD/umasks"; for last; do :; done; [ "$1" != create ] || cp "$last" "$TD/ctkeys" 2>/dev/null; [ "$1" != create ] || [ ! -f "$TD/flag.nocreate" ] || exit 1;[ "$1" = exec ] || exit 0; shift 3; [ "$1" != env ] || shift 6; case $1 in getent) if [ "$2" = passwd ]; then echo "$3:x:1000:1000::/home/$3:/bin/bash"; else [ ! -f "$TD/flag.nonet" ]; fi;; hostname) echo 10.0.0.5;; *) for a; do case $a in https://*) [ ! -f "$TD/flag.fail.${a##*/}" ] || exit 1;; esac; done;; esac'
-    fake pveam 'case $1 in available) printf "system ubuntu-24.04-standard_24.04-2_amd64.tar.zst\nsystem ubuntu-24.10-standard_24.10-1_amd64.tar.zst\n";; list) ;; *) echo "pveam $*" >> "$TD/calls";; esac'
-    fake pvesm 'case "$*" in *vztmpl) printf "Name Type Status\nlocal dir active\n";; *rootdir) printf "Name Type Status\nlocal dir active\nlocal-lvm lvmthin active\n";; esac'
+    fake pct 'if [ "$1 $3" = "set --description" ]; then echo "pct set $2 --description" >> "$TD/calls"; [ ! -f "$TD/flag.nonote" ] || exit 1; [ -f "$TD/note-first" ] || printf "%s\n" "$4" > "$TD/note-first"; printf "%s\n" "$4" > "$TD/note"; exit; fi; echo "pct $*" >> "$TD/calls"; echo "$1 $(umask)" >> "$TD/umasks"; for last; do :; done; [ "$1" != create ] || cp "$last" "$TD/ctkeys" 2>/dev/null; [ "$1" != create ] || [ ! -f "$TD/flag.nocreate" ] || exit 1; case $1 in create) h=${*#*--hostname }; echo "${h%% *}" > "$TD/flag.hostname";; config) echo "hostname: $(cat "$TD/flag.hostname")";; status) echo "status: running";; esac; [ "$1" = exec ] || exit 0; shift 3; [ "$1" != env ] || shift 8; case $1 in tailscale) case $2 in status) [ -f "$TD/flag.signed" ];; up) [ ! -f "$TD/flag.nosign" ] && : > "$TD/flag.signed";; esac;; passwd) if [ "$2" = -S ]; then [ ! -f "$TD/flag.pw.$3" ] || echo "$3 P x"; else : > "$TD/flag.pw.$2"; fi;; find) [ ! -f "$TD/flag.steplog" ] || echo "$2/firewall-25-Dec-2026_12-00-00_UTC.log";; getent) if [ "$2" = passwd ]; then echo "$3:x:1000:1000::/home/$3:/bin/bash"; else [ ! -f "$TD/flag.nonet" ]; fi;; hostname) echo 10.0.0.5;; test) [ -f "$TD/flag.reboot" ];; *) for a; do case $a in https://*) [ ! -f "$TD/flag.fail.${a##*/}" ] || exit 1;; esac; done;; esac'
+    fake pveam 'case $1 in available) printf "system ubuntu-24.04-standard_24.04-2_amd64.tar.zst\nsystem ubuntu-24.10-standard_24.10-1_amd64.tar.zst\n";; list) cat "$TD/flag.on.$2" 2>/dev/null;; *) echo "pveam $*" >> "$TD/calls";; esac'
+    fake pvesm 'case "$*" in *vztmpl) printf "Name Type Status Total Used Available %%\nlocal dir active 104857600 52428800 52428800 50.00%%\n"; [ ! -f "$TD/flag.usb" ] || echo "usb dir active 0 0 N/A";; *rootdir) printf "Name Type Status\nlocal dir active\nlocal-lvm lvmthin active\n";; esac'
+    fake timeout 'shift; exec "$@"'
     fake pvesh 'case "$*" in *"--vmid 101"*) exit 1;; *--vmid*) :;; *) echo 100;; esac'
     fake timedatectl 'case "$1" in list-timezones) echo Europe/London;; show) echo Europe/London;; esac'
     BIN=$STORE/nodebin
@@ -105,15 +110,16 @@ mkdir -p "$T/scripts/shared"
     for c in id getent curl ip systemctl $([ "$bsd" = 0 ] || echo sed); do echo "$c() ( as_function $c bin \"\$@\" )"; done
     for c in pct pvesh pvesm pveam; do echo "$c() ( as_function $c bin-pve \"\$@\" )"; done
 } > "$T/scripts/functions"
-(cd "$SRC" && cp ./*.sh ubuntu/*.sh proxmox/*.sh ../ssh/*.sh "$T/scripts/" && cp shared/*.sh "$T/scripts/shared/")
+(cd "$SRC" && cp ./*.sh proxmox/*.sh ../ssh/*.sh "$T/scripts/" && cp shared/*.sh "$T/scripts/shared/")
 inplace() { if [ "$bsd" = 1 ]; then "$SED" -i '' "$@"; else "$SED" -i "$@"; fi; }
-inplace -E "s#(^|[^A-Za-z.])/(etc|run|usr/share|var/log)/#\1$T/root/\2/#g; s#mkdir -p /run#mkdir -p $T/root/run#" "$T/scripts"/*.sh "$T/scripts/shared"/*.sh
+inplace -E "s#(^|[^A-Za-z.])/(etc|run|usr/share|var/lib)/#\1$T/root/\2/#g; s#mkdir -p /run#mkdir -p $T/root/run#" "$T/scripts"/*.sh "$T/scripts/shared"/*.sh
 copies=(); for f in "$T/scripts"/*.sh; do [ "${f##*/}" = git.sh ] || copies+=("$f"); done
 inplace 's#^set -eu$#set -eu; . "$TD/scripts/functions"#' "${copies[@]}"
 BIN=$T/bin
 
 reset() {
     ran=
+    F="$T/root/etc/fail2ban/jail.d/zz-sshd.local"  # Set here, as the to-do case uses the name for its own file.
     rm -rf "${T:?}/root" "$T/bin" "$T/xdg" "$T"/flag.* "$T"/note* "$T/umasks"
     mkdir -p "$T/bin" "$T"/root/etc/{ssh/sshd_config.d,apt/apt.conf.d,systemd/system,sudoers.d,fail2ban/jail.d,sysctl.d,pam.d} "$T/root/run" "$T"/root/home/{me,ubuntu}/.ssh
     TESTPATH=$T/bin:$STORE/bin:$STORE/tools
@@ -129,6 +135,10 @@ reset() {
 # $T/bin has the fakes of the case itself and comes first. To remove a shared fake, a case calls this first:
 # it puts them all in $T/bin. That takes about a tenth of a second on a Mac, so reset() does not do it.
 own_fakes() { ln "$STORE/bin"/* "$T/bin"/; TESTPATH=$T/bin:$STORE/tools; }
+# Writes to $T/byroot what root does itself, without runuser, to a file in the home folder of me or new. install also goes to calls.
+spy() { rm -f "$T/byroot"; for c in cat chmod cmp cp mkdir mv install; do p=tools; [ $c != install ] || p=bin; fake $c "[ $c != install ] || echo \"install \$*\" >> \"\$TD/calls\"; case \"\${AS_USER-}:\$*\" in :*/root/home/me/*|:*/root/home/new/*) echo \"$c \$*\" >> \"\$TD/byroot\";; esac; exec \"\$STORE/$p/$c\" \"\$@\""; done; }
+# Usage: system ID [TOOL]. Turns the fake system into another one, with TOOL (dnf or pacman) in place of apt.
+system() { reset; echo "ID=$1" > "$T/root/etc/os-release"; [ $# -gt 1 ] || return 0; own_fakes; rm "$T"/bin/{apt-get,pro}; fake "$2" "echo \"$2 \$*\" >> \"\$TD/calls\""; }
 PYTHON=$(command -v python3)
 # Usage: at LINE. The line number of the first call that is exactly LINE.
 at() { grep -nxF -- "$1" "$T/calls" | head -1 | cut -d: -f1; }
@@ -144,16 +154,32 @@ slowtee() { fake tee "$SLEEP $1;exec $STORE/tools/tee \"\$@\""; }
 typed() { s=$1; a=$2; shift 2; started "$s" "$@"; PATH="$TESTPATH" HOME="$T/root/home/me" XDG_STATE_HOME="$T/xdg" "$PYTHON" "$TESTS_LIB/ptyrun.py" "$T/scripts/$s" "$T/out" "$a" "$@"; rc=$?; }
 
 C="$T/root/etc/ssh/sshd_config.d/00-harden-ssh.conf"
-F="$T/root/etc/fail2ban/jail.d/zz-sshd.local"
 K="$T/root/home/new/.ssh/authorized_keys"
 B="$T/root/home/me/.bashrc"
-S="$T/root/var/log/febkosq8-utils-scripts"
+S="$T/root/home/root/.local/state/febkosq8-utils-scripts"
 NAMEPAT='[0-9]{2}-[A-Z][a-z]{2}-[0-9]{4}_[0-9]{2}-[0-9]{2}-[0-9]{2}_UTC\.log'
 TIMEPAT='[0-9]{2}-[A-Z][a-z]{2}-[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} UTC'
 # Usage: version_of FILE. A script has its version in a variable, a shared file in a comment.
 version_of() { sed -n "s/^version='\(.*\)'$/\1/p; s/^# Version: //p" "$T/scripts/$1"; }
+newest() { ls -t "$1/$2"-[0-9]*.log 2>/dev/null | head -1; }  # Usage: newest DIR SCRIPT. The last state file of this script.
 logs() { ls "$1" 2>/dev/null | grep -Ec "^$2-$NAMEPAT$"; }
-nodefake() { mkdir -p "$T/root/home/me/.nvm" "$T/nodebin"; echo 'nvm() { [ "$1" != which ] || echo '"$T"'/nodebin/node; }' > "$T/root/home/me/.nvm/nvm.sh"; ln -f "$STORE/nodebin"/* "$T/nodebin"/; }
+# The fake nvm updates npm only when the new node comes first in PATH, as the real one looks for it there. flag.nonpm makes it fail.
+nodefake() { mkdir -p "$T/root/home/me/.nvm" "$T/nodebin"; echo 'nvm() { echo "nvm $*" >> "$TD/calls"; case $1 in which) echo "$TD/nodebin/node";; install-latest-npm) [ ! -f "$TD/flag.nonpm" ] && [ "$(command -v node)" = "$TD/nodebin/node" ];; esac; }' > "$T/root/home/me/.nvm/nvm.sh"; ln -f "$STORE/nodebin"/* "$T/nodebin"/; }
+# The same with global packages: good, @me/tool, pm2 and bad are the same as in the fake registry (bad fails to install), changed
+# is not, gone is not there, linked is a link and other an alias. The registry is $T/root/reg, the installed ones are in $M.
+nodepackages() {
+    nodefake; M=$T/root/lib/node_modules; r=$T/root/reg; : > "$T/list"
+    for i in good @me/tool pm2 bad changed gone; do
+        mkdir -p "$M/$i/node_modules" "$r/$i/package/lib"; echo "$i" > "$r/$i/package/package.json"; echo code > "$r/$i/package/lib/a b.js"
+        cp -R "$r/$i/package"/* "$M/$i/"; echo built > "$M/$i/extra"; echo "$M/$i:$i@1.0.0" >> "$T/list"
+    done
+    echo mine > "$M/changed/lib/a b.js"; rm -r "$r/gone"; ln -s "$M/good" "$M/linked"
+    printf '%s\n' "$T/root/lib:lib@:$T/root/lib" "$M/npm:npm@11.0.0" "$M/corepack:corepack@1.0.0" "$M/linked:linked@1.0.0:$M/good" "$M/other:other@npm:good@1.0.0" >> "$T/list"
+    BIN=$T/nodebin
+    fake npm 'echo "npm $*" >> "$TD/calls"; case $1 in ls) cat "$TD/list";; pack) tar -czf p.tgz -C "$TD/root/reg/${2%@*}" package;; install) [ "$3" != bad@latest ];; esac'
+    fake pnpm 'echo "pnpm $*" >> "$TD/calls"; [ "$1" != ls ] || echo /x/node_modules/y'
+    BIN=$T/bin
+}
 # Puts the Proxmox fakes in place, before the shared ones.
 pve() { TESTPATH=$T/bin:$STORE/bin-pve:$STORE/bin:$STORE/tools; P="--user me --add-file-public-ssh-keys $T/hostkey.pub"; }
 # Runs the command in the container's note with a fake curl and sh, and prints each option on its own line.
@@ -196,10 +222,10 @@ unclear_block() {
 # ---- cases ----
 
 #@ common firewall
-reset; run firewall.sh; L="$S/$(readlink "$S/firewall-latest.log")"; line="^\[$TIMEPAT\] \[[A-Z]+\] \[core\]"; b=
+reset; run firewall.sh; L=$(newest "$S" firewall); line="^\[$TIMEPAT\] \[[A-Z]+\] \[core\]"; b=
 n=$(grep -Ec "$line [0-9]+ of [0-9]+: " "$T/out"); for i in common questions; do grep -Eq "$line [0-9]+ of $n: $i\.sh $(version_of "shared/$i.sh")$" "$T/out" || b="$b $i.sh"; done
 grep -E "$line (Loading|[0-9]+ of|Loaded) " "$T/out" > "$T/a1"
-expect "exit code 0, a line with the number of files, one for each file with its version and one with the time it took, all with the full UTC time, and the same lines in the state file"; ok "common: shared files are shown while they load. Missing:$b" '[ $rc = 0 ] && [ -z "$b" ] && grep -q "Loading $n shared files from GitHub\.$" "$T/a1" && grep -Eq "\[SUCCESS\] \[core\] Loaded $n files in [0-9]+s\.$" "$T/a1" && [ "$(wc -l < "$T/a1")" -eq $((n+2)) ] && grep -E "$line (Loading|[0-9]+ of|Loaded) " "$L" | cmp - "$T/a1"'
+expect "exit code 0, a line with the number of files, one for each file with its version and one with the time it took, all with the full UTC time, and the same lines in the state file"; ok "common: shared files are shown while they load. Missing:$b" '[ $rc = 0 ] && [ -z "$b" ] && grep -q "Loading .$n. shared files from GitHub\.$" "$T/a1" && grep -Eq "\[SUCCESS\] \[core\] Loaded .$n. files in .[0-9]+s.\.$" "$T/a1" && [ "$(wc -l < "$T/a1")" -eq $((n+2)) ] && grep -E "$line (Loading|[0-9]+ of|Loaded) " "$L" | cmp - "$T/a1"'
 
 #@ common questions firewall
 # Cut off at the last line, so what did arrive is a complete script without an error in it, and in the middle.
@@ -230,7 +256,7 @@ reset; touch "$T/flag.socket"; run harden-ssh.sh --ssh-port 2222 --user me; expe
 reset; echo 'BadOption yes' > "$T/root/etc/ssh/sshd_config.d/60-x.conf"; run harden-ssh.sh --ssh-port 2222 --user me; expect "exit code 1, the new settings file is gone, and SSH does not restart"; ok "invalid config undone" '[ $rc = 1 ] && [ ! -f "$C" ] && ! grep -q restart "$T/calls"'
 
 #@ harden-ssh
-reset; echo 'Port 22' >> "$T/root/etc/ssh/sshd_config"; run harden-ssh.sh --ssh-port 2222 --user me; expect "exit code 1, no new settings file, and the output says port 22 is already set"; ok "other Port line refused" '[ $rc = 1 ] && [ ! -f "$C" ] && grep -q "already sets port 22" "$T/out"'
+reset; echo 'Port 22' >> "$T/root/etc/ssh/sshd_config"; run harden-ssh.sh --ssh-port 2222 --user me; expect "exit code 1, no new settings file, and the output says port 22 is already set"; ok "other Port line refused" '[ $rc = 1 ] && [ ! -f "$C" ] && grep -q "already sets port .22.\." "$T/out"'
 
 #@ harden-ssh
 reset; : > "$T/root/home/me/.ssh/authorized_keys"; run harden-ssh.sh --ssh-port 2222 --user me; expect "exit code 1 and no new settings file for a user without an SSH key"; ok "no key refused" '[ $rc = 1 ] && [ ! -f "$C" ]'
@@ -246,11 +272,15 @@ reset; fake getenforce 'echo Enforcing'; fake semanage 'echo "semanage $*" >> '"
 run harden-ssh.sh --ssh-port 2222 --user me; expect "exit code 0, and semanage adds TCP port 2222 for SSH"; ok "SELinux port added" '[ $rc = 0 ] && grep -q "semanage port -a -t ssh_port_t -p tcp 2222" "$T/calls"'
 
 #@ firewall
-reset; touch "$T/flag.ts"; run firewall.sh --firewall-forward-tailscale; expect "exit code 0, traffic in from Tailscale is allowed, and it is forwarded to eth0"; ok "firewall tailscale" '[ $rc = 0 ] && grep -q "ufw allow in on tailscale0" "$T/calls" && grep -q "route allow in on tailscale0 out on eth0" "$T/calls"'
+reset; fake tailscale :; run firewall.sh --firewall-forward-tailscale; expect "exit code 0, SSH is allowed on eth0 and on Tailscale, also when Tailscale is installed but its interface is not there yet, and Tailscale is forwarded to eth0"; ok "firewall tailscale, before the sign-in" '[ $rc = 0 ] && grep -q "ufw allow in on eth0 to any port 22 " "$T/calls" && grep -q "ufw allow in on tailscale0" "$T/calls" && grep -q "route allow in on tailscale0 out on eth0" "$T/calls"'
 
 #@ firewall
-reset; printf "Added user rules:\nufw allow in on eth1 to any port 2222 proto tcp comment 'SSH over eth1 on port 2222'\nufw allow in on eth0 to any port 22 proto tcp comment 'SSH over eth0 on port 22'\nufw allow 80/tcp comment 'web'\nufw route allow in on tailscale0 out on eth9 comment 'Forward Tailscale to eth9'\n" > "$T/flag.added"; run firewall.sh
-expect "exit code 0, the old eth1 and eth9 rules are deleted, the eth0 and port 80 rules stay, and the new rule comes before the first delete"; ok "firewall removes its old rules only" '[ $rc = 0 ] && grep -q "^ufw delete allow in on eth1 to any port 2222 proto tcp$" "$T/calls" && grep -q "^ufw route delete allow in on tailscale0 out on eth9$" "$T/calls" && ! grep -q "delete allow in on eth0" "$T/calls" && ! grep -q "delete allow 80" "$T/calls" && [ "$(grep -n "ufw allow in on eth0" "$T/calls" | head -1 | cut -d: -f1)" -lt "$(grep -n "ufw delete" "$T/calls" | cut -d: -f1)" ]'
+reset; printf "Added user rules:\nufw allow in on eth1 to any port 2222 proto tcp comment 'SSH over eth1 on port 2222'\nufw allow in on eth0 to any port 22 proto tcp comment 'SSH over eth0 on port 22'\nufw allow 80/tcp comment 'web'\nufw route allow in on tailscale0 out on eth9 comment 'Forward Tailscale to eth9'\n" > "$T/flag.added"; run firewall.sh --firewall-interface eth0
+expect "exit code 0, the old eth1 and eth9 rules are deleted, the eth0 and port 80 rules stay, and the new rule comes before the first delete"; ok "firewall removes its old rules only" '[ $rc = 0 ] && ! grep -q "allow in on eth1 .*comment" "$T/calls" && grep -q "^ufw delete allow in on eth1 to any port 2222 proto tcp$" "$T/calls" && grep -q "^ufw route delete allow in on tailscale0 out on eth9$" "$T/calls" && ! grep -q "delete allow in on eth0" "$T/calls" && ! grep -q "delete allow 80" "$T/calls" && [ "$(grep -n "ufw allow in on eth0" "$T/calls" | head -1 | cut -d: -f1)" -lt "$(grep -n "ufw delete" "$T/calls" | cut -d: -f1)" ]'
+
+#@ firewall
+reset; printf "ufw allow in on %s to any port 22 proto tcp comment 'SSH over %s on port 22'\n" eth1 eth1 nope0 nope0 > "$T/flag.added"; run firewall.sh --defaults; one=$rc; grep "^ufw .*eth1\|^ufw .*nope0" "$T/calls" > "$T/a1"; : > "$T/calls"; TERM=dumb typed firewall.sh '2|||'
+expect "exit code 0, with --defaults eth1 of the earlier run stays open and only the rule of an interface that is gone is deleted, and unticking eth1 deletes its rule"; ok "firewall: a rerun keeps the interfaces of the earlier run" '[ $one$rc = 00 ] && [ "$(paste -sd "|" "$T/a1")" = "ufw allow in on eth1 to any port 22 proto tcp comment SSH over eth1 on port 22|ufw delete allow in on nope0 to any port 22 proto tcp" ] && grep -qx "ufw delete allow in on eth1 to any port 22 proto tcp" "$T/calls" && ! grep -q "ufw allow in on eth1" "$T/calls"'
 
 #@ firewall
 reset; run firewall.sh --firewall-allow-ports 80,443,22,51820/udp,80; one=$rc; grep "Extra port" "$T/calls" > "$T/a1"
@@ -262,22 +292,22 @@ expect "one rule each for 80, 443 and 51820/udp and none more for the SSH port, 
 reset; fake firewall-cmd ':'; run firewall.sh; expect "exit code 1, the failed check names firewalld, and ufw is never called"; ok "firewalld clash refused" '[ $rc = 1 ] && grep -q "\[ERROR\] \[firewall\] Check failed: firewalld is already running" "$T/out" && ! grep -q ufw "$T/calls"'
 
 #@ firewall
-reset; run firewall.sh --verbose; L="$S/$(readlink "$S/firewall-latest.log")"; sed -E "s/^\[$TIMEPAT\] //" "$T/out" > "$T/now"; sed -E "s/^\[$TIMEPAT\] //" "$L" > "$T/a1"
-printf '%s\n' '[DEBUG] [firewall] Check 2 starts: is OpenSSH server installed.' '[SUCCESS] [firewall] Check passed: OpenSSH server is installed.' '[DEBUG] [firewall] Check 2 finished in Ns.' > "$T/a2"
-expect "exit code 0, all 4 checks pass before the first ufw line, and check 2 has its start, result and end in this order, on the screen and in the state file"; ok "machine checks: each one is shown, with start and end" '[ $rc = 0 ] && [ "$(grep -c "Check passed: " "$T/now")" = 4 ] && grep -qxF "[SUCCESS] [firewall] All 4 checks passed." "$T/now" && for f in now a1; do grep -A2 "Check 2 starts" "$T/$f" | sed -E "s/in [0-9]+s/in Ns/" | cmp -s - "$T/a2" || exit 1; done'
-run firewall.sh; L="$S/$(readlink "$S/firewall-latest.log")"; expect "no DEBUG line on the screen, the result is, and the start and end are in the state file"; ok "machine checks: start and end only with --verbose" '! grep -q "DEBUG" "$T/out" && grep -q "Check passed: running as root\." "$T/out" && grep -q "\[DEBUG\] \[firewall\] Check 1 starts: " "$L" && grep -q "\[DEBUG\] \[firewall\] Check 1 finished in " "$L"'
+reset; run firewall.sh --verbose; L=$(newest "$S" firewall); sed -E "s/^\[$TIMEPAT\] //" "$T/out" > "$T/now"; sed -E "s/^\[$TIMEPAT\] //" "$L" > "$T/a1"
+printf '%s\n' "[DEBUG] [firewall] Check '2' starts: is OpenSSH server installed." '[SUCCESS] [firewall] Check passed: OpenSSH server is installed.' "[DEBUG] [firewall] Check '2' finished in 'Ns'." > "$T/a2"
+expect "exit code 0, all 4 checks pass before the first ufw line, and check 2 has its start, result and end in this order, on the screen and in the state file"; ok "machine checks: each one is shown, with start and end" '[ $rc = 0 ] && [ "$(grep -c "Check passed: " "$T/now")" = 4 ] && grep -qx "\[SUCCESS\] \[firewall\] All .4. checks passed\." "$T/now" && for f in now a1; do grep -A2 "Check .2. starts" "$T/$f" | sed -E "s/in (.)[0-9]+s/in \1Ns/" | cmp -s - "$T/a2" || exit 1; done'
+run firewall.sh; L=$(newest "$S" firewall); expect "no DEBUG line on the screen, the result is, and the start and end are in the state file"; ok "machine checks: start and end only with --verbose" '! grep -q "DEBUG" "$T/out" && grep -q "Check passed: running as root\." "$T/out" && grep -q "\[DEBUG\] \[firewall\] Check .1. starts: " "$L" && grep -q "\[DEBUG\] \[firewall\] Check .1. finished in " "$L"'
 
 #@ firewall
-reset; own_fakes; rm "$T/bin/sshd"; fake firewall-cmd ':'; b=; for a in '' --no-state-file; do run firewall.sh $a; [ $rc = 1 ] && [ "$(sed -nE "s/^\[$TIMEPAT\] //; /Check(ing| )|checks/p" "$T/out" | cut -c1-61 | paste -sd "|" -)" = "[INFO] [firewall] Checking this machine.|[SUCCESS] [firewall] Check passed: running as root.|[ERROR] [firewall] Check failed: OpenSSH server is not instal|[ERROR] [firewall] Check failed: firewalld is already running|[SUCCESS] [firewall] Check passed: UFW is installed.|[ERROR] [firewall] 2 of 4 checks failed. Nothing was changed." ] || b="$b ${a:-default}"; done
+reset; own_fakes; rm "$T/bin/sshd"; fake firewall-cmd ':'; b=; for a in '' --no-state-file; do run firewall.sh $a; [ $rc = 1 ] && [ "$(sed -nE "s/^\[$TIMEPAT\] //; /Check(ing| )|checks/p" "$T/out" | cut -c1-61 | paste -sd "|" -)" = "[INFO] [firewall] Checking this machine ('proxmox').|[SUCCESS] [firewall] Check passed: running as root.|[ERROR] [firewall] Check failed: OpenSSH server is not instal|[ERROR] [firewall] Check failed: firewalld is already running|[SUCCESS] [firewall] Check passed: 'UFW' is installed.|[ERROR] [firewall] '2' of '4' checks failed. Nothing was chan" ] || b="$b ${a:-default}"; done
 expect "exit code 1, all 4 checks are shown in their order with both failures, then the count, with and without a state file, and no system command is called"; ok "machine checks: two failures are both shown:$b" '[ -z "$b" ] && [ ! -s "$T/calls" ]'
 
 #@ fail2ban
 reset; run fail2ban.sh --fail2ban-never-ban 192.168.1.0/24 --fail2ban-never-ban fd00::/8; expect "exit code 0, the port is 22, and both given ranges are on the ignore line after the Tailscale range"; ok "fail2ban" '[ $rc = 0 ] && grep -q "^port = 22$" "$F" && grep -q "100.64.0.0/10 192.168.1.0/24 fd00::/8$" "$F"'
-b=; for a in abc 01.2.3.4 999.999.999.999/999 10.0.0.0/33 fd00::/129 1::2::3; do run fail2ban.sh --fail2ban-never-ban "$a"; [ $rc = 1 ] && grep -qF "Not an address or range: $a." "$T/out" || b="$b $a"; done; expect "exit code 1 and a message that names the address, for each of 6 bad addresses"; ok "fail2ban bad address. Not refused:$b" '[ -z "$b" ]'
+b=; for a in abc 01.2.3.4 999.999.999.999/999 10.0.0.0/33 fd00::/129 1::2::3; do run fail2ban.sh --fail2ban-never-ban "$a"; [ $rc = 1 ] && grep -qF "Not an address or range: '$a'." "$T/out" || b="$b $a"; done; expect "exit code 1 and a message that names the address, for each of 6 bad addresses"; ok "fail2ban bad address. Not refused:$b" '[ -z "$b" ]'
 
 #@ fail2ban
 reset; run fail2ban.sh --fail2ban-ban-after-failed-logins 5 --fail2ban-ban-duration 7d; one=$rc; grep -E "^(bantime|findtime|maxretry) " "$F" > "$T/a1"; b=
-for a in "after-failed-logins 0" "after-failed-logins 2.5" "after-failed-logins x" "duration 1" "duration 0h" "duration 1w"; do run fail2ban.sh --fail2ban-ban-$a; [ $rc = 1 ] && grep -Eq "ERROR.*Not a (number of failed logins|ban time): ${a#* }\. " "$T/out" || b="$b $a,"; done
+for a in "after-failed-logins 0" "after-failed-logins 2.5" "after-failed-logins x" "duration 1" "duration 0h" "duration 1w"; do run fail2ban.sh --fail2ban-ban-$a; [ $rc = 1 ] && grep -Eq "ERROR.*Not a (number of failed logins|ban time): '${a#* }'\. " "$T/out" || b="$b $a,"; done
 expect "the given ban of 7 days after 5 failed logins is in the settings, still counted within 10 minutes, and exit code 1 for each of 6 bad values"; ok "fail2ban ban time and failed logins. Not refused:$b" '[ $one = 0 ] && [ "$(paste -sd "|" "$T/a1")" = "bantime = 7d|findtime = 10m|maxretry = 5" ] && [ -z "$b" ]'
 
 #@ fail2ban
@@ -294,7 +324,7 @@ reset; run base-system.sh --timezone Europe/London; expect "exit code 0, a full 
 #@ base-system
 for p in "apt-get bind9-dnsutils" "dnf bind-utils" "pacman bind"; do
     d=${p#* }; p=${p%% *}; reset; own_fakes; rm "$T/bin/apt-get"; fake $p "echo \"$p \$*\" >> $T/calls; case \"\$*\" in *' htop') exit 1;; esac"; run base-system.sh --timezone Europe/London
-    expect "exit code 0 when $p has no htop, one WARN line that names htop, the other five tools are installed, and the time zone is still set"; ok "base tools on $p, one missing" '[ $rc = 0 ] && [ "$(grep -c "\[WARN\].*Could not install" "$T/out")" = 1 ] && grep -q "\[WARN\].*Could not install htop\." "$T/out" && [ "$(grep -Eo " (unzip|jq|rsync|tmux|$d)$" "$T/calls" | tr -d "\n")" = " unzip jq rsync tmux $d" ] && grep -q "set-timezone Europe/London" "$T/calls"'
+    expect "exit code 0 when $p has no htop, one WARN line that names htop, the other five tools are installed, and the time zone is still set"; ok "base tools on $p, one missing" '[ $rc = 0 ] && [ "$(grep -c "\[WARN\].*Could not install" "$T/out")" = 1 ] && grep -q "\[WARN\].*Could not install .htop.\." "$T/out" && [ "$(grep -Eo " (unzip|jq|rsync|tmux|$d)$" "$T/calls" | tr -d "\n")" = " unzip jq rsync tmux $d" ] && grep -q "set-timezone Europe/London" "$T/calls"'
 done
 
 #@ base-system
@@ -304,18 +334,83 @@ for p in dnf pacman; do reset; own_fakes; rm "$T/bin/apt-get"; fake $p "echo \"$
 reset; echo old > "$T/root/etc/ssh/sshrc"; run login-messages.sh; expect "exit code 0, the old sshrc has a backup, and SSH shows the login banner"; ok "login messages" '[ $rc = 0 ] && ls "$T"/root/etc/ssh/sshrc.*.bak >/dev/null && grep -q "^Banner .*login-banner.txt$" "$T"/root/etc/ssh/sshd_config.d/*'
 run login-messages.sh; expect "exit code 0, and still 1 backup of sshrc"; ok "again: no second backup" '[ $rc = 0 ] && [ "$(ls "$T"/root/etc/ssh/sshrc.*.bak | wc -l)" -eq 1 ]'
 
+#@ login-messages
+reset; fake xauth 'echo "xauth $*: $(cat)" >> "$TD/calls"'; for d in localhost:10.0 192.0.2.5:10.0; do echo 'MIT-MAGIC-COOKIE-1 abc' | DISPLAY=$d SSH_CONNECTION=x PATH="$TESTPATH" dash "$SRC/login-summary.sh"; done > "$T/out" 2>&1
+expect "the X11 key from sshd reaches xauth, for a local and for another address, and nothing is printed"; ok "login summary keeps X11 forwarding working" '[ ! -s "$T/out" ] && [ "$(paste -sd "|" "$T/calls")" = "xauth -q -: add unix:10.0 MIT-MAGIC-COOKIE-1 abc|xauth -q -: add 192.0.2.5:10.0 MIT-MAGIC-COOKIE-1 abc" ]'
+
+#@ login-messages
+# Usage: summary NAME. The log files have one ban and one update error from the last 24 hours, next to older and harmless lines.
+reset; L="$T/root/var/log"; mkdir -p "$L/unattended-upgrades"; sed "s#/var/log/#$L/#g" "$SRC/login-summary.sh" > "$T/scripts/login-summary.sh"
+printf '%s fail2ban.actions [1]: NOTICE [sshd] %s\n' '2026-12-23 01:00:00,1' 'Ban 192.0.2.1' '2026-12-25 01:00:00,1' 'Ban 192.0.2.2' '2026-12-25 01:00:00,2' 'Restore Ban 192.0.2.3' > "$L/fail2ban.log"
+printf '%s\n' '2026-12-25 01:00:00,1 INFO Packages that will be upgraded: libgpg-error0' '2026-12-25 01:00:00,1 ERROR Installing the upgrades failed!' > "$L/unattended-upgrades/unattended-upgrades.log"
+fake date 'echo "2026-12-24 12:00:00"'; for c in df free who uptime journalctl; do fake $c :; done; fake fail2ban-client '[ -n "${VIA-}" ] && echo 192.0.2.2'; fake sudo '[ -f "$TD/flag.sudo" ] || exit 1; shift; export VIA=1; "$@"'
+summary() { TERM=dumb LOGIN_SUMMARY_FORCE=1 typed login-summary.sh ''; tr -d '\r' < "$T/out" > "$T/$1"; }
+fake id 'case $1 in -u) echo 1000;; -un) echo me;; *) echo me adm;; esac'; summary a1; fake id 'case $1 in -u) echo 1000;; *) echo me;; esac'; summary a2; touch "$T/flag.sudo"; summary a3
+expect "with the adm group and with sudo that needs no password, 1 ban and 1 update error from the log files. The number of banned addresses is unknown without root. A user who can read no log gets 4 lines that say so, and never an OK"; ok "login summary: log files, and logs it cannot read" 'cat "$T"/a[123] > "$T/out"; [ "$(cat "$T"/a[13] | grep -Ec "ALERT (Fail2Ban +1 ban|Upgrades +1 warn)")" = 4 ] && grep -q "SSH Jail Entries *unknown" "$T/a1" && grep -q "SSH Jail Entries *1$" "$T/a3" && [ "$(grep -c "UNKNOWN .* cannot read the log" "$T/a2")" = 4 ] && ! grep -q " OK " "$T/a2"'
+
+#@ shell-profile
+b=; reset; L="$T/root/var/log"; mkdir -p "$L/unattended-upgrades"; fake date 'echo "2026-12-24 12:00:00"'; fake sudo '[ ! -f "$TD/flag.nosudo" ] || exit 1; "$@"'; fake journalctl :
+echo '2026-12-25 01:00:00,1 fail2ban.actions [1]: NOTICE [sshd] Ban 192.0.2.2' > "$L/fail2ban.log"; echo '2026-12-25 01:00:00,1 ERROR Installing the upgrades failed!' > "$L/unattended-upgrades/unattended-upgrades.log"
+for s in "bash -O expand_aliases" "zsh -f"; do
+    rm -f "$T/flag.nosudo"; sed -n '/^alias ssh-review/,/^}/p' "$SRC/${s%% *}rc.${s%% *}" | sed "s#/var/log/#$L/#g" > "$T/reviews"
+    for i in ssh fail2ban ufw upgrade; do PATH="$TESTPATH" $s -c '. "$TD/reviews"; eval "$1"' x $i-review 2>&1; done > "$T/out"
+    [ "$(grep -c "review entries found" "$T/out")" = 2 ] && grep -q "Ban 192.0.2.2" "$T/out" && grep -q "ERROR Installing" "$T/out" || b="$b $s,"
+    touch "$T/flag.nosudo"; PATH="$TESTPATH" $s -c '. "$TD/reviews"; eval fail2ban-review' > "$T/out" 2>&1; [ $? = 1 ] && grep -q "Could not read" "$T/out" && ! grep -q "entries found" "$T/out" || b="$b $s without sudo,"
+done
+expect "in Bash and zsh, the ban and the update error from the log files are shown, and a log that cannot be read is an error and not an empty result"; ok "review commands read the log files:$b" '[ -z "$b" ]'
+
 #@ quiet-messages
 reset; printf 'session optional pam_motd.so motd=x\n# pam_motd.so\n' > "$T/root/etc/pam.d/sshd"; run quiet-messages.sh; run quiet-messages.sh; expect "exit code 0, and the welcome text line has one # in front after two runs"; ok "quiet, twice" '[ $rc = 0 ] && [ "$(head -1 "$T/root/etc/pam.d/sshd")" = "#session optional pam_motd.so motd=x" ]'
 
-#@ auto-updates
-reset; run auto-updates.sh --auto-updates-reboot-at 03:30; expect "exit code 0, automatic restart is on, the system name is left for apt to fill in, and the updates run at 03:00"; ok "updates" '[ $rc = 0 ] && grep -q "Automatic-Reboot \"true\"" "$T/root/etc/apt/apt.conf.d/52auto-updates" && grep -q "{distro_id}:" "$T/root/etc/apt/apt.conf.d/52auto-updates" && grep -q "03:00" "$T/root/etc/systemd/system/apt-daily-upgrade.timer.d/override.conf"'
+#@ quiet-messages
+system arch pacman; echo '#%PAM' > "$T/root/etc/pam.d/sshd"; echo 'session optional pam_motd.so' > "$T/root/etc/pam.d/system-login"; run quiet-messages.sh; expect "exit code 0, the welcome text of Arch is off, and the output says there is no package news"; ok "quiet on Arch" '[ $rc = 0 ] && [ "$(cat "$T/root/etc/pam.d/system-login")" = "#session optional pam_motd.so" ] && grep -q "no package news" "$T/out"'
 
 #@ auto-updates
-reset; run auto-updates.sh; expect "automatic restart is off in the update settings"; ok "no reboot by default" 'grep -q "Automatic-Reboot \"false\"" "$T/root/etc/apt/apt.conf.d/52auto-updates"'
+reset; fake systemctl 'echo "systemctl $*" >> "$TD/calls"; [ "$1" != start ] || ls "$TD/root/var/lib/systemd/timers" >> "$TD/calls"'; run auto-updates.sh
+a='apt-daily.timer apt-daily-upgrade.timer'; printf '%s\n' "systemctl stop $a" "systemctl daemon-reload" "systemctl enable --quiet $a" "systemctl start $a" stamp-apt-daily-upgrade.timer stamp-apt-daily.timer > "$T/want"
+expect "exit code 0, a restart at 03:45 when an update needs it, how to stop it, the system name is left for apt to fill in, the updates run at 03:00, both timers catch up after a missed time, and they start with a new stamp, so no update starts now"; ok "updates" '[ $rc = 0 ] && grep -A5 "^systemctl stop" "$T/calls" | cmp - "$T/want" && [ "$(cat "$T"/root/etc/systemd/system/*.timer.d/override.conf | grep -c "^Persistent=true$")" = 2 ] && grep -q "Automatic-Reboot \"true\"" "$T/root/etc/apt/apt.conf.d/52auto-updates" && grep -q "Automatic-Reboot-Time \"03:45\"" "$T/root/etc/apt/apt.conf.d/52auto-updates" && grep -q "restarts at .03:45.\." "$T/out" && grep -q "sudo shutdown -c" "$T/out" && grep -q "{distro_id}:" "$T/root/etc/apt/apt.conf.d/52auto-updates" && grep -q "03:00" "$T/root/etc/systemd/system/apt-daily-upgrade.timer.d/override.conf"'
+
+#@ auto-updates
+reset; D="$T/root/etc/apt/apt.conf.d/52auto-updates"; TERM=dumb typed auto-updates.sh 'y|2|0|45'; b=$rc$(grep -c "Automatic-Reboot-Time \"+45\"" "$D")$(grep -c "Not a number of minutes: '0'" "$T/out")$(tr -d '\r' < "$T/out" | grep -c '^ *When$'); TERM=dumb typed auto-updates.sh 'y||25:00|04:10'; b=$b$rc$(grep -c "Automatic-Reboot-Time \"04:10\"" "$D")$(grep -c "Not a time: '25:00'" "$T/out"); typed auto-updates.sh n
+expect "exit code 0 three times: a restart 45 minutes after the update, picked from a list with a header, after an error for 0, then one at 04:10, after an error for 25:00, and then no restart and no question about when"; ok "ask: updates and the restart" '[ $b$rc = 01110110 ] && grep -q "Automatic-Reboot \"false\"" "$D" && ! grep -q "When to restart" "$T/out"'
+
+#@ auto-updates
+reset; run auto-updates.sh --auto-updates-no-reboot; expect "exit code 0, and automatic restart is off in the update settings"; ok "updates without a restart" '[ $rc = 0 ] && grep -q "Automatic-Reboot \"false\"" "$T/root/etc/apt/apt.conf.d/52auto-updates"'
+reset; b=; for a in "after 0" "after 1441" "after 2.5" "after x" "at 24:00" "at 3:45" "at +20" "after 5 --auto-updates-no-reboot" "at 04:00 --auto-updates-no-reboot" "at 04:00 --auto-updates-reboot-after 5"; do run auto-updates.sh --auto-updates-reboot-$a; [ $rc = 1 ] && grep -Eq "ERROR.*(Not a number of minutes: |Not a time: |Use only one of them)" "$T/out" && ! grep -q apt-get "$T/calls" || b="$b $a,"; done
+expect "exit code 1 and nothing is installed, for each of 4 bad numbers, 3 bad times and 3 pairs of restart options"; ok "updates: bad restart options. Not refused:$b" '[ -z "$b" ]'
+
+#@ auto-updates
+system debian; run auto-updates.sh; b=$rc$(grep -c "origin=Debian,codename=\${distro_codename}-updates" "$T/root/etc/apt/apt.conf.d/52auto-updates"); system kali; run auto-updates.sh; expect "exit code 0 on both, and each names its own updates the way it needs"; ok "updates on Debian and Kali" '[ $b$rc = 010 ] && grep -q "origin=Kali" "$T/root/etc/apt/apt.conf.d/52auto-updates"'
+system fedora dnf; mkdir "$T/root/etc/dnf"; echo mine > "$T/root/etc/dnf/automatic.conf"; D="$T/root/etc/dnf/automatic.conf"; run auto-updates.sh; b=$rc$(grep -cx "reboot_command = shutdown -r 03:45" "$D"); run auto-updates.sh --auto-updates-reboot-after 60
+expect "exit code 0, dnf installs updates at 03:00 without a wait of its own, restarts at 03:45, or 60 minutes after the update with the option for that, and two runs leave one copy of the old settings"; ok "updates on Fedora" '[ $b$rc = 010 ] && grep -q "restarts .60. min after the update has finished" "$T/out" && grep -qx "random_sleep = 0" "$D" && grep -qx "apply_updates = yes" "$D" && grep -qx "reboot = when-needed" "$D" && grep -qx "reboot_command = shutdown -r +60" "$D" && [ "$(cat "$D".*.bak)" = mine ] && grep -q "03:00" "$T/root/etc/systemd/system/dnf5-automatic.timer.d/override.conf" && grep -q "^systemctl enable --quiet dnf5-automatic.timer$" "$T/calls" && [ -f "$T/root/var/lib/systemd/timers/stamp-dnf5-automatic.timer" ]'
+system arch pacman; run auto-updates.sh --auto-updates-no-reboot; D="$T/root/etc/systemd/system/auto-updates"; b=$rc$(grep -cx "ExecStart=/usr/bin/pacman -Syu --noconfirm" "$D.service"); run auto-updates.sh --auto-updates-reboot-after 20; b=$b$rc$(grep -c "pacman -Syu --noconfirm.*shutdown -r +20.$" "$D.service"); run auto-updates.sh
+expect "exit code 0, a timer at 03:00 that catches up after a missed time, no restart line with the option for that, else one for 20 minutes or for 03:45, and 1 warning about steps by hand"; ok "updates on Arch" '[ $b$rc = 01010 ] && grep -q "03:00" "$D.timer" && grep -q "^ExecStart=/bin/sh -c .*pacman -Syu --noconfirm.*shutdown -r 03:45.$" "$D.service" && [ "$(grep -c "WARN.*step by hand" "$T/out")" = 1 ] && grep -q "^systemctl enable --quiet auto-updates.timer$" "$T/calls" && grep -qx "Persistent=true" "$D.timer" && [ -f "$T/root/var/lib/systemd/timers/stamp-auto-updates.timer" ]'
+
+#@ fail2ban
+for p in "rocky yes" "rhel no" "fedora none"; do
+    has=${p#* }; system "${p% *}" dnf; echo 'VERSION_ID="9.5"' >> "$T/root/etc/os-release"; [ $has != no ] || fake dnf 'echo "dnf $*" >> "$TD/calls"; [ "$*" != "install -y epel-release" ]'
+    case $has in yes) e="install -y epel-release|";; no) e="install -y epel-release|install -y https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.noarch.rpm|";; *) e=;; esac
+    run fail2ban.sh; expect "exit code 0, and EPEL comes before Fail2Ban on RHEL-like systems, from its web address when there is no package, and not at all on Fedora"; ok "fail2ban and EPEL on ${p% *}" '[ $rc = 0 ] && [ "$(sed -n "s/^dnf //p" "$T/calls" | grep install | paste -sd "|" -)" = "${e}install -y fail2ban-server nftables python3-systemd" ]'
+done
+
+#@ firewall
+system rocky dnf; echo 'VERSION_ID="9.5"' >> "$T/root/etc/os-release"; rm "$T"/bin/ufw*; run firewall.sh; expect "EPEL is added, and then UFW is installed"; ok "firewall and EPEL" '[ "$(grep "^dnf install" "$T/calls" | paste -sd "|" -)" = "dnf install -y epel-release|dnf install -y ufw" ]'
+
+#@ remote-desktop
+system arch pacman; fake xfce4-session :; touch "$T/flag.ufwon"; run remote-desktop.sh --user me --remote-desktop-session xfce --remote-desktop-interface eth0; expect "exit code 1, the failed check names the AUR, and nothing is installed"; ok "rdp stops on Arch" '[ $rc = 1 ] && grep -q "Check failed: .*AUR" "$T/out" && ! grep -q "^pacman" "$T/calls"'
+
+#@ remote-desktop
+reset; fake gnome-session :; fake gnome-shell 'echo "GNOME Shell 49.1"'; touch "$T/flag.ufwon"; run remote-desktop.sh --user me --remote-desktop-session gnome --remote-desktop-interface eth0; one=$rc$(grep -c "Check failed: no desktop was found that xRDP can open" "$T/out")$(grep -c apt-get "$T/calls")
+fake gnome-shell 'echo "GNOME Shell 48.4"'; run remote-desktop.sh --user me --remote-desktop-session gnome --remote-desktop-interface eth0; expect "exit code 1 and nothing installed with GNOME 49, which has no session for xRDP, and exit code 0 with GNOME 48"; ok "rdp and the GNOME version" '[ $one$rc = 1100 ]'
 
 #@ latest-git
 reset; run latest-git.sh; expect "exit code 0, and a package source is added"; ok "latest git" '[ $rc = 0 ] && grep -q "^add-apt-repository " "$T/calls"'
-reset; echo ID=debian > "$T/root/etc/os-release"; run latest-git.sh; expect "exit code 1, and no system command is called"; ok "latest git refuses Debian" '[ $rc = 1 ] && [ ! -s "$T/calls" ]'
+for has in yes no; do
+  system debian; echo VERSION_CODENAME=trixie >> "$T/root/etc/os-release"; mkdir -p "$T/root/etc/apt/sources.list.d"; fake apt-cache '[ "$1" = madison ] && [ -f "$TD/flag.bpo" ] && echo " git | 1:2 | http://deb.debian.org/debian trixie-backports/main amd64 Packages"; true'
+  [ $has = no ] || touch "$T/flag.bpo"; run latest-git.sh; t="exit code 0, and Git comes from the backports source"; [ $has = yes ] || t="exit code 0, the normal Git is installed, and the backports source is gone again"
+  expect "$t"; ok "latest git on Debian, backports have it: $has" '[ $rc = 0 ] && if [ $has = yes ]; then grep -q "^Suites: trixie-backports$" "$T/root/etc/apt/sources.list.d/debian-backports.sources" && grep -q "^apt-get .*install -y -t trixie-backports git$" "$T/calls"; else [ ! -e "$T/root/etc/apt/sources.list.d/debian-backports.sources" ] && grep -q "^apt-get .*install -y git$" "$T/calls"; fi'
+done
+system rocky dnf; run latest-git.sh; b=$rc$(grep -c "^dnf upgrade -y git$" "$T/calls")$(grep -c "can be behind" "$T/out"); system arch pacman; run latest-git.sh; expect "exit code 0 on both, dnf updates Git and says it can be older, and pacman updates the whole system"; ok "latest git on Rocky and Arch" '[ $b$rc = 0110 ] && grep -q "^pacman -Syu --needed --noconfirm git$" "$T/calls"'
 
 #@ shell-profile
 reset; printf 'mine1\n\n# <--Febkosq8 .bashrc - start-->\nold\n# <--Febkosq8 .bashrc - end-->\nmine2\n' > "$B"; run shell-profile.sh; cp "$B" "$T/b1"; run shell-profile.sh
@@ -324,12 +419,44 @@ expect "exit code 0, a second run changes nothing, your own lines stay, the old 
 #@ shell-profile
 reset; printf '# <--Febkosq8 .bashrc - start-->\nkeep me\n' > "$B"; run shell-profile.sh; expect "exit code 1, and the line after a start line with no end line stays"; ok "broken block refused" '[ $rc = 1 ] && grep -q "keep me" "$B"'
 
+#@ shell-profile
+system rocky dnf; fake sudo 'echo "sudo $*" >> "$TD/calls"; case "$*" in *autosuggestions*) exit 1;; esac'; run shell-profile.sh --zsh; expect "exit code 0, zsh is installed alone after the plugins fail, a warning says so, and the zsh settings are there"; ok "zsh without its plugins" '[ $rc = 0 ] && grep -qx "sudo dnf install -y zsh" "$T/calls" && grep -q "WARN.*Trying zsh alone" "$T/out" && [ -s "$T/root/home/me/.zshrc" ]'
+
+#@ shell-profile
+# Runs only the aup function, loaded twice over an old alias, in Bash and zsh. Each system has one package command. With "fail" that command fails.
+b=; : > "$T/all"; xargs=$(command -v xargs); a='sudo env DEBIAN_FRONTEND=noninteractive apt -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold'
+apps='sudo snap refresh|flatpak update -y --noninteractive|flatpak uninstall --unused -y --noninteractive|'
+for s in "bash -O expand_aliases" "zsh -f"; do
+    for i in apt dnf pacman brew "apt fail"; do
+        reset; c=${i% *}; fake id 'echo 501'; fake xargs "exec $xargs"' "$@"'; fake sudo 'echo "sudo $*" >> "$TD/calls"; export VIA=1; exec "$@"'; fake snap :
+        for n in flatpak "$c"; do fake "$n" '[ -n "${VIA-}" ] || echo "${0##*/} $*" >> "$TD/calls"; [ "$1" != -Qdtq ] || printf "old1\nold2\n"'; done
+        [ "$i" = "$c" ] || fake "$c" 'exit 1'
+        sed -n '/^unalias aup/,/^}/p' "$SRC/${s%% *}rc.${s%% *}" | sed "s#/var/run/#$T/root/run/#" > "$T/aup"; touch "$T/root/run/reboot-required"
+        PATH="$TESTPATH" $s -c 'alias aup=false; . "$TD/aup"; . "$TD/aup"; aup' > "$T/out" 2>&1 </dev/null; rc=$?; cat "$T/out" >> "$T/all"
+        case $i in
+            apt) want="$a update|$a full-upgrade|$a autoremove|$a autoclean|" ;;
+            dnf) want='sudo dnf upgrade --refresh -y|sudo dnf autoremove -y|sudo dnf clean packages|' ;;
+            pacman) want='sudo pacman -Syu --noconfirm|pacman -Qdtq|sudo pacman -Rs --noconfirm old1 old2|' ;;
+            brew) want='brew update|brew upgrade|brew autoremove|brew cleanup|' ;;
+            *) want="$a update|" ;;
+        esac
+        [ "$(tr '\n' '|' < "$T/calls")" = "$want$apps" ] && grep -q "A restart is needed" "$T/out" || b="$b $s: $i,"
+        if [ "$i" = "$c" ]; then [ $rc = 0 ]; else [ $rc = 1 ] && grep -q "Failed: 'package update'$" "$T/out"; fi || b="$b $s: $i result,"
+    done
+done
+cp "$T/all" "$T/out"; echo "$b" >> "$T/out"
+expect "in Bash and zsh, the exact update and clean-up commands per package manager, then snap and flatpak, and a line about the restart. When the update fails, the clean-up is left out and the exit code is 1"; ok "aup on every system" '[ -z "$b" ]'
+
 #@ git
 reset; run git.sh --git-name 'A B' --git-email a@b.c --git-use-github-ssh; run git.sh --git-name 'A B' --git-email a@b.c --git-use-github-ssh
 expect "exit code 0, and exactly 2 GitHub address rules in the Git settings after two runs"; ok "git both addresses, no repeats" '[ $rc = 0 ] && [ "$(HOME=$T/root/home/me git config --global --get-all url.git@github.com:.insteadOf | wc -l)" -eq 2 ]'
 
 #@ tailscale
-reset; run tailscale.sh --tailscale-routes 10.0.0.0/24,fd00::/64 --tailscale-exit-node; expect "exit code 0, both routes are given to Tailscale, and the forwarding settings file is not empty"; ok "tailscale" '[ $rc = 0 ] && grep -q "advertise-routes=10.0.0.0/24,fd00::/64" "$T/calls" && [ -s "$T/root/etc/sysctl.d/99-tailscale.conf" ]'
+reset; fake tailscale 'echo "tailscale $*" >> "$TD/calls"; [ "$1" != status ]'; run tailscale.sh --tailscale-routes 10.0.0.0/24,fd00::/64 --tailscale-exit-node; expect "exit code 0, Tailscale signs in, both routes are given to it after that, the forwarding settings file is not empty, and the output says to run firewall.sh"; ok "tailscale" '[ $rc = 0 ] && [ "$(at "tailscale up")" -lt "$(at "tailscale set --advertise-routes=10.0.0.0/24,fd00::/64")" ] && [ -s "$T/root/etc/sysctl.d/99-tailscale.conf" ] && grep -q "Run firewall.sh next" "$T/out"'
+
+#@ tailscale
+reset; fake tailscale 'echo "tailscale $*" >> "$TD/calls"; [ "$1" != status ]'; run tailscale.sh --defaults --tailscale-sign-in-later --tailscale-routes 10.0.0.0/24 --tailscale-accept-routes
+expect "exit code 0, the service starts, Tailscale is only asked for its status, and the output has the command for later with every setting after the sign-in, and no word about firewall.sh"; ok "tailscale --tailscale-sign-in-later" '[ $rc = 0 ] && grep -qx "systemctl enable --now tailscaled" "$T/calls" && [ "$(grep "^tailscale" "$T/calls")" = "tailscale status" ] && grep -qF "sudo sh -c '"'"'tailscale up && tailscale set --accept-dns=true --accept-routes=true --advertise-routes=10.0.0.0/24 && tailscale set --auto-update=true'"'"'" "$T/out" && ! grep -q "firewall.sh" "$T/out"'
 
 #@ docker
 reset; run docker.sh --user me; expect "exit code 0, and the user me joins the docker group"; ok "docker" '[ $rc = 0 ] && grep -q "usermod -aG docker me" "$T/calls"'
@@ -339,30 +466,75 @@ reset; mkdir -p "$T/root/usr/share/keyrings" "$T/root/etc/apt/sources.list.d"; r
 
 #@ vscode
 reset; mkdir -p "$T/root/usr/share/keyrings" "$T/root/etc/apt/sources.list.d"; run vscode.sh; expect "exit code 0, and the package source names its signing key"; ok "vscode" '[ $rc = 0 ] && grep -q "Signed-By" "$T/root/etc/apt/sources.list.d/vscode.sources"'
+system arch pacman; run vscode.sh; expect "exit code 0, the package of Arch is installed, and the output says it is the open source build"; ok "vscode on Arch" '[ $rc = 0 ] && grep -q "^pacman -S --needed --noconfirm code$" "$T/calls" && grep -q "open source build" "$T/out"'
 
 #@ remote-desktop
 reset; fake xfce4-session :; run remote-desktop.sh --user me --remote-desktop-session xfce --remote-desktop-interface eth0; expect "exit code 1, the failed check names UFW, and nothing is installed while the firewall is off"; ok "rdp needs firewall" '[ $rc = 1 ] && grep -q "Check failed: UFW must be on" "$T/out" && ! grep -q apt-get "$T/calls"'
 fake ufw 'echo "ufw $*" >> '"$T"'/calls; [ "$1" != status ] || echo "Default: deny (incoming), allow (outgoing)"'; run remote-desktop.sh --user me --remote-desktop-session xfce --remote-desktop-interface eth0; expect "exit code 0, port 3389 is opened on eth0, and the session file starts Xfce"; ok "rdp" '[ $rc = 0 ] && grep -q "allow in on eth0 to any port 3389" "$T/calls" && grep -q "exec xfce4-session" "$T/root/home/me/.xsession"'
 
 #@ remote-desktop
+reset; fake xfce4-session :; touch "$T/flag.ufwon"; spy; D=$T/root/home/me; echo mine > "$D/.xsession"; chmod 700 "$D/.xsession"; run remote-desktop.sh --user me --remote-desktop-session xfce --remote-desktop-interface eth0
+expect "exit code 0, the old session file is kept as a backup, the new one has mode 0755, and root itself touches neither"; ok "rdp: the session file is written as the user" '[ $rc = 0 ] && [ "$(cat "$D"/.xsession.*.bak)" = mine ] && grep -q "exec xfce4-session" "$D/.xsession" && [ "$(mode "$D/.xsession")" = 0755 ] && [ ! -s "$T/byroot" ]'
+
+#@ remote-desktop
 reset; fake xfce4-session :; touch "$T/flag.ufwon"; printf "ufw allow in on eth9 to any port 3389 proto tcp comment 'Remote Desktop over eth9'\nufw allow in on eth0 to any port 3389 proto tcp comment 'Remote Desktop over eth0'\n" > "$T/flag.added"; run remote-desktop.sh --user me --remote-desktop-session xfce --remote-desktop-interface eth0; expect "exit code 0, the old eth9 rule is deleted, and the eth0 rule stays"; ok "rdp removes old interface rule" '[ $rc = 0 ] && grep -q "^ufw delete allow in on eth9 to any port 3389 proto tcp$" "$T/calls" && ! grep -q "delete allow in on eth0" "$T/calls"'
 
 #@ node
 reset; nodefake; N="$T/root/home/me"; printf 'mine\n' > "$N/.bashrc"; : > "$N/.zshrc"; run node.sh --node-version 24 --pnpm; cp "$N/.bashrc" "$T/b1"; run node.sh --node-version 24 --pnpm
-expect "exit code 0, a second run changes nothing, 1 Node block in the Bash and Zsh files, your own line stays, pnpm is installed, and libatomic is not"; ok "node block, twice" '[ $rc = 0 ] && cmp -s "$N/.bashrc" "$T/b1" && [ "$(grep -c "^# <--Febkosq8 node - start-->$" "$N/.bashrc")" = 1 ] && [ "$(grep -c "^# <--Febkosq8 node - end-->$" "$N/.bashrc")" = 1 ] && [ "$(grep -c "^# <--Febkosq8 node - start-->$" "$N/.zshrc")" = 1 ] && grep -q "^mine$" "$N/.bashrc" && grep -q "npm install -g pnpm" "$T/calls" && ! grep -q "libatomic" "$T/calls"'
+expect "exit code 0, a second run changes nothing, 1 Node block in the Bash and Zsh files, your own line stays, pnpm is installed, and libatomic is not"; ok "node block, twice" '[ $rc = 0 ] && cmp -s "$N/.bashrc" "$T/b1" && [ "$(grep -c "^# <--Febkosq8 node - start-->$" "$N/.bashrc")" = 1 ] && [ "$(grep -c "^# <--Febkosq8 node - end-->$" "$N/.bashrc")" = 1 ] && [ "$(grep -c "^# <--Febkosq8 node - start-->$" "$N/.zshrc")" = 1 ] && grep -q "^mine$" "$N/.bashrc" && grep -q "npm install -g pnpm@latest$" "$T/calls" && ! grep -q "libatomic" "$T/calls"'
+
+#@ node
+reset; nodepackages; run node.sh --defaults --node-version 24
+expect "exit code 0, only the 4 packages that match the registry are installed, in their newest versions, one that fails gives a warning, the other 4 are named in a warning, pnpm updates its own, PM2 is set to start at boot again, and the PM2 steps are shown"; ok "node: global packages come along" '[ $rc = 0 ] && [ "$(grep "^npm install" "$T/calls" | LC_ALL=C sort | tr "\n" ,)" = "npm install -g @me/tool@latest,npm install -g bad@latest,npm install -g good@latest,npm install -g pm2@latest," ] && grep -q "WARN.*Could not install .bad." "$T/out" && grep -q "WARN.*do not match the npm registry: .changed., .gone., .linked., .other.\. Add them again yourself" "$T/out" && grep -q "Checking .8. global packages with npm" "$T/out" && ! grep -Eq "npm pack (linked|other)" "$T/calls" && grep -q "^pnpm update --global --latest$" "$T/calls" && [ "$(grep -c "^sudo .*/pm2 startup" "$T/calls")" = 1 ] && grep -q "pm2 kill$" "$T/out"'
+reset; nodepackages; typed node.sh 'n||' --node-version 24; one=$rc; cp "$T/out" "$T/a1"; cp "$T/calls" "$T/a2"; : > "$T/calls"; run node.sh --defaults --node-skip-global-packages --pm2
+expect "a table and the question with the count, and nothing is installed after a no. With the option to skip them npm is not asked for a list, and --pm2 installs PM2 once"; ok "node: global packages can stay behind" '[ $one$rc = 00 ] && grep -Eq "^  Package +Version now" "$T/a1" && grep -Eq "^  @me/tool +1\.0\.0" "$T/a1" && grep -q "Bring your .4. global packages along, in their newest versions? (Y/n): " "$T/a1" && ! grep -Eq "npm install|pnpm" "$T/a2" && ! grep -Eq "npm (ls|pack)" "$T/calls" && [ "$(grep -c "npm install" "$T/calls")" = 1 ]'
+reset; nodepackages; run node.sh --defaults --node-version 24 --pnpm --pm2; one=$rc; cp "$T/out" "$T/a1"; cp "$T/calls" "$T/a2"; : > "$T/flag.nonpm"; run node.sh --defaults --node-version 24
+expect "exit code 0, Node.js, npm, pnpm, PM2 and then the other packages are installed in that order, each with a line for its version, and an npm that cannot be updated only gives a warning"; ok "node: newest npm, pnpm and PM2, in order" '[ $one$rc = 00 ] && [ "$(grep -E "^(nvm|npm) install" "$T/a2" | tr "\n" ,)" = "nvm install 24,nvm install-latest-npm,npm install -g pnpm@latest,npm install -g pm2@latest,npm install -g good@latest,npm install -g @me/tool@latest,npm install -g bad@latest," ] && [ "$(sed -n "s/.*\[SUCCESS\].* \(.*\) is now version .v24\.0\.0.\.$/\1/p" "$T/a1" | tr -d "\047" | tr "\n" ,)" = "Node.js,npm,pnpm,pm2,good,@me/tool," ] && ! grep -q "Could not update npm" "$T/a1" && grep -q "WARN.*Could not update npm" "$T/out" && grep -q "npm install -g good@latest" "$T/calls"'
 
 #@ ubuntu-container
 # A note that cannot be written must not change anything else.
 reset; pve; touch "$T/flag.nonote"; umask 077; run ubuntu-container.sh --defaults $P; umask 022
-expect "exit code 0, a warning about the note of container 100, and the output says the container is ready at 10.0.0.5"; ok "note: failed write only warns" '[ $rc = 0 ] && grep -q "\[WARN\].*Could not write the note of container 100" "$T/out" && grep -q "is ready at 10.0.0.5" "$T/out"'
+expect "exit code 0, a warning about the note of container 100, and the output says the container is ready at 10.0.0.5"; ok "note: failed write only warns" '[ $rc = 0 ] && grep -q "\[WARN\].*Could not write the note of container .100." "$T/out" && grep -q "is ready at .10.0.0.5." "$T/out"'
 expect "exit code 0, umask 0022 for every create and exec, container 100 is made from the newest long-term Ubuntu with the default options and a host name of ubuntu- and 8 random letters or digits, the template is downloaded, and the container starts"; ok "container defaults" '[ $rc = 0 ] && grep -Eq "pct create 100 .*--hostname ubuntu-[a-z0-9]{8} " "$T/calls" && [ "$(grep -E "^(create|exec) " "$T/umasks" | sort -u | tr "\n" " ")" = "create 0022 exec 0022 " ] && grep -q "pct create 100 local:vztmpl/ubuntu-24.04-standard_24.04-2_amd64.tar.zst .*--rootfs local-lvm:8 .*ip=dhcp .*--unprivileged 1 --features nesting=1 --onboot 1 --ssh-public-keys" "$T/calls" && grep -q "pveam download local ubuntu-24.04" "$T/calls" && grep -q "pct start 100" "$T/calls"'
-expect "the 9 default steps run once each, from base-system to auto-updates, in the fixed order"; ok "container steps in order" '[ "$(grep -Eo "setup/[a-z0-9/-]+\.sh" "$T/calls" | tr "\n" " ")" = "setup/base-system.sh setup/create-user.sh setup/harden-ssh.sh setup/firewall.sh setup/fail2ban.sh setup/shell-profile.sh setup/login-messages.sh setup/ubuntu/quiet-messages.sh setup/ubuntu/auto-updates.sh " ]'
+expect "the 9 default steps run once each, from base-system to auto-updates, in the fixed order"; ok "container steps in order" '[ "$(grep -Eo "setup/[a-z0-9/-]+\.sh" "$T/calls" | tr "\n" " ")" = "setup/base-system.sh setup/create-user.sh setup/harden-ssh.sh setup/firewall.sh setup/fail2ban.sh setup/shell-profile.sh setup/login-messages.sh setup/quiet-messages.sh setup/auto-updates.sh " ]'
+expect "the full update of the container comes after the last script, keeps changed settings files and asks nothing, and nothing says that a restart is needed"; ok "container: a full update is the last install step" '[ "$(grep -n "DEBIAN_FRONTEND=noninteractive sh -c for part in update full-upgrade autoremove" "$T/calls" | cut -d: -f1)" -gt "$(grep -n "setup/.*\.sh" "$T/calls" | tail -1 | cut -d: -f1)" ] && grep -q "apt-get -y .*--force-confdef .*--force-confold" "$T/calls" && ! grep -q "pct reboot" "$T/out"'
 expect "base-system gets the time zone, create-user the user and the keys of root, harden-ssh the port and user, and user steps run as me in the home folder of me"; ok "container step options" 'grep -q "base-system.sh --defaults --timezone Europe/London" "$T/calls" && grep -q "create-user.sh --defaults --user me --add-user-public-ssh-keys root$" "$T/calls" && grep -q "harden-ssh.sh --defaults --ssh-port 22 --user me" "$T/calls" && grep -q "runuser -u me -- env HOME=/home/me" "$T/calls"'
 expect "sudo without a password is on only during the shell-profile step, and the output shows the SSH command"; ok "container temp sudo only around the user step" '[ "$(awk "/NOPASSWD/ { print \"on\" } /rm -f .*99-ubuntu-container-setup/ { print \"off\" } /setup\/(fail2ban|shell-profile|login-messages)\.sh/ { print \"step\" }" "$T/calls" | tr "\n" " ")" = "step on step off step " ] && grep -q "ssh -p 22 me@10.0.0.5" "$T/out"'
 
 #@ ubuntu-container
-reset; pve; run ubuntu-container.sh --defaults $P --docker --tailscale --pnpm --zsh --git-name 'A B' --git-email a@b.c --add-febkosq8-public-ssh-keys --passwordless-sudo --skip firewall --skip fail2ban --cloudflared --latest-git
-expect "exit code 0, the container gets the Docker and Tailscale settings, every chosen extra runs with its options, the note has the key option, and the skipped steps and the temporary sudo rule are absent"; ok "container extras" '[ $rc = 0 ] && grep -q "nesting=1,keyctl=1" "$T/calls" && grep -q "pct set 100 --dev0 /dev/net/tun" "$T/calls" && grep -q "node.sh --defaults --pnpm$" "$T/calls" && grep -q "shell-profile.sh --defaults --default-zsh" "$T/calls" && grep -q "git.sh --defaults --git-name A B --git-email a@b.c" "$T/calls" && grep -q "create-user.sh .* --add-febkosq8-public-ssh-keys --passwordless-sudo$" "$T/calls" && grep -q -e "--add-febkosq8-public-ssh-keys" "$T/note" && ! grep -Eq "firewall.sh|fail2ban.sh|99-ubuntu" "$T/calls" && grep -q tailscale.sh "$T/calls" && grep -q latest-git.sh "$T/calls" && grep -q cloudflared.sh "$T/calls"'
+reset; pve; run ubuntu-container.sh --defaults $P --docker --tailscale --pnpm --zsh --git-name 'A B' --git-email a@b.c --add-febkosq8-public-ssh-keys --passwordless-sudo --skip firewall --skip fail2ban --cloudflared; note_rows; K=github.com/febkosq8/utils-scripts/blob/main/scripts/ssh/ssh-keys.pub
+expect "exit code 0, the container gets the Docker and Tailscale settings, every chosen extra runs with its options, the newest Git comes right before the Git settings, the note has the key option and a link to the file with the keys of Febkosq8, the key file on the host is plain text, the summary has the same text, and the skipped steps and the temporary sudo rule are absent"; ok "container extras" '[ $rc = 0 ] && grep -q "nesting=1,keyctl=1" "$T/calls" && grep -q "pct set 100 --dev0 /dev/net/tun" "$T/calls" && grep -q "node.sh --defaults --pnpm$" "$T/calls" && grep -q "shell-profile.sh --defaults --default-zsh" "$T/calls" && grep -q "git.sh --defaults --git-name A B --git-email a@b.c" "$T/calls" && grep -q "create-user.sh .* --add-febkosq8-public-ssh-keys --passwordless-sudo$" "$T/calls" && grep -q -e "--add-febkosq8-public-ssh-keys" "$T/note" && grep -qxF "Public SSH keys: $T/hostkey.pub, <a href=\"https://$K\">$K</a>" "$T/rows" && grep -q "^  Public SSH keys  *$T/hostkey.pub, $K$" "$T/out" && ! grep -Eq "firewall.sh|fail2ban.sh|99-ubuntu" "$T/calls" && grep -q "tailscale.sh --defaults --tailscale-sign-in-later$" "$T/calls" && [ "$(grep -Eo "setup/[a-z-]+\.sh" "$T/calls" | grep -A1 latest-git | tr "\n" " ")" = "setup/latest-git.sh setup/git.sh " ] && grep -q cloudflared.sh "$T/calls"'
+
+#@ ubuntu-container
+reset; pve; F="$S/to-do-100.sh"; b=; todo() { : > "$T/calls"; PATH="$TESTPATH" dash "$F" > "$T/out" 2>&1 </dev/null; rc=$?; }
+run ubuntu-container.sh --defaults $P --tailscale --tailscale-routes 192.0.2.0/24 --tailscale-exit-node --tailscale-accept-routes; [ $rc = 0 ] && [ "$(mode "$F")" = 0700 ] && grep -qxF "sh $F" "$T/out" && grep -qxF "sh $F" "$(newest "$S" ubuntu-container)" && ! grep -Eq "tailscale up|-- passwd" "$T/calls" || b="$b made,"
+cp "$T/flag.hostname" "$T/name"; echo other > "$T/flag.hostname"; todo; [ $rc = 1 ] && grep -q "ERROR.*now called 'other'" "$T/out" && ! grep -q "pct exec" "$T/calls" || b="$b other container,"
+cp "$T/name" "$T/flag.hostname"; touch "$T/flag.nosign"; todo; [ $rc = 1 ] && grep -qx "pct exec 100 -- passwd me" "$T/calls" && grep -q "Still left: Tailscale sign-in\. .*run: sh $F$" "$T/out" && [ -f "$F" ] || b="$b first run,"
+rm "$T/flag.nosign"; todo; [ $rc = 0 ] && [ "$(at "pct exec 100 -- tailscale up")" -lt "$(at "pct exec 100 -- tailscale set --auto-update=true")" ] && ! grep -qx "pct exec 100 -- passwd me" "$T/calls" && [ ! -e "$F" ] || b="$b second run,"
+for a in --accept-routes=true --advertise-routes=192.0.2.0/24 --advertise-exit-node=true; do [ "$(at "pct exec 100 -- tailscale set $a")" -gt "$(at "pct exec 100 -- tailscale up")" ] || b="$b $a,"; done
+expect "the setup never signs in or asks for a password, and ends with one plain line that runs the to-do script. That script does nothing for a container with another name, goes on after a failed sign-in and says what is left, and does only that the second time, sets the shared networks and the exit node after the sign-in, and removes itself"; ok "container to-do script:$b" '[ -z "$b" ]'
+
+#@ ubuntu-container
+reset; pve; run ubuntu-container.sh --defaults $P --skip firewall --skip shell-profile; b=; grep -Eo "^=== Stage .* ===   Total time: [0-9]+s$|Step [0-9] of [0-9]: [^.]*\. Total time: [0-9]+s\.$|This stage has nothing to run\.$|There is nothing to ask in this run\.$" "$T/out" | sed "s/^=== Stage \(.*\) ===.*/\1/; s/Step \(.*\)\. Total time.*/\1/" | paste -sd "|" - > "$T/a1"
+echo "1 of 7: Checks|2 of 7: Questions|There is nothing to ask in this run.|3 of 7: Create the container|1 of 5: template|2 of 5: container 100|3 of 5: container start|4 of 5: network|5 of 5: curl install|4 of 7: System and user|1 of 2: base-system|2 of 2: create-user|5 of 7: Network and security|1 of 2: harden-ssh|2 of 2: fail2ban|6 of 7: Tools|This stage has nothing to run.|7 of 7: Finish|1 of 5: login-messages|2 of 5: quiet-messages|3 of 5: auto-updates|4 of 5: full-update|5 of 5: to-do script" > "$T/want"
+[ $rc = 0 ] && diff "$T/want" "$T/a1" >> "$T/out" || b="$b stages,"; [ "$(grep -Ec "Stage [1-7] of 7: .* \([0-9]+s\) finished\. Total time: [0-9]+s\.$" "$T/out")" = 6 ] || b="$b ends,"; [ "$(grep -B9 "is ready at" "$T/out" | grep -Ec "^  ([1-7] [A-Z][a-z ]*|Total) +[0-9]+s$")" = 8 ] || b="$b table,"
+expect "exit code 0, all 7 stages in order, with a count of only the steps that run when two are skipped, a line for a stage without steps or questions, an end line for the 6 other stages, and a table with 7 times and the total right before the ready line"; ok "container stages:$b" '[ -z "$b" ]'
+
+#@ ubuntu-container
+# The status line, in a terminal of 40 rows and 100 columns. $T/a1 is what scrolls: the output without the status line.
+b=; for f in done failed; do
+    reset; pve; fake sleep 'echo x >> "$TD/naps"; exec '"$SLEEP"' 0.25'; : > "$T/naps"; [ $f = done ] || touch "$T/flag.fail.firewall.sh"
+    typed ubuntu-container.sh '' --defaults $P; n=$(wc -l < "$T/naps"); L=$(newest "$S" ubuntu-container); E=$(printf '\033')
+    [ "$rc" = "$([ $f = done ] && echo 0 || echo 1)" ] || b="$b $f: exit code $rc,"
+    grep -Eq "$E\\[40;1H$E\\[2K Stage 5 of 7: Network and security \\([0-9]+s\\) \\| Step 2 of 3: firewall \\| Total [0-9]+s${E}8" "$T/out" || b="$b $f: no status line,"
+    sed "s/${E}7$E\\[40;1H$E\\[2K[^$E]*${E}8//g" "$T/out" > "$T/a1"
+    [ "$(grep -o "=== Stage.*===.*" "$T/a1" | tr -d '\r' | paste -sd "|" -)" = "=== Stage 1 of 7: Checks ===|=== Stage 2 of 7: Questions ===" ] && ! grep -Eq "Step [0-9] of|Stage [0-9] of 7: .*(finished|\\|)" "$T/a1" || b="$b $f: stage lines on the screen,"
+    grep -q "'firewall' failed after '\|'firewall' finished in '" "$T/a1" || b="$b $f: no result,"
+    ! grep -q "$E" "$L" && grep -q "=== Stage 5 of 7: .*Total time: " "$L" && grep -q "Step 2 of 3: firewall\. Total time: " "$L" && grep -q "Stage 4 of 7: .*s) finished\." "$L" || b="$b $f: state file,"
+    [ "$(tr '\033' '\n' < "$T/out" | grep -E "^\[([0-9]+;[0-9]+)?r" | tail -1 | cut -c1-2)" = "[r" ] || b="$b $f: region left,"
+    "$SLEEP" 0.6; [ "$(wc -l < "$T/naps")" = "$n" ] || b="$b $f: loop left,"
+done
+expect "after a good and a failed run: the status line was on the last row, the scrolled text has the results but no stage or step line, the state file has them all and no escape codes, the whole screen scrolls again, and no loop is left"; ok "container status line:$b" '[ -z "$b" ]'
 
 #@ ubuntu-container
 for a in "--defaults --user me" "--defaults --user me --add-file-public-ssh-keys $T/hostkey.pub --id 101" "--user me --add-file-public-ssh-keys $T/hostkey.pub --cores badinput"; do reset; pve; run ubuntu-container.sh $a; expect "exit code 1, and no container is made"; ok "container refuses: $a" '[ $rc = 1 ] && ! grep -q "pct create" "$T/calls"'; done
@@ -379,6 +551,23 @@ expect "the state folder has mode 0700 and the file 0600"; ok "state: folder 070
 expect "every line on the screen is also in the state file"; ok "state: holds every line shown on screen" '(while IFS= read -r l; do grep -Fqx -- "$l" "$L" || exit 1; done < "$T/out")'
 expect "no DEBUG line on the screen, and at least one in the state file"; ok "DEBUG only in the state file without --verbose" '! grep -q "\[DEBUG\]" "$T/out" && grep -q "\[DEBUG\] \[firewall\]" "$L"'
 
+#@ common firewall
+# Links planted in the user's folder must not lead anywhere, so all that writes there must run as that user.
+reset; U="$T/root/home/me/.local/state/febkosq8-utils-scripts"; mkdir -p "$U"; echo keep > "$T/victim"; now=$(date +%s)
+for i in 0 1 2; do mk_link "$U/firewall-$(stamp_at $((now+i))).log"; done; SUDO_USER=me run firewall.sh; L=$(for f in "$U"/firewall-*.log; do [ -L "$f" ] || echo "$f"; done)
+expect "exit code 0, a whole state file with mode 0600 in the home folder of me, nothing in root's, the file behind the planted links is unchanged, and the folder, the file and the copy are made as me"; ok "state: a sudo run writes as the user who called sudo" '[ $rc = 0 ] && [ -f "$L" ] && [ ! -L "$L" ] && [ "$(mode "$L")" = 0600 ] && grep -q "^Exit code: 0$" "$L" && grep -q "\[DEBUG\] \[firewall\]" "$L" && [ ! -e "$S" ] && [ "$(cat "$T/victim")" = keep ] && [ "$(sed -n "s/^setpriv --reuid 1 --regid 1 --init-groups -- \([a-z]*\) .*/\1/p" "$T/calls" | sort -u | tr "\n" " ")" = "mkdir sh tee " ]'
+
+#@ common firewall
+# The first folder belongs to the user of this test. A fake ls makes root the owner of the others: safe, and open to everyone.
+reset; rm -rf "$T/d"; mkdir "$T/d"; run firewall.sh --state-dir "$T/d"; one=$rc; grep -o '^setpriv .* -- [a-z]*' "$T/calls" | sed 's/.* //' | sort -u | paste -sd ' ' - > "$T/a1"
+for i in drwxr-xr-x drwxrwxrwx; do : > "$T/calls"; fake ls "case \$1 in -nd) echo '$i 2 0 0 0 x';; *) exec \$STORE/tools/ls \"\$@\";; esac"; run firewall.sh --state-dir "$T/d"; one=$one$rc; echo "$(grep -c setpriv "$T/calls") $(grep -c '^ufw ' "$T/calls" | sed 's/[1-9][0-9]*/some/')" >> "$T/a1"; done
+expect "a folder of a user is written as that user, one only root can change as root, and one that others can change is refused with exit code 1 and the reason before UFW is called"; ok "--state-dir: root writes nothing in a folder of someone else" '[ $one = 001 ] && [ "$(paste -sd "|" "$T/a1")" = "mkdir sh tee|0 some|0 0" ] && grep -q "\[ERROR\] \[core\] Root does not write state files to .*Other users can change " "$T/out"'
+
+#@ common create-user
+# The key as the value of a wrong option, as an option of its own, and as the state folder.
+reset; rm -f "$T/k2" "$T/k2.pub"; ssh-keygen -q -t ed25519 -N '' -C mine -f "$T/k2"; k=$(cat "$T/k2"); run create-user.sh --user "$k"; one=$rc; grep -h '^Args: ' "$S"/create-user-*.log > "$T/a1"; run create-user.sh --user me "$k"; one=$one$rc; cat "$T/out" >> "$T/a1"; run create-user.sh --user me --state-dir "$(sed 1d "$T/k2")"; one=$one$rc
+expect "exit code 1 for all three, the first state file has a mask in place of the key, and no line of the key is on the screen or in a state file"; ok "a private key in the wrong option is shown nowhere" '[ $one = 111 ] && [ "$(head -1 "$T/a1")" = "Args: --user [has a line break]" ] && ! grep -rqFf "$T/k2" "$T/out" "$T/a1" "$S"'
+
 #@ common questions keys
 # One awk reads the shared files, then all scripts. It prints the number of scripts with the loader block, then
 # each script with another loader block and each function of a shared file that is written again somewhere.
@@ -389,14 +578,14 @@ reset; read -r n b <<< "$(cd "$SRC" && awk '
     x { c = c $0 "\n" }
     /^# <--Febkosq8 loader - end-->$/ { x = 0 }
     /^[a-z_0-9]+\(\)/ { name = $0; sub(/\(.*/, "", name); if (name in shared) bad = bad " " file ":" name; if (file ~ /^shared/) shared[name] = 1 }
-    END { file_end(); print n + 0 bad }' shared/*.sh ./*.sh ubuntu/*.sh proxmox/*.sh)"
+    END { file_end(); print n + 0 bad }' shared/*.sh ./*.sh proxmox/*.sh)"
 expect "18 scripts have the loader block, all the same, and no function of a shared file is written a second time"; ok "common: one loader block in all 18 scripts, and no copies of shared functions: $b" '[ -z "$b" ] && [ "$n" = 18 ]'
 
 #@ base-system
-reset; fake apt-get 'echo "apt-get said $*"'; run base-system.sh --timezone Europe/London; L="$S/$(readlink "$S/base-system-latest.log")"; expect "exit code 0, the apt-get update text is on the screen and in the state file, and the install text is in the state file"; ok "state: command output copied" '[ $rc = 0 ] && grep -q "^apt-get said .* update$" "$T/out" && grep -q "^apt-get said .* update$" "$L" && grep -q "^apt-get said .* install -y " "$L"'
+reset; fake apt-get 'echo "apt-get said $*"'; run base-system.sh --timezone Europe/London; L=$(newest "$S" base-system); expect "exit code 0, the apt-get update text is on the screen and in the state file, and the install text is in the state file"; ok "state: command output copied" '[ $rc = 0 ] && grep -q "^apt-get said .* update$" "$T/out" && grep -q "^apt-get said .* update$" "$L" && grep -q "^apt-get said .* install -y " "$L"'
 
 #@ firewall
-reset; run firewall.sh --firewall-interface nope; L="$S/$(readlink "$S/firewall-latest.log")"; expect "exit code 1, 1 state file with exit code 1 and the error about interface nope, and the failure line is in the file and last on the screen"; ok "state: failed run records the code" '[ $rc = 1 ] && [ "$(logs "$S" firewall)" = 1 ] && grep -q "^Exit code: 1$" "$L" && grep -Eq "\[ERROR\] \[firewall\] .*nope" "$L" && grep -Eq "\[ERROR\] \[core\] Failed after [0-9]+s, exit code 1\.$" "$L" && tail -1 "$T/out" | grep -Eq "\[ERROR\] \[core\] Failed after [0-9]+s, exit code 1\.$"'
+reset; run firewall.sh --firewall-interface nope; L=$(newest "$S" firewall); expect "exit code 1, 1 state file with exit code 1 and the error about interface nope, and the failure line is in the file and last on the screen"; ok "state: failed run records the code" '[ $rc = 1 ] && [ "$(logs "$S" firewall)" = 1 ] && grep -q "^Exit code: 1$" "$L" && grep -Eq "\[ERROR\] \[firewall\] .*nope" "$L" && grep -Eq "\[ERROR\] \[core\] Failed after .[0-9]+s., exit code .1.\.$" "$L" && tail -1 "$T/out" | grep -Eq "\[ERROR\] \[core\] Failed after .[0-9]+s., exit code .1.\.$"'
 
 #@ git
 reset; env -u SUDO_USER PATH="$TESTPATH" HOME="$T/root/home/me" dash "$T/scripts/git.sh" --git-name x >"$T/so" 2>"$T/se" </dev/null; expect "the ERROR line is only on the error output, and the INFO lines are only on the normal output"; ok "ERROR on stderr, the rest on stdout" 'grep -q "\[ERROR\] \[git\] Give your email" "$T/se" && ! grep -q "\[ERROR\]" "$T/so" && grep -q "\[INFO\] \[core\] State file" "$T/so" && ! grep -q "\[INFO\]" "$T/se"'
@@ -415,10 +604,10 @@ for n in auto-updates base-system cloudflared create-user docker fail2ban firewa
 expect "exit code 0 and a usage line from all 18 scripts, no state file, and no system command is called"; ok "--help on every script changes nothing:$b" '[ -z "$b" ] && [ ! -e "$S" ] && [ ! -e "$T/xdg" ] && [ ! -s "$T/calls" ]'
 
 #@ firewall
-reset; run firewall.sh --state-dir "$T/mystate"; expect "exit code 0, 1 state file and the latest link in the given folder with mode 0700, the output shows that path, and nothing is in the default folder"; ok "--state-dir puts the file there" '[ $rc = 0 ] && grep -Eq "^State file : $T/mystate/firewall-$NAMEPAT$" "$T/out" && [ -f "$(sed -n "s/^State file : //p" "$T/out")" ] && [ "$(logs "$T/mystate" firewall)" = 1 ] && [ -L "$T/mystate/firewall-latest.log" ] && [ ! -e "$S" ] && [ "$(mode "$T/mystate")" = 0700 ] && grep -q "State file: $T/mystate/firewall-" "$T/out"'
+reset; run firewall.sh --state-dir "$T/mystate"; expect "exit code 0, 1 state file and nothing else in the given folder with mode 0700, the output shows that path, and nothing is in the default folder"; ok "--state-dir puts the file there" '[ $rc = 0 ] && grep -Eq "^State file : $T/mystate/firewall-$NAMEPAT$" "$T/out" && [ -f "$(sed -n "s/^State file : //p" "$T/out")" ] && [ "$(logs "$T/mystate" firewall)" = 1 ] && [ "$(ls "$T/mystate" | wc -l)" -eq 1 ] && [ ! -e "$S" ] && [ "$(mode "$T/mystate")" = 0700 ] && grep -q "State file: $T/mystate/firewall-" "$T/out"'
 
 #@ firewall
-reset; run firewall.sh --no-state-file; expect "exit code 0, the head says none, the next line says the run is not saved, the last line has the run time, and there is no state file or folder"; ok "--no-state-file leaves nothing" '[ $rc = 0 ] && grep -A1 -x "State file : none" "$T/out" | tail -1 | grep -Eq "^\[$TIMEPAT\] \[INFO\] \[core\] This run is not saved to a local state file\.$" && tail -1 "$T/out" | grep -Eq "\[SUCCESS\] \[core\] Finished in [0-9]+s\.$" && [ ! -e "$S" ] && [ ! -e "$T/xdg" ]'
+reset; run firewall.sh --no-state-file; expect "exit code 0, the head says none, the next line says the run is not saved, the last line has the run time, and there is no state file or folder"; ok "--no-state-file leaves nothing" '[ $rc = 0 ] && grep -A1 -x "State file : none" "$T/out" | tail -1 | grep -Eq "^\[$TIMEPAT\] \[INFO\] \[core\] This run is not saved to a local state file\.$" && tail -1 "$T/out" | grep -Eq "\[SUCCESS\] \[core\] Finished in .[0-9]+s.\.$" && [ ! -e "$S" ] && [ ! -e "$T/xdg" ]'
 rm -rf "$T/d"; run firewall.sh --no-state-file --state-dir "$T/d"; one=$rc$(grep -c "\[ERROR\]" "$T/out"); : > "$T/calls"; run firewall.sh --state-dir "$T/d" --no-state-file
 expect "exit code 1 and one error in both orders, no folder is made, and no system command is called"; ok "--no-state-file with --state-dir is refused" '[ $one$rc = 111 ] && grep -q "\[ERROR\] \[core\] --no-state-file and --state-dir cannot be used together" "$T/out" && [ ! -e "$T/d" ] && [ ! -e "$S" ] && [ ! -s "$T/calls" ]'
 run firewall.sh --firewall-allow-ports --no-state-file; expect "exit code 1, and there is a state file, as the text is the value of another option here"; ok "--no-state-file as a value is not the switch" '[ $rc = 1 ] && [ "$(logs "$S" firewall)" = 1 ]'
@@ -426,7 +615,7 @@ run firewall.sh --firewall-allow-ports --no-state-file; expect "exit code 1, and
 #@ auto-updates base-system cloudflared create-user docker fail2ban firewall git harden-ssh latest-git login-messages node quiet-messages remote-desktop shell-profile tailscale ubuntu-container vscode
 reset; b=
 for n in auto-updates base-system cloudflared create-user docker fail2ban firewall git harden-ssh latest-git login-messages node quiet-messages remote-desktop shell-profile tailscale ubuntu-container vscode; do
-  run $n.sh --no-state-file --wrong; [ $rc = 1 ] && grep -q "Unknown option: --wrong" "$T/out" && tail -1 "$T/out" | grep -Eq "\[ERROR\] \[core\] Failed after [0-9]+s, exit code 1\.$" || b="$b $n"; done
+  run $n.sh --no-state-file --wrong; [ $rc = 1 ] && grep -q "Unknown option: '--wrong" "$T/out" && tail -1 "$T/out" | grep -Eq "\[ERROR\] \[core\] Failed after '[0-9]+s', exit code '1'\.$" || b="$b $n"; done
 expect "all 18 scripts take the switch, refuse only the wrong option next to it, end with the failure line, and leave no state file or folder"; ok "--no-state-file on every script, in a failed run:$b" '[ -z "$b" ] && [ ! -e "$S" ] && [ ! -e "$T/xdg" ]'
 
 #@ git
@@ -438,7 +627,7 @@ expect "exit code 1, no line of the key is on the screen, and there is no state 
 
 #@ ubuntu-container
 reset; pve; run ubuntu-container.sh --defaults $P $O --no-state-file; note_rows
-expect "exit code 0, all 9 root steps and 3 user steps get the switch, the command in the note has it, the note names no log files, and nothing is left on the host"; ok "container: --no-state-file goes to every step" '[ $rc = 0 ] && [ "$(grep -c "setup/.*\.sh .*--no-state-file$" "$T/calls")" = 12 ] && [ "$(grep -c "setup/.*\.sh" "$T/calls")" = 12 ] && note_args | grep -qx "<--no-state-file>" && grep -qx "On the host: <samp>none</samp>" "$T/rows" && grep -qx "In the container: <samp>none</samp>" "$T/rows" && [ ! -e "$S" ] && [ ! -e "$T/xdg" ]'
+expect "exit code 0, all 10 root steps and 3 user steps get the switch, the command in the note has it, the note names no log files, nothing is left on the host, and the to-do list has a plain command in place of a file"; ok "container: --no-state-file goes to every step" '[ $rc = 0 ] && grep -qx "pct exec 100 -- passwd me" "$T/out" && ! grep -q "to-do-100" "$T/out" && [ "$(grep -c "setup/.*\.sh .*--no-state-file$" "$T/calls")" = 13 ] && [ "$(grep -c "setup/.*\.sh" "$T/calls")" = 13 ] && note_args | grep -qx "<--no-state-file>" && grep -qx "On the host: <samp>none</samp>" "$T/rows" && grep -qx "In the container: <samp>none</samp>" "$T/rows" && [ ! -e "$S" ] && [ ! -e "$T/xdg" ]'
 
 #@ firewall
 reset; : > "$T/notadir"; run firewall.sh --state-dir "$T/notadir/x"; expect "exit code 1, an error that it cannot write there, and ufw is never called"; ok "--state-dir that cannot be written fails" '[ $rc = 1 ] && grep -Eq "\[ERROR\] \[core\] Cannot write state files to " "$T/out" && ! grep -q "ufw " "$T/calls"'
@@ -453,13 +642,13 @@ for i in 1 2 3; do env -u SUDO_USER PATH="$TESTPATH" HOME="$T/root/home/me" dash
 expect "3 state files, each with 1 exit code line and mode 0600"; ok "E three at once: 3 files, 1 footer each, all 0600" '[ "$(logs "$T/d" git)" = 3 ] && [ "$(grep -c "^Exit code: " "$T"/d/git-[0-9]*.log | grep -c ":1$")" = 3 ] && [ "$(for f in "$T"/d/git-[0-9]*.log; do mode "$f"; done | sort -u)" = 0600 ]'
 
 #@ git
-k=link; reset; own_fakes; rm "$T/bin/sleep"; rm -rf "$T/d" "$T/missing"; mkdir "$T/d"; echo keep > "$T/victim"; block mk_$k; before=$(ls "$T/d"); run $G --state-dir "$T/d"; new=$(readlink "$T/d/git-latest.log")
+k=link; reset; own_fakes; rm "$T/bin/sleep"; rm -rf "$T/d" "$T/missing"; mkdir "$T/d"; echo keep > "$T/victim"; block mk_$k; before=$(ls "$T/d"); run $G --state-dir "$T/d"; new=$(for f in "$T"/d/git-*.log; do [ -L "$f" ] || echo "${f##*/}"; done)
 expect "exit code 0, the file behind the link is unchanged, and the state file is a real file with a name that was free"; ok "E name taken by $k: untouched, next second used" '[ $rc = 0 ] && [ "$(cat "$T/victim")" = keep ] && [ ! -e "$T/missing" ] && [ -f "$T/d/$new" ] && [ ! -L "$T/d/$new" ] && ! echo "$before" | grep -Fqx "$new"'
 
 #@ ubuntu-container
 reset; pve; printf '%s\n' "$PUBKEY" > "$T/github"; run ubuntu-container.sh --defaults --user me --github-user https://github.com/some-name/ --add-github-user-public-ssh-keys $O --state-dir "$T/c s"
 expect "exit code 0, the container gets the GitHub key, GitHub is read once, create-user copies the keys of root, harden-ssh runs, and the note has the account name"; ok "container GitHub keys: passed on, read once, in the note" '[ $rc = 0 ] && [ "$(cut -d" " -f1,2 "$T/ctkeys")" = "$(echo "$PUBKEY" | cut -d" " -f1,2)" ] && [ "$(grep -c "^https://github.com/some-name.keys$" "$T/calls")" = 1 ] && grep -q "create-user.sh --defaults --user me --add-user-public-ssh-keys root --state-dir $T/c s$" "$T/calls" && grep -q harden-ssh.sh "$T/calls" && note_args | paste -sd " " - | grep -q "<--github-user> <some-name> <--add-github-user-public-ssh-keys>"'
-expect "exit code 0, all 9 root steps get the state folder, and the 3 user steps run without it"; ok "D root steps get --state-dir, user steps do not" '[ $rc = 0 ] && [ "$(grep -c "setup/.*--state-dir $T/c s" "$T/calls")" = 9 ] && [ "$(grep -Ec "setup/(shell-profile|git|node)\.sh" "$T/calls")" = 3 ] && ! grep -E "setup/(shell-profile|git|node)\.sh" "$T/calls" | grep -q state-dir'
+expect "exit code 0, all 10 root steps get the state folder, and the 3 user steps run without it"; ok "D root steps get --state-dir, user steps do not" '[ $rc = 0 ] && [ "$(grep -c "setup/.*--state-dir $T/c s" "$T/calls")" = 10 ] && [ "$(grep -Ec "setup/(shell-profile|git|node)\.sh" "$T/calls")" = 3 ] && ! grep -E "setup/(shell-profile|git|node)\.sh" "$T/calls" | grep -q state-dir'
 
 #@ base-system
 reset; own_fakes; rm -f "$T/bin"/*; : > "$T/out"
@@ -474,9 +663,15 @@ expect "the SSH rule for eth0 is for TCP port 22, and the firewall service is en
 
 #@ harden-ssh
 reset; run harden-ssh.sh --ssh-port 2222 --user me
-b=; for l in 'PermitRootLogin no' 'PermitEmptyPasswords no' 'PubkeyAuthentication yes' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'X11Forwarding no' 'MaxAuthTries 3' 'AllowUsers me'; do grep -qx "$l" "$C" || b="$b, $l"; done
-expect "all 8 login limits are in the settings file, such as no root login and no passwords"; ok "harden sets every option. Missing: ${b#, }" '[ -z "$b" ]'
+b=; for l in 'PermitRootLogin no' 'PermitEmptyPasswords no' 'PubkeyAuthentication yes' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'DisableForwarding no' 'X11Forwarding no' 'MaxAuthTries 3' 'AllowUsers me'; do grep -qx "$l" "$C" || b="$b, $l"; done
+expect "all 9 login limits are in the settings file, such as no root login and no passwords"; ok "harden sets every option. Missing: ${b#, }" '[ -z "$b" ]'
 expect "the real sshd finds no error in the settings"; ok "sshd accepts the file harden writes" '"$STORE/bin/sshd" -t'
+
+#@ harden-ssh
+reset; limits() { run harden-ssh.sh --ssh-port 2222 --user me "$@"; echo "$rc $(grep -E "^(DisableForwarding|X11Forwarding|MaxAuthTries) " "$C" | cut -d" " -f2 | paste -sd , -)"; }
+{ limits --ssh-max-login-tries 10 --ssh-block-forwarding; limits --ssh-allow-x11-forwarding; limits; for a in "--ssh-max-login-tries 0" "--ssh-max-login-tries 11" "--ssh-block-forwarding --ssh-allow-x11-forwarding"; do limits $a; done; } > "$T/a1"
+printf '%s\n' '0 yes,no,10' '0 no,yes,3' '0 no,no,3' '1 no,no,3' '1 no,no,3' '1 no,no,3' > "$T/want"
+expect "each flag sets its own value, a rerun without them goes back to the defaults, and 0 tries, 11 tries and both forwarding flags together are refused with the old settings kept"; ok "tries and forwarding flags" 'diff "$T/want" "$T/a1" >> "$T/out" && grep -q "ERROR.*cannot be used with --ssh-allow-x11-forwarding" "$T/out"'
 
 #@ harden-ssh
 for l in 'PermitRootLogin yes' 'PasswordAuthentication yes' 'KbdInteractiveAuthentication yes'; do
@@ -498,13 +693,16 @@ fake passwd 'echo "$2 P x"'; run harden-ssh.sh --ssh-port 2222 --user me --ssh-a
 expect "exit code 1 and no new settings for me or root with neither a key nor a password, also when root has a key that only shows a message. With a password and the flag, me is accepted"; ok "login flags: nobody is locked out:$b" '[ -z "$b" ]'
 
 #@ ubuntu-container
-reset; pve; run ubuntu-container.sh --defaults $P --dns 1.1.1.1 --firewall-allow-ports 80,51820/udp --fail2ban-never-ban 10.0.0.0/8 --fail2ban-never-ban fd00::1 --auto-updates-reboot-at 03:30 --docker --docker-without-sudo --pnpm --node-version 'lts/*' --git-name A --git-email a@b.c --git-use-github-ssh; note_rows; note_args > "$T/a1"; b=
-for a in 'pct create .* --nameserver 1.1.1.1' 'firewall.sh --defaults --firewall-allow-ports 80,51820/udp$' 'fail2ban.sh --defaults --fail2ban-never-ban 10.0.0.0/8 --fail2ban-never-ban fd00::1$' 'auto-updates.sh --defaults --auto-updates-reboot-at 03:30$' 'docker.sh --defaults --user me$' 'node.sh --defaults --node-version lts/[*] --pnpm$' 'git.sh --defaults --git-name A --git-email a@b.c --git-use-github-ssh$'; do grep -q -e "$a" "$T/calls" || b="$b $a,"; done
-for a in 'DNS server:1.1.1.1' 'Open ports:80, 51820/udp' 'Never banned:10.0.0.0/8, fd00::1' 'Restart time:03:30' 'Docker no sudo:me' 'Node.js version:lts/*' 'GitHub over SSH:yes'; do grep -qxF "${a%%:*}: ${a#*:}" "$T/rows" && grep -qxF "$(printf '  %-16s %s' "${a%%:*}" "${a#*:}")" "$T/out" || b="$b $a,"; done
-for a in --dns --firewall-allow-ports --fail2ban-never-ban --auto-updates-reboot-at --docker-without-sudo --node-version --git-use-github-ssh; do grep -qxF -e "<$a>" "$T/a1" || b="$b $a,"; done
-expect "exit code 0, each step and pct create gets its value, and the summary, the note and its command show all seven"; ok "container options for the steps: passed on and shown. Missing:$b" '[ $rc = 0 ] && [ -z "$b" ]'
-: > "$T/calls"; b=; for a in --docker-without-sudo "--node-version 24" --git-use-github-ssh "--firewall-allow-ports 80 --skip firewall" "--fail2ban-never-ban 1.2.3.4 --skip fail2ban" "--auto-updates-reboot-at 03:30 --skip auto-updates" "--dns abc" "--firewall-allow-ports 80,0" "--fail2ban-never-ban abc" "--auto-updates-reboot-at 25:00" "--node --node-version abc"; do run ubuntu-container.sh --defaults $P $a; [ $rc = 1 ] && grep -Eq -e "ERROR.*(${a%% *} needs|Not an? )" "$T/out" && ! grep -q "pct create" "$T/calls" || b="$b $a,"; done
-expect "exit code 1, an error and no container, for each of 6 options without their step and 5 bad values"; ok "container options for the steps: refused when they cannot work:$b" '[ -z "$b" ]'
+reset; pve; run ubuntu-container.sh --defaults $P --dns 1.1.1.1 --firewall-allow-ports 80,51820/udp --fail2ban-never-ban 10.0.0.0/8 --fail2ban-never-ban fd00::1 --fail2ban-ban-after-failed-logins 5 --fail2ban-ban-duration 7d --firewall-interface eth0 --firewall-forward-tailscale --ssh-max-login-tries 5 --ssh-allow-x11-forwarding --tailscale --tailscale-routes 192.0.2.0/24 --auto-updates-reboot-at 04:30 --docker --docker-without-sudo --pnpm --node-version 'lts/*' --git-name A --git-email a@b.c --git-use-github-ssh; note_rows; note_args > "$T/a1"; b=
+for a in 'pct create .* --nameserver 1.1.1.1' 'harden-ssh.sh --defaults --ssh-port 22 --user me --ssh-max-login-tries 5 --ssh-allow-x11-forwarding$' 'tailscale.sh --defaults --tailscale-routes 192.0.2.0/24 --tailscale-sign-in-later$' 'firewall.sh --defaults --firewall-allow-ports 80,51820/udp --firewall-interface eth0 --firewall-forward-tailscale$' 'fail2ban.sh --defaults --fail2ban-ban-after-failed-logins 5 --fail2ban-ban-duration 7d --fail2ban-never-ban 10.0.0.0/8 --fail2ban-never-ban fd00::1$' 'auto-updates.sh --defaults --auto-updates-reboot-at 04:30$' 'docker.sh --defaults --user me$' 'node.sh --defaults --node-version lts/[*] --pnpm$' 'git.sh --defaults --git-name A --git-email a@b.c --git-use-github-ssh$'; do grep -q -e "$a" "$T/calls" || b="$b $a,"; done
+for a in 'DNS server:1.1.1.1' 'Open ports:80, 51820/udp' 'Never banned:10.0.0.0/8, fd00::1' 'Update restart:at 04:30, when an update needs it' 'Login tries:5' 'X11 forwarding:yes' 'SSH allowed on:eth0' 'Main network:open to Tailscale devices' 'Ban after:5 failed logins' 'Ban time:7d' 'Shared networks:192.0.2.0/24' 'Docker no sudo:me' 'Node.js version:lts/*' 'GitHub over SSH:yes'; do grep -qxF "${a%%:*}: ${a#*:}" "$T/rows" && grep -qxF "$(printf '  %-16s %s' "${a%%:*}" "${a#*:}")" "$T/out" || b="$b $a,"; done
+for a in --dns --firewall-allow-ports --firewall-interface --firewall-forward-tailscale --fail2ban-never-ban --fail2ban-ban-after-failed-logins --fail2ban-ban-duration --ssh-max-login-tries --ssh-allow-x11-forwarding --tailscale-routes --auto-updates-reboot-at --docker-without-sudo --node-version --git-use-github-ssh; do grep -qxF -e "<$a>" "$T/a1" || b="$b $a,"; done
+expect "exit code 0, each step and pct create gets its value, and the summary, the note and its command show them all"; ok "container options for the steps: passed on and shown. Missing:$b" '[ $rc = 0 ] && [ -z "$b" ]'
+: > "$T/calls"; b=; for a in --docker-without-sudo "--node-version 24" --git-use-github-ssh "--firewall-allow-ports 80 --skip firewall" "--fail2ban-never-ban 1.2.3.4 --skip fail2ban" "--auto-updates-reboot-at 04:30 --skip auto-updates" "--tailscale-routes 192.0.2.0/24" "--dns abc" "--firewall-allow-ports 80,0" "--fail2ban-never-ban abc" "--auto-updates-reboot-at 25:00" "--auto-updates-reboot-after 0" "--node --node-version abc" "--tailscale --firewall-interface tailscale0"; do run ubuntu-container.sh --defaults $P $a; [ $rc = 1 ] && grep -Eq -e "ERROR.*(${a%% *} needs|Not an? |SSH must stay open)" "$T/out" && ! grep -q "pct create" "$T/calls" || b="$b $a,"; done
+expect "exit code 1, an error and no container, for each of 7 options without their step, 6 bad values, and a firewall that would close SSH on the main network"; ok "container options for the steps: refused when they cannot work:$b" '[ -z "$b" ]'
+: > "$T/calls"; b=; for a in "--auto-updates-reboot-at 04:30 --auto-updates-reboot-after 30" "--auto-updates-reboot-after 30 --auto-updates-no-reboot" "--auto-updates-reboot-at 04:30 --auto-updates-no-reboot"; do run ubuntu-container.sh --defaults $P $a; [ $rc = 1 ] && grep -q "ERROR.*cannot be used together" "$T/out" && ! grep -q "pct create" "$T/calls" || b="$b $a,"; done
+reset; pve; run ubuntu-container.sh --defaults $P --auto-updates-reboot-after 30; note_rows; note_args > "$T/a1"
+expect "exit code 1 and no container for two restart options together. Alone, the minutes reach the step, the summary, the note and its command"; ok "container restart options: only one, and the minutes are passed on:$b" '[ -z "$b" ] && [ $rc = 0 ] && grep -q "auto-updates.sh --defaults --auto-updates-reboot-after 30$" "$T/calls" && grep -qxF "Update restart: 30 minutes after an update that needs it" "$T/rows" && grep -q "Update restart  *30 minutes after an update that needs it$" "$T/out" && grep -qxF -e "<--auto-updates-reboot-after>" "$T/a1" && grep -qxF "<30>" "$T/a1"'
 
 #@ create-user ubuntu-container
 # An account named for Git must never let its owner log in.
@@ -517,13 +715,13 @@ expect "the container is made with that name in Git and no login key, and exit c
 #@ git
 reset; printf '{"login":"octocat","id":583231,"name":"The Octocat","email":null}' > "$T/flag.profile"; gitconf() { HOME=$T/root/home/me git config --global "$1"; }
 run git.sh --defaults --github-user https://github.com/octocat; one="$rc $(gitconf user.name) $(gitconf user.email)"; run git.sh --defaults --github-user octocat --git-name Al; one="$one, $rc $(gitconf user.name)"
-rm "$T/flag.profile"; run git.sh --defaults --github-user octocat; expect "Git gets the public name and the noreply address, a given name wins, and exit code 1 with the old settings kept when GitHub cannot be read"; ok "git: name and email from the GitHub user" '[ "$one, $rc" = "0 The Octocat 583231+octocat@users.noreply.github.com, 0 Al, 1" ] && [ "$(gitconf user.name)" = Al ] && grep -q "ERROR.*Git name and email from github.com/octocat" "$T/out"'
+rm "$T/flag.profile"; run git.sh --defaults --github-user octocat; expect "Git gets the public name and the noreply address, a given name wins, and exit code 1 with the old settings kept when GitHub cannot be read"; ok "git: name and email from the GitHub user" '[ "$one, $rc" = "0 The Octocat 583231+octocat@users.noreply.github.com, 0 Al, 1" ] && [ "$(gitconf user.name)" = Al ] && grep -q "ERROR.*Git name and email from .github.com/octocat" "$T/out"'
 
 #@ ubuntu-container
 reset; pve; run ubuntu-container.sh --defaults $P --ssh-allow-root-login --ssh-allow-password-login --passwordless-sudo; note_rows; note_args > "$T/a1"; one=$rc
-expect "exit code 0, harden-ssh gets both flags, the note and its command show them, and the output says that me and root still need a password"; ok "container login flags: passed on and shown" '[ $rc = 0 ] && grep -q "harden-ssh.sh --defaults --ssh-port 22 --user me --ssh-allow-root-login --ssh-allow-password-login$" "$T/calls" && grep -qx "Root login: with a key or a password" "$T/rows" && grep -qx "Password login: yes" "$T/rows" && grep -qx -e "<--ssh-allow-root-login>" "$T/a1" && grep -qx -e "<--ssh-allow-password-login>" "$T/a1" && grep -q "me has no password, so password logins will not work" "$T/out" && grep -q "pct exec 100 -- passwd root" "$T/out"'
-: > "$T/calls"; b=; for a in "$P --ssh-allow-password-login --skip harden-ssh" "--user me --add-febkosq8-public-ssh-keys --ssh-allow-root-login"; do run ubuntu-container.sh --defaults $a; [ $rc = 1 ] && grep -Eq "ERROR.*(need the harden-ssh step|root needs an SSH key)" "$T/out" && ! grep -q "pct create" "$T/calls" || b="$b $a,"; done
-expect "exit code 1 and no container, for a flag without the harden-ssh step and for root login when root gets no key"; ok "container login flags: refused when they cannot work:$b" '[ -z "$b" ]'
+expect "exit code 0, harden-ssh gets both flags, the note and its command show them, and the to-do list has a password for me and for root"; ok "container login flags: passed on and shown" '[ $rc = 0 ] && grep -q "harden-ssh.sh --defaults --ssh-port 22 --user me --ssh-allow-root-login --ssh-allow-password-login$" "$T/calls" && grep -qx "Root login: with a key or a password" "$T/rows" && grep -qx "Password login: yes" "$T/rows" && grep -qx -e "<--ssh-allow-root-login>" "$T/a1" && grep -qx -e "<--ssh-allow-password-login>" "$T/a1" && grep -q "^  1\. Choose a password for .me.\. It is needed for .password logins.\.$" "$T/out" && grep -q "^  2\. Choose a password for root\. " "$T/out"'
+: > "$T/calls"; b=; for a in "$P --ssh-allow-password-login --skip harden-ssh" "$P --ssh-port 2222 --skip harden-ssh" "--user me --add-febkosq8-public-ssh-keys --ssh-allow-root-login" "--user sudo --add-febkosq8-public-ssh-keys"; do run ubuntu-container.sh --defaults $a; [ $rc = 1 ] && grep -Eq "ERROR.*(needs the harden-ssh step|root needs an SSH key|The system itself uses the name)" "$T/out" && ! grep -q "pct create" "$T/calls" || b="$b $a,"; done
+expect "exit code 1 and no container, for a flag without the harden-ssh step, for root login when root gets no key, and for a user name of the system"; ok "container login flags: refused when they cannot work:$b" '[ -z "$b" ]'
 
 #@ fail2ban
 reset; run fail2ban.sh; b=
@@ -538,31 +736,34 @@ fake ufw 'echo "ufw $*" >> "$TD/calls"; [ "$1" != status ] || echo "Default: all
 expect "exit code 1, no port is opened, and nothing is installed"; ok "rdp refuses a firewall that allows incoming" '[ $rc = 1 ] && ! grep -Eq "ufw allow|apt-get" "$T/calls"'
 
 #@ create-user
-reset; mkdir -p "$T/root/home/new/.ssh"; echo "ssh-ed25519 AAAAold old" > "$K"; chmod 666 "$K"; fake install 'echo "install $*" >> "$TD/calls"; exec "$STORE/bin/install" "$@"'; run create-user.sh --user new --add-user-public-ssh-keys ubuntu
+reset; mkdir -p "$T/root/home/new/.ssh"; echo "ssh-ed25519 AAAAold old" > "$K"; chmod 666 "$K"; spy; run create-user.sh --user new --add-user-public-ssh-keys ubuntu
 expect "exit code 0, 3 keys in the file, and the old key is one of them"; ok "create user keeps the keys that were there" '[ $rc = 0 ] && [ "$(wc -l < "$K")" -eq 3 ] && grep -qx "ssh-ed25519 AAAAold old" "$K"'
 expect "mode 0700 for the .ssh folder, 0600 for the key file and 0440 for the sudo rule"; ok "create user: file modes" '[ "$(mode "$T/root/home/new/.ssh")" = 0700 ] && [ "$(mode "$K")" = 0600 ] && [ "$(mode "$T/root/etc/sudoers.d/90-new")" = 0440 ]'
-expect "the new user owns the .ssh folder and the key file, and root owns the sudo rule"; ok "create user: file owners" 'grep -q "^install -d -m 700 -o new -g grp .*/new/.ssh$" "$T/calls" && grep -q "^install -m 600 -o new -g grp .*/authorized_keys$" "$T/calls" && grep -q "^install -m 440 -o root -g root .*/90-new$" "$T/calls"'
+expect "the .ssh folder and the key file are read and written as the new user and never as root, and root owns the sudo rule"; ok "create user: file owners" '[ ! -s "$T/byroot" ] && grep -q "^runuser -u new -- .*/new/.ssh$" "$T/calls" && grep -q "^runuser -u new -- .*/authorized_keys 600$" "$T/calls" && grep -q "^install -m 440 -o root -g root .*/90-new$" "$T/calls"'
 
 #@ create-user
 reset; fake visudo 'exit 1'; run create-user.sh --user new; expect "exit code 1, and no sudo rule file after visudo rejects it"; ok "create user: bad sudo rule not installed" '[ $rc = 1 ] && [ ! -e "$T/root/etc/sudoers.d/90-new" ]'
 reset; run create-user.sh --user root; expect "exit code 1, and no system command is called"; ok "create user refuses root" '[ $rc = 1 ] && [ ! -s "$T/calls" ]'
 
 #@ harden-ssh
-reset; typed harden-ssh.sh $'99999|2222||| \e[B ';expect "an error for port 99999, then exit code 0 with port 2222 and the users me and ubuntu in the settings"; ok "ask: harden, bad port asked again" 'grep -q "ERROR.*Not a valid port: 99999" "$T/out" && [ $rc = 0 ] && grep -q "^AllowUsers me ubuntu$" "$C" && grep -q "^Port 2222" "$C"'
+reset; typed harden-ssh.sh $'99999|2222||| \e[B |15|6||y';expect "an error for port 99999 and for 15 tries, then exit code 0 with port 2222, 6 tries, X11 forwarding and the users me and ubuntu in the settings"; ok "ask: harden, bad port and tries asked again" 'grep -q "ERROR.*Not a number of login tries: .15.\." "$T/out" && grep -q "^MaxAuthTries 6$" "$C" && grep -q "^X11Forwarding yes$" "$C" && grep -q "^DisableForwarding no$" "$C" && grep -q "ERROR.*Not a valid port: .99999.\." "$T/out" && [ $rc = 0 ] && grep -q "^AllowUsers me ubuntu$" "$C" && grep -q "^Port 2222" "$C"'
 
 #@ create-user
 reset; mkdir -p "$T/root/home/new"; printf '%s\n' "$PUBKEY" > "$T/web"; typed create-user.sh $'\e[B\e[B |http://keys.example/k|https://keys.example/k|||||' --user new; expect "exit code 0, an error for the http address, a question before the key is added, and with only Enter no key and no sudo without a password"; ok "ask: create user, no is the default" '[ $rc = 0 ] && ! grep -q NOPASSWD "$T/root/etc/sudoers.d/90-new" && grep -q "ERROR.*must start with https" "$T/out" && grep -q "Add this key" "$T/out" && [ ! -e "$K" ]'
 
 #@ firewall
-reset; touch "$T/flag.ts"; typed firewall.sh ' |dawda|y'; expect "an error for a bad yes or no answer, then exit code 0, no rule for the unticked eth0, and a forward rule"; ok "ask: firewall, unticked with keys" 'grep -q "ERROR.*y for yes" "$T/out" && [ $rc = 0 ] && ! grep -q "allow in on eth0 to" "$T/calls" && grep -q "route allow" "$T/calls"'
+reset; touch "$T/flag.ts"; typed firewall.sh ' |80,abc|80|dawda|y'; expect "an error for a bad port and for a bad yes or no answer, then exit code 0, port 80 is open, no rule for the unticked eth0, and a forward rule"; ok "ask: firewall, unticked with keys" 'grep -q "ERROR.*Not a port: .abc" "$T/out" && grep -q "ufw allow in on tailscale0 to any port 80 proto tcp" "$T/calls" && grep -q "ERROR.*y for yes" "$T/out" && [ $rc = 0 ] && ! grep -q "allow in on eth0 to" "$T/calls" && grep -q "route allow" "$T/calls"'
 
 #@ firewall
-reset; typed firewall.sh $'\x03'; expect "exit code 1, the terminal settings are as before, the cursor is visible again, and ufw is never called"; ok "ask: Ctrl-C in a checkbox list puts the terminal back" '[ $rc = 1 ] && grep -q "^TTY SAME" "$T/out" && grep -qF "[?25h" "$T/out" && ! grep -q ufw "$T/calls"'
-reset; TERM=dumb typed firewall.sh '9|1 2|'; expect "exit code 0, an error for number 9, no rule for eth0, and a rule for eth1"; ok "ask: firewall, numbers on a simple terminal" '[ $rc = 0 ] && grep -q "ERROR.*numbers from 1 to 2" "$T/out" && ! grep -q "allow in on eth0" "$T/calls" && grep -q "allow in on eth1" "$T/calls"'
+reset; typed firewall.sh $'\x03'; expect "exit code 1, the terminal settings are as before, the cursor is visible again, and ufw only showed its rules"; ok "ask: Ctrl-C in a checkbox list puts the terminal back" '[ $rc = 1 ] && grep -q "^TTY SAME" "$T/out" && grep -qF "[?25h" "$T/out" && ! grep ufw "$T/calls" | grep -qvx "ufw show added"'
+reset; TERM=dumb typed firewall.sh '9|1 2||'; expect "exit code 0, an error for number 9, no rule for eth0, and a rule for eth1"; ok "ask: firewall, numbers on a simple terminal" '[ $rc = 0 ] && grep -q "ERROR.*numbers from 1 to .2." "$T/out" && ! grep -q "allow in on eth0" "$T/calls" && grep -q "allow in on eth1" "$T/calls"'
+
+#@ fail2ban
+reset; typed fail2ban.sh '192.0.2.7|0|5|2h'; expect "exit code 0, an error for 0 failed logins, and the three answers are in the settings"; ok "ask: fail2ban" '[ $rc = 0 ] && grep -q "ERROR.*Not a number of failed logins: .0.\." "$T/out" && grep -q "^ignoreip = .* 192.0.2.7$" "$F" && grep -qx "maxretry = 5" "$F" && grep -qx "bantime = 2h" "$F"'
 
 #@ tailscale
 # A slow copy to the state file must not let a question overtake what was printed before it.
-reset; slowtee 0.3; typed tailscale.sh '10.0.0.0/33|10.0.0.0/24,fd00::/129|10.0.0.0/24|y|y'; expect "exit code 0, an error for each of the 2 bad ranges, and Tailscale accepts routes"; ok "ask: tailscale, slow copy" '[ $rc = 0 ] && [ "$(grep -Ec "ERROR.*range: (10.0.0.0/33|fd00::/129)\." "$T/out")" = 2 ] && grep -q "accept-routes=true" "$T/calls"'
+reset; slowtee 0.3; fake tailscale 'echo "tailscale $*" >> "$TD/calls"'; typed tailscale.sh '10.0.0.0/33|10.0.0.0/24,fd00::/129|10.0.0.0/24|y|y'; expect "exit code 0, an error for each of the 2 bad ranges, and Tailscale accepts routes"; ok "ask: tailscale, slow copy" '[ $rc = 0 ] && [ "$(grep -Ec "ERROR.*range: .(10.0.0.0/33|fd00::/129).\." "$T/out")" = 2 ] && grep -q "accept-routes=true" "$T/calls"'
 
 #@ shell-profile
 reset; typed shell-profile.sh 'y|y'; expect "exit code 0, the Zsh settings file is not empty, and the default shell is changed"; ok "ask: shell" '[ $rc = 0 ] && [ -s "$T/root/home/me/.zshrc" ] && grep -q "usermod -s" "$T/calls"'
@@ -570,22 +771,47 @@ reset; typed shell-profile.sh 'y|y'; expect "exit code 0, the Zsh settings file 
 #@ git
 reset; typed git.sh '|A B|dwa|a@b.c|y'; expect "exit code 0, and the Git name is A B, as typed"; ok "ask: git" '[ $rc = 0 ] && [ "$(HOME=$T/root/home/me git config --global user.name)" = "A B" ]'
 
+#@ docker
+reset; Q="User who may run Docker without sudo. This gives them root power"; typed docker.sh ''; one=$rc$(grep -c "usermod" "$T/calls"); grep -q "> none (default)" "$T/out" && grep -q "INFO.*$Q: none" "$T/out" || one=bad
+typed docker.sh $'\e[B\e[B'; one=$one$rc; grep -q "usermod -aG docker me$" "$T/calls" && grep -q "INFO.*$Q: me" "$T/out" && grep -q "^TTY SAME" "$T/out" || one=bad; : > "$T/calls"
+TERM=dumb typed docker.sh '9|3'; one=$one$rc; grep -q "ERROR.*from 1 to '4', not '9'" "$T/out" && grep -q "usermod -aG docker me$" "$T/calls" || one=bad
+# A table: a header, and rows with a text of their own. No script is needed for it, only the shared file.
+cat > "$T/scripts/table.sh" <<'EOF'
+state_flush() { :; }; state_end() { :; }; debug() { :; }; log() { echo "$*"; }; defaults=0; . "$TD/scripts/shared/questions.sh"
+printf '\nState file : none\n'; choose Disk b "$(printf 'a\tone   1 GB\nb\ttwo  22 GB')" 'NAME  SIZE'; echo "got $answer"
+for i in 1 2; do tick Disks '' "$(printf 'a  1 GB\nb  22 GB')" check_anything 'NAME  SIZE'; echo "ticked $i: $answer"; done
+EOF
+typed table.sh $'\e[B|A|a\e[BC '; tr -d '\r' < "$T/out" > "$T/a1"; TERM=dumb typed table.sh '|all||all|none|2|'; tr -d '\r' < "$T/out" > "$T/a2"; rm "$T/scripts/table.sh"
+expect "exit code 0 three times: Enter takes the default, arrow keys and Enter another one, and a simple terminal asks for the number, with an error for number 9. A table shows its header and texts in both kinds of list, is redrawn in full, and gives the value. In a tick list, one key or word ticks all and another clears all, and the cursor stays"; ok "ask: one entry from a list, and from a table" '[ $one = 0000 ] && [ "$(grep -ho "ticked [12]: .*" "$T/a1" "$T/a2" | paste -sd , -)" = "ticked 1: a b,ticked 2: b,ticked 1: a b,ticked 2: b" ] && grep -A1 "^\[Up/Down\] Move   \[Space\] Select   \[Enter\] Accept$" "$T/a1" | grep -q "^\[A\] Select all   \[C\] Clear all selection$" && grep -q "^\[Up/Down\] Move   \[Enter\] Accept$" "$T/a1" && grep -A2 "^    NAME  SIZE$" "$T/a1" | grep -q "^  > two  22 GB (default)$" && grep -q "$(printf "\033\[3A\033\[J")    NAME  SIZE$" "$T/a1" && grep -q "^got a$" "$T/a1" && grep -A2 "^     NAME  SIZE$" "$T/a2" | grep -q "^  2) two  22 GB (default)$" && grep -q "^got b$" "$T/a2"'
+
 #@ ubuntu-container
-reset; pve; typed ubuntu-container.sh "101||web|9|1|1||badinput|4|||2||192.168.1.9/24||192.168.1.1|dawda|||me|"$'\e[B ||'" |$T/hostkey.pub||||2222|||"$'\e[B \e[B\e[B '"|y|Alex||a@b.c|"
-expect "exit code 0, and one error for each of the 7 bad answers"; ok "ask: container, bad answers asked again" '[ $rc = 0 ] && [ "$(grep -Ec "\[ERROR\].*(101 is already|from 1 to 2, not: 9|cores: badinput|needs a gateway|not: dawda|needs an SSH key|needs an email)" "$T/out")" = 7 ]'
-expect "the container is made with the typed answers, only the ticked steps run, in order and with their options, and a password is set for me"; ok "ask: container, numbers and ticks used" 'grep -q "pct create 100 local:vztmpl/ubuntu-24.04.*--hostname web .*--cores 4 .*--rootfs local:8 --net0 name=eth0,bridge=vmbr1,ip=192.168.1.9/24,gw=192.168.1.1 --unprivileged 1" "$T/calls" && [ "$(grep -Eo "setup/[a-z0-9/-]+\.sh" "$T/calls" | sed "s#.*/##" | tr "\n" " ")" = "base-system.sh create-user.sh git.sh harden-ssh.sh fail2ban.sh shell-profile.sh docker.sh node.sh login-messages.sh quiet-messages.sh auto-updates.sh " ] && grep -q "node.sh --defaults --pnpm$" "$T/calls" && grep -q "harden-ssh.sh --defaults --ssh-port 2222" "$T/calls" && grep -q "git.sh --defaults --git-name Alex" "$T/calls" && grep -q "passwd me" "$T/calls"'
+reset; pve; touch "$T/flag.usb"; printf "NAME SIZE\nusb:vztmpl/ubuntu-24.04-standard_24.04-2_amd64.tar.zst 1MB\n" > "$T/flag.on.usb"; echo "local:vztmpl/ubuntu-24.10-standard_24.10-0_amd64.tar.zst 1MB" > "$T/flag.on.local"
+# Three guests have a VLAN on the chosen bridge. The other cards must not show: another bridge, a snapshot and no VLAN.
+mkdir -p "$T"/root/etc/pve/{lxc,qemu-server} "$T/root/run/qemu-server"; : > "$T/root/run/qemu-server/204.pid"; echo 'Port 2222' >> "$T/root/etc/ssh/sshd_config"
+printf 'hostname: na\033[31mme1\nnet0: name=eth0,bridge=vmbr1,ip=dhcp,tag=10\nnet1: name=eth1,bridge=vmbr0,tag=11\n[snap]\nnet0: name=eth0,bridge=vmbr1,tag=12\n' > "$T/root/etc/pve/lxc/1010.conf"
+printf 'ipconfig0: ip=192.0.2.60/24,gw=192.0.2.1\nname: name2\nnet0: virtio=02:00:00:00:00:03,bridge=vmbr1,firewall=1,tag=50\n' > "$T/root/etc/pve/qemu-server/203.conf"
+printf 'agent: 1\nname: name3\nnet0: virtio=02:00:00:00:00:0A,bridge=vmbr1,tag=50\n' > "$T/root/etc/pve/qemu-server/204.conf"; printf 'name: plain\nnet0: virtio=02:00:00:00:00:05,bridge=vmbr1\n' > "$T/root/etc/pve/qemu-server/205.conf"
+fake lxc-info 'echo 4242'; fake nsenter 'echo "2: eth0    inet 192.0.2.11/24 brd 192.0.2.255 scope global eth0"'
+fake qm 'for i in "02:00:00:00:00:0b 192.0.2.99" "02:00:00:00:00:0a 192.0.2.61"; do printf "   {\n      \"hardware-address\" : \"%s\",\n      \"ip-addresses\" : [\n         {\n            \"ip-address\" : \"%s\"\n         }\n      ]\n   },\n" $i; done'
+typed ubuntu-container.sh "101||web|9||1||badinput|4|||"$'\e[B|\e[B'"|192.168.1.9/24||192.168.1.1|dawda|||me|"$'\e[B \e[B\e[B\e[B\e[B\e[B\e[B \e[B\e[B \e[B ||'" |$T/hostkey.pub||||"$'\e[B\e[B \e[B |\e[B|11|5|| |\e[B '"||Alex||a@b.c|||"
+expect "exit code 0, and one error for each of the 7 bad answers"; ok "ask: container, bad answers asked again" '[ $rc = 0 ] && [ "$(grep -Ec "\[ERROR\].*(101. is already|cores: .badinput|needs a gateway|not .dawda|needs an SSH key|login tries: .11|needs an email)" "$T/out")" = 7 ]'
+tr -d '\r' < "$T/out" > "$T/a1"; printf '%s\n' '    ID        Name       VLAN   IP           Type' '  > No VLAN (default)' '    VM 203    name2      50     192.0.2.60   Static' '    VM 204    name3      50     192.0.2.61   Unknown' '    CT 1010   na31mme1   10     192.0.2.11   DHCP' '    Another VLAN' > "$T/want"
+expect "a table shows the VLAN and address of each guest on the bridge, by ID, and the other lists are tables too, with the free space of a storage, the guests on a bridge and the SSH port of the host"; ok "ask: container, VLANs, storages, bridges and SSH port of this host" 'grep -A7 "VLAN tag$" "$T/a1" | sed -n 3,8p | cmp - "$T/want" && grep -A1 "^    Port   *Used by$" "$T/a1" | grep -q "^  > 22  *Standard port (default)$" && grep -q "^    2222  *This machine (proxmox)$" "$T/a1" && grep -A1 "^    Storage  *Type  *Free  *Total$" "$T/a1" | grep -q "^    local  *dir  *50 GB  *100 GB$" && grep -A1 "^    Bridge  *Address  *Used by$" "$T/a1" | grep -q "^  > vmbr0  *-  *1 guest (default)$" && grep -q "^    vmbr1  *192.0.2.5/24  *4 guests$" "$T/a1" && grep -q "Source  *What it adds$" "$T/a1"'
+expect "one list of the scripts, then a numbered table for each ticked script that has settings, in order, with what is set now, no option names, and the two values asked right after the SSH table"; ok "ask: container, one settings table per script" '[ "$(sed "s/$(printf "\033")\[?25[hl]//g" "$T/a1" | grep -Eo "^(Scripts to run|[A-Z][A-Za-z0-9. ]* settings \([0-9] of [0-9]\)|SSH port|Login tries per)" | uniq | paste -sd "|" -)" = "Scripts to run|SSH settings (1 of 7)|SSH port|Login tries per|Fail2Ban settings (2 of 7)|Docker settings (3 of 7)|Node.js settings (4 of 7)|Git settings (5 of 7)|Shell settings (6 of 7)|Automatic update settings (7 of 7)" ] && grep -q "^ *Script  *What it does$" "$T/a1" && grep -q "^ *Setting  *Now  *What it does$" "$T/a1" && grep -q "^    \[ \] Login tries  *3  *Change the tries" "$T/a1" && grep -q "^  > \[x\] Restart by itself when an update needs it  *on  " "$T/a1" && grep -q "^    \[ \] Change the restart time  *03:45  " "$T/a1" && ! grep -Eq "^ *>? *\[[ x]\] .*--" "$T/a1"'
+expect "a table shows which version is long-term and that its template is on usb, an older build does not count as downloaded, the table is in the state file, and usb is the default storage, so nothing is downloaded"; ok "ask: container, table of Ubuntu versions" 'grep -A3 "Ubuntu version$" "$T/a1" | grep -q "^    Version  LTS  Template$" && grep -A1 "^  > 24.04    Yes  Downloaded on usb (default)$" "$T/a1" | grep -q "^    24.10    No   Needs download$" && grep -q "^24.04    Yes  Downloaded on usb$" "$(newest "$S" ubuntu-container)" && grep -q "Ubuntu version: 24.04$" "$T/a1" && ! grep -q "pveam download" "$T/calls"'
+expect "the container is made with the typed answers, only the ticked steps run, in order and with their options, and the password for me is left for the to-do list"; ok "ask: container, numbers and ticks used" 'grep -q "pct create 100 usb:vztmpl/ubuntu-24.04.*--hostname web .*--cores 4 .*--rootfs local:8 --net0 name=eth0,bridge=vmbr1,ip=192.168.1.9/24,gw=192.168.1.1,tag=50 --unprivileged 1" "$T/calls" && [ "$(grep -Eo "setup/[a-z0-9/-]+\.sh" "$T/calls" | sed "s#.*/##" | tr "\n" " ")" = "base-system.sh create-user.sh latest-git.sh git.sh harden-ssh.sh fail2ban.sh shell-profile.sh docker.sh node.sh login-messages.sh quiet-messages.sh auto-updates.sh " ] && grep -q "node.sh --defaults --pnpm$" "$T/calls" && grep -q "harden-ssh.sh --defaults --ssh-port 2222" "$T/calls" && grep -q "git.sh --defaults --git-name Alex" "$T/calls" && ! grep -q -e "-- passwd" "$T/calls" && grep -q "Choose a password for .me.\." "$T/out"'
 # The questions take a while, so a time taken after them would not match the state file's name.
 note_args > "$T/a1"; time=$(sed -n 's/^<div>Made \(.*\) by .*/\1/p' "$T/note"); made=$(echo "$time" | tr ' :' '_-')
-expect "the command in the note has exactly the options that match the answers, the time in the note is a full UTC time, and a state file with that time exists"; ok "note: every answer is in the command, and the time is the state file's" '[ "$(paste -sd " " "$T/a1")" = "<--defaults> <--user> <me> <--hostname> <web> <--ubuntu> <24.04> <--template-storage> <local> <--storage> <local> <--disk> <8> <--cores> <4> <--memory> <2048> <--swap> <512> <--bridge> <vmbr1> <--ip> <192.168.1.9/24> <--gateway> <192.168.1.1> <--start-on-boot> <--add-file-public-ssh-keys> <$T/hostkey.pub> <--timezone> <Europe/London> <--ssh-port> <2222> <--skip> <firewall> <--docker> <--docker-without-sudo> <--node> <--pnpm> <--git-name> <Alex> <--git-email> <a@b.c>" ] && echo "$time" | grep -Eqx "$TIMEPAT" && [ -f "$S/ubuntu-container-$made.log" ]'
+expect "the command in the note has exactly the options that match the answers, without the fixed address and its gateway, the time in the note is a full UTC time, and a state file with that time exists"; ok "note: every answer is in the command, and the time is the state file's" '[ "$(paste -sd " " "$T/a1")" = "<--defaults> <--user> <me> <--hostname> <web> <--ubuntu> <24.04> <--template-storage> <usb> <--storage> <local> <--disk> <8> <--cores> <4> <--memory> <2048> <--swap> <1024> <--bridge> <vmbr1> <--vlan> <50> <--start-on-boot> <--add-file-public-ssh-keys> <$T/hostkey.pub> <--timezone> <Europe/London> <--ssh-port> <2222> <--ssh-max-login-tries> <5> <--skip> <firewall> <--docker> <--docker-without-sudo> <--node> <--pnpm> <--git> <--git-name> <Alex> <--git-email> <a@b.c>" ] && echo "$time" | grep -Eqx "$TIMEPAT" && [ -f "$S/ubuntu-container-$made.log" ]'
 
 #@ create-user
 reset; mkdir -p "$T/root/home/new/.ssh"; ssh-keygen -q -t ed25519 -N '' -C x -f "$T/k2" <<< y >/dev/null; printf '%s\n\n# mine\n' "$PUBKEY" > "$K"
 { cat "$T/k2.pub"; echo "$PUBKEY"; echo "command=\"x\" $PUBKEY"; echo 'ssh-ed25519 AAAAbad x'; } > "$T/github"
 printf '%s\n\n# mine\n# <--Febkosq8 GitHub keys - start-->\n%s github.com/some-name\n# <--Febkosq8 GitHub keys - end-->\n' "$PUBKEY" "$(cut -d" " -f1,2 "$T/k2.pub")" > "$T/want"
 run create-user.sh --user new --github-user @some-name --add-github-user-public-ssh-keys; cp "$K" "$T/k3"; run create-user.sh --user new --github-user github.com/some-name.keys --add-github-user-public-ssh-keys
-expect "exit code 0, your own lines and 1 new key in a GitHub block, the same file after a rerun, mode 0600, 2 lines left out, and the key's fingerprint is shown"; ok "GitHub keys: block, own lines kept, bad lines dropped, rerun the same" '[ $rc = 0 ] && cmp "$K" "$T/k3" && cmp "$K" "$T/want" && [ "$(mode "$K")" = 0600 ] && grep -q "Left out 2 lines" "$T/out" && grep -q "$(ssh-keygen -lf "$T/k2.pub" | cut -d" " -f2)" "$T/out"'
+expect "exit code 0, your own lines and 1 new key in a GitHub block, the same file after a rerun, mode 0600, 2 lines left out, and the key's fingerprint is shown"; ok "GitHub keys: block, own lines kept, bad lines dropped, rerun the same" '[ $rc = 0 ] && cmp "$K" "$T/k3" && cmp "$K" "$T/want" && [ "$(mode "$K")" = 0600 ] && grep -q "Left out .2. lines" "$T/out" && grep -q "$(ssh-keygen -lf "$T/k2.pub" | cut -d" " -f2)" "$T/out"'
 echo '<html>junk</html>' > "$T/github"; run create-user.sh --user new --github-user some-name --add-github-user-public-ssh-keys; expect "exit code 1, a message that these are not keys, and the key file is unchanged"; ok "GitHub keys: an answer that is not keys is refused" '[ $rc = 1 ] && grep -q "not keys" "$T/out" && cmp "$K" "$T/k3"'
-printf 404 > "$T/flag.http"; run create-user.sh --user new --github-user some-name --add-github-user-public-ssh-keys; expect "exit code 1, a message that there is no such account, and the key file is unchanged"; ok "GitHub keys: no such account keeps the old keys" '[ $rc = 1 ] && grep -q "no account called some-name" "$T/out" && cmp "$K" "$T/k3"'
+printf 404 > "$T/flag.http"; run create-user.sh --user new --github-user some-name --add-github-user-public-ssh-keys; expect "exit code 1, a message that there is no such account, and the key file is unchanged"; ok "GitHub keys: no such account keeps the old keys" '[ $rc = 1 ] && grep -q "no account called .some-name." "$T/out" && cmp "$K" "$T/k3"'
 
 #@ create-user
 reset; mkdir -p "$T/root/home/new/.ssh"; for i in 2 3; do ssh-keygen -q -t ed25519 -N '' -C x -f "$T/k$i" <<< y >/dev/null; done; echo "$PUBKEY" > "$K"; U=https://keys.example/k
@@ -615,7 +841,7 @@ source_keys; limited_rerun keys
 # An older add-keys.sh pulled lines with options into its block.
 awk -v own="$own" '$0 == own { next } { print } /^# <-- BEGIN/ { print own }' "$A" > "$T/new"; cat "$T/new" > "$A"; put keys 1 2; [ "$(sed -n '/^# <-- END/,$p' "$A" | tail -1)" = "$own" ] && [ "$(grep -cF "$(cut -d" " -f2 "$T/p2.pub")" "$A")" = 2 ] || b="$b old block,"
 echo "$own" > "$A"; sed 's/ x$/ y/' "$T/p2.pub" "$T/p3.pub" > "$T/root/home/ubuntu/.ssh/authorized_keys"; { echo "$own"; sed 's/ x$/ y/' "$T/p3.pub"; } > "$T/before"
-run create-user.sh --user me --add-user-public-ssh-keys ubuntu; same "copied key lifts a limit"; grep -q "WARN.*Left out 1 " "$T/out" || b="$b not said,"
+run create-user.sh --user me --add-user-public-ssh-keys ubuntu; same "copied key lifts a limit"; grep -q "WARN.*Left out '1' " "$T/out" || b="$b not said,"
 expect "add-keys reruns change nothing, a limited line inside an old block moves below it, and a copied key you have limited is left out with a warning"; ok "limits on your own lines are neither lifted nor cost a login (old block, copied keys):$b" '[ -z "$b" ]'
 
 #@ create-user add-keys
@@ -629,20 +855,22 @@ expect "exit code 1, 1 error that the lines do not match up, and an unchanged ke
 #@ ubuntu-container
 reset; pve; ssh-keygen -q -t ed25519 -N '' -C x -f "$T/k2" <<< y >/dev/null; cat "$T/hostkey.pub" "$T/k2.pub" > "$T/web"; cat "$T/k2.pub" > "$T/github"; U="https://keys.example/k?a=1&b='2'"
 run ubuntu-container.sh --defaults $P --github-user some-name --add-github-user-public-ssh-keys --add-url-public-ssh-keys "$U" --ip 192.168.1.50/24 --gateway 192.168.1.1 --vlan 20 --id 120 --privileged --docker --no-start-on-boot; note_rows; note_args > "$T/a1"
-expect "exit code 0, and container 120 is made with the given address, gateway and VLAN, privileged, and not started on boot"; ok "container fixed address" '[ $rc = 0 ] && grep -q "pct create 120 .*ip=192.168.1.50/24,gw=192.168.1.1,tag=20 .*--unprivileged 0 --features nesting=1 --onboot 0" "$T/calls"'
-expect "exit code 0, the container gets 2 keys with no repeats, the address is read once, create-user copies the keys of root, and the note has the address in the command and in the details"; ok "container address keys: passed on, once each, quoted in the note" '[ $rc = 0 ] && [ "$(wc -l < "$T/ctkeys")" -eq 2 ] && [ "$(grep -cxF "$U" "$T/calls")" = 1 ] && grep -q "create-user.sh --defaults --user me --add-user-public-ssh-keys root$" "$T/calls" && grep -A1 -xF -e "<--add-url-public-ssh-keys>" "$T/a1" | grep -qxF "<$U>" && grep -qF "github.com/some-name (1), https://keys.example/k?a=1&amp;b=" "$T/rows"'
+expect "exit code 0, and container 120 is made with the given address, gateway and VLAN, privileged, and not started on boot. The command in the note leaves out the address and gateway, and a line above it says so"; ok "container fixed address" '[ $rc = 0 ] && grep -q "pct create 120 .*ip=192.168.1.50/24,gw=192.168.1.1,tag=20 .*--unprivileged 0 --features nesting=1 --onboot 0" "$T/calls" && grep -qx "<--vlan>" "$T/a1" && ! grep -Eqx "<--(ip|gateway)>" "$T/a1" && grep -q "^This container has a fixed address\. " "$T/note"'
+expect "exit code 0, the container gets 2 keys with no repeats, the address is read once, create-user copies the keys of root, and the note has the address in the command, and in the details as a link with its quotes escaped"; ok "container address keys: passed on, once each, quoted in the note" '[ $rc = 0 ] && [ "$(wc -l < "$T/ctkeys")" -eq 2 ] && [ "$(grep -cxF "$U" "$T/calls")" = 1 ] && grep -q "create-user.sh --defaults --user me --add-user-public-ssh-keys root$" "$T/calls" && grep -A1 -xF -e "<--add-url-public-ssh-keys>" "$T/a1" | grep -qxF "<$U>" && E="https://keys.example/k?a=1&amp;b=" q=$(printf "\047") && grep -qF "<a href=\"https://github.com/some-name.keys\">github.com/some-name</a> (1), <a href=\"$E&#39;2&#39;\">$E${q}2$q</a> (" "$T/rows"'
 
 #@ ubuntu-container
 reset; pve; mkdir "$T/k s"; cp "$T/hostkey.pub" "$T/k s/it's.pub"
 run ubuntu-container.sh --defaults --user me --add-file-public-ssh-keys "$T/k s/it's.pub" --git-name "O'Neil \`B\` \$X 5%41" --git-email a@b.c --docker --pm2 --skip fail2ban --ssh-port 2222 --passwordless-sudo --state-dir "$T/c <&s"
 note_rows
-expect "exit code 0, the first note says setup is running, the last says finished, with version, SSH command, steps, extras, sudo and log files, no key in it, and no temporary sudo rule"; ok "note: script, result and details" '[ $rc = 0 ] && grep -q "Setup is running</h4>" "$T/note-first" && grep -q "<td>not ready yet</td>" "$T/note-first" && grep -q "good\"></i> Setup finished</h4>" "$T/note" && grep -q "<a href=\"https://github.com/febkosq8/utils-scripts\">ubuntu-container.sh</a> $(version_of ubuntu-container.sh)</div>$" "$T/note" && ! grep -q AAAA "$T/note" && grep -qx "SSH: <code>ssh -p 2222 me@10.0.0.5</code> (from DHCP, can change)" "$T/rows" && grep -qx "Steps skipped: fail2ban" "$T/rows" && grep -qx "Extras: git, docker, node, pm2" "$T/rows" && grep -qx "Steps done: base-system, create-user, git, harden-ssh, firewall, shell-profile, docker, node, login-messages, quiet-messages, auto-updates" "$T/rows" && ! grep -q NOPASSWD "$T/calls" && grep -qx "Privileged: no" "$T/rows" && grep -qx "Sudo: no password needed" "$T/rows" && grep -q "pct enter 100" "$T/rows" && grep -q "^On the host: <samp>$T/c &lt;&amp;s/ubuntu-container-" "$T/rows" && grep -q "^In the container: .*<br><samp>/home/me/.local/state/" "$T/rows"'
+expect "exit code 0, both notes have the host name as the title, the first says setup is running, the last has no status and no line about a fixed address, with version, SSH command, steps, extras, sudo and log files, no key in it, and no temporary sudo rule"; ok "note: script, result and details" '[ $rc = 0 ] && h="<h4><i class=\"fa fa-cube\"></i> $(cat "$T/flag.hostname")</h4>" && grep -qxF "$h" "$T/note-first" && grep -q "warning\"></i> Setup is running</p>" "$T/note-first" && grep -q "<td>not ready yet</td>" "$T/note-first" && grep -qxF "$h" "$T/note" && ! grep -Eq "Setup |fixed address" "$T/note" && grep -qx "System: Ubuntu 24.04, user me" "$T/rows" && grep -q "<a href=\"https://github.com/febkosq8/utils-scripts\">ubuntu-container.sh</a> $(version_of ubuntu-container.sh)</div>$" "$T/note" && ! grep -q AAAA "$T/note" && grep -qx "SSH: <code>ssh -p 2222 me@10.0.0.5</code> (from DHCP, can change)" "$T/rows" && grep -qx "Steps skipped: fail2ban" "$T/rows" && grep -qx "Extras: git, docker, node, pm2" "$T/rows" && grep -qx "Steps done: base-system, create-user, latest-git, git, harden-ssh, firewall, shell-profile, docker, node, login-messages, quiet-messages, auto-updates, full-update" "$T/rows" && ! grep -q NOPASSWD "$T/calls" && grep -qx "Privileged: no" "$T/rows" && grep -qx "Sudo: no password needed" "$T/rows" && grep -q "pct enter 100" "$T/rows" && grep -q "^On the host: <samp>$T/c &lt;&amp;s/ubuntu-container-" "$T/rows" && grep -q "^In the container: .*<br><samp>/home/me/.local/state/" "$T/rows"'
 note_args > "$T/a1"
-expect "the command in the note has exactly the options of this run, odd characters included, without the ID and host name"; ok "note: command has every option, no ID, no random host name" '[ "$(paste -sd " " "$T/a1")" = "<--defaults> <--user> <me> <--ubuntu> <24.04> <--template-storage> <local> <--storage> <local-lvm> <--disk> <8> <--cores> <2> <--memory> <2048> <--swap> <512> <--bridge> <vmbr0> <--ip> <dhcp> <--start-on-boot> <--add-file-public-ssh-keys> <$T/k s/it'"'"'s.pub> <--passwordless-sudo> <--timezone> <Europe/London> <--ssh-port> <2222> <--skip> <fail2ban> <--docker> <--node> <--pm2> <--git-name> <O'"'"'Neil \`B\` \$X 5%41> <--git-email> <a@b.c> <--state-dir> <$T/c <&s>" ]'
+expect "the command in the note has exactly the options of this run, odd characters included, without the ID and host name"; ok "note: command has every option, no ID, no random host name" '[ "$(paste -sd " " "$T/a1")" = "<--defaults> <--user> <me> <--ubuntu> <24.04> <--template-storage> <local> <--storage> <local-lvm> <--disk> <8> <--cores> <2> <--memory> <2048> <--swap> <1024> <--bridge> <vmbr0> <--ip> <dhcp> <--start-on-boot> <--add-file-public-ssh-keys> <$T/k s/it'"'"'s.pub> <--passwordless-sudo> <--timezone> <Europe/London> <--ssh-port> <2222> <--skip> <fail2ban> <--docker> <--node> <--pm2> <--git> <--git-name> <O'"'"'Neil \`B\` \$X 5%41> <--git-email> <a@b.c> <--state-dir> <$T/c <&s>" ]'
 
 #@ ubuntu-container
-reset; pve; touch "$T/flag.fail.firewall.sh"; run ubuntu-container.sh --defaults $P; note_rows
-expect "exit code 1, the output shows how to remove the container, fail2ban does not run, and the note says it stopped at firewall and lists the 3 steps done"; ok "container failed step stops, named in the note" '[ $rc = 1 ] && grep -q "pct destroy 100" "$T/out" && ! grep -q fail2ban.sh "$T/calls" && grep -q "critical\"></i> Setup stopped at firewall</h4>" "$T/note" && grep -q "^SSH: .*(may not work yet)$" "$T/rows" && grep -qx "Steps done: base-system, create-user, harden-ssh" "$T/rows" && grep -qx "Steps skipped: none" "$T/rows"'
+reset; pve; touch "$T/flag.fail.firewall.sh"; now=$(date +%s); run ubuntu-container.sh --defaults $P; b=; grep -q "It left no state file in the container\." "$T/out" || b="$b no log,"
+since=$(sed -n "s/.* find .*\/febkosq8-utils-scripts -name firewall-\*_UTC.log -newermt @\([0-9]*\)$/\1/p" "$T/calls"); [ "${since:-0}" -ge "$now" ] || b="$b old log,"
+reset; pve; touch "$T/flag.fail.firewall.sh" "$T/flag.steplog"; run ubuntu-container.sh --defaults $P; note_rows; grep -q "Its state file in the container is '.*/firewall-25-Dec-2026_12-00-00_UTC\.log'\." "$T/out" || b="$b log,"
+expect "exit code 1, the output shows how to remove the container, fail2ban does not run, the last line has the stage and the step, and the note says it stopped at firewall and lists the 3 steps done. The error names the state file the step made in this run, or says that there is none"; ok "container failed step stops, named in the note:$b" '[ $rc = 1 ] && [ -z "$b" ] && tail -1 "$T/out" | grep -q "exit code .1., in stage 5 of 7 (Network and security), step 2 of 3: firewall\.$" && grep -qx "pct destroy 100 --force" "$T/out" && ! grep -q fail2ban.sh "$T/calls" && grep -qxF "<h4><i class=\"fa fa-cube\"></i> $(cat "$T/flag.hostname")</h4>" "$T/note" && grep -q "critical\"></i> Setup stopped at firewall</p>" "$T/note" && grep -q "^SSH: .*(may not work yet)$" "$T/rows" && grep -qx "Steps done: base-system, create-user, harden-ssh" "$T/rows" && grep -qx "Steps skipped: none" "$T/rows"'
 
 #@ ubuntu-container
 reset; pve; touch "$T/flag.nocreate"; run ubuntu-container.sh --defaults $P; expect "exit code 1, making the container is tried, and no note is written"; ok "note: none when Proxmox made no container" '[ $rc = 1 ] && grep -q "pct create" "$T/calls" && ! grep -q "description" "$T/calls"'
@@ -654,11 +882,11 @@ expect "exit code 0, Git is set up as The Octocat with the noreply address of th
 
 #@ ubuntu-container
 reset; pve; echo "$PUBKEY" > "$T/github"; printf '{"login":"octocat","id":583231,"name":"The Octocat","email":"o@b.c"}' > "$T/flag.profile"; b=
-R="--user me --github-user octocat --add-github-user-public-ssh-keys --id 100 --hostname a --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512 --swap 0 --bridge vmbr0 --vlan 1 --ip dhcp --privileged --start-on-boot --passwordless-sudo --timezone Europe/London --skip shell-profile --skip harden-ssh --tailscale --docker --docker-without-sudo --node --pnpm --pm2 --cloudflared --latest-git"
-typed ubuntu-container.sh '|||n|Al|al@b.c|n' $R; grep -q "Set up Git as The Octocat <o@b.c>, from GitHub?" "$T/out" && grep -q "^  Git  *Al <al@b.c>" "$T/out" || b="$b typed,"
+R="--user me --github-user octocat --add-github-user-public-ssh-keys --id 100 --hostname a --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512 --swap 0 --bridge vmbr0 --vlan 1 --ip dhcp --privileged --start-on-boot --passwordless-sudo --timezone Europe/London --skip shell-profile --skip harden-ssh --skip firewall --skip fail2ban --skip auto-updates --git"
+typed ubuntu-container.sh $'||| \e[B |Al|al@b.c|n' $R; grep -q "Git settings (1 of 1)" "$T/out" && grep -q "Name  *The Octocat  *Change" "$T/out" && grep -q "Email  *o@b.c  *Change" "$T/out" && grep -q "^  Git  *Al <al@b.c>" "$T/out" || b="$b typed,"
 run ubuntu-container.sh --defaults $R --git-name Al; grep -q "git.sh --defaults --git-name Al --git-email o@b.c$" "$T/calls" || b="$b only the name given,"
 : > "$T/calls"; run ubuntu-container.sh --defaults $R --git-name Al --git-email al@b.c; grep -q "git.sh --defaults --git-name Al --git-email al@b.c$" "$T/calls" && ! grep -q api.github.com "$T/calls" || b="$b both given,"
-expect "a no to the GitHub values leads to the typed ones, a given name is used with the GitHub email, and with both given GitHub is not asked"; ok "Git from GitHub: a typed or given name and email win:$b" '[ -z "$b" ]'
+expect "the Git table shows the GitHub values as they are now, ticking them leads to the typed ones, a given name is used with the GitHub email, and with both given GitHub is not asked"; ok "Git from GitHub: a typed or given name and email win:$b" '[ -z "$b" ]'
 
 #@ ubuntu-container
 reset; pve; echo "$PUBKEY" > "$T/github"; run ubuntu-container.sh --defaults --user me --github-user octocat --add-github-user-public-ssh-keys; one=$rc; grep -c "WARN.*Git name and email.*403" "$T/out" > "$T/a1"
@@ -692,18 +920,20 @@ expect "exit code 1 after create-user fails, the key goes into a folder only roo
 reset; fake runuser 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"'; D="$T/root/home/me/.ssh"; R="$T/root/home/root/.ssh"; mkdir -p "$D" "$R" "$T/p"; rm -f "$T"/p/*
 ssh-keygen -q -t ed25519 -N '' -C own -f "$R/own"; ssh-keygen -q -t rsa -b 2048 -N '' -C $'wo\e[31mrk' -f "$R/work"; ssh-keygen -q -t ecdsa -N '' -C ec -f "$T/p/ec"; echo text > "$T/p/bad"
 for i in one two; do ssh-keygen -q -t ed25519 -N '' -C $i -f "$D/$i"; done; one=$(cut -d" " -f2 "$D/one.pub"); cp "$D/two.pub" "$D/one.pub"; echo "from=\"10.0.0.1\" $(cat "$R/own.pub")" > "$R/authorized_keys"
-typed create-user.sh "|y|"$'\e[B \e[B | \e[B \e[B\e[B '"|$T/p/bad|$T/p/ec|" --user me; tr -d '\r' < "$T/out" > "$T/a1"
-expect "exit code 0, root's login key is left out, each other key is shown with its own public key, two of one type and a file that is no key are asked again, and the three chosen keys are copied with mode 0600"; ok "private key list: shown by public key, chosen, copied" '[ $rc = 0 ] && grep -q "Left out $R/own\. It can log in" "$T/a1" && ! grep -q "^key.* $R/own" "$T/a1" && grep -A1 "^key2 *$D/one$" "$T/a1" | grep -qF " $one" && grep -A1 "^key1 *$R/work$" "$T/a1" | grep -Eq "^ +ssh-rsa AAAA.{16}\.\.\..{16} wo\[31mrk$" && grep -q "ERROR.*$D/one and $D/two have the same type" "$T/a1" && grep -q "ERROR.*$T/p/bad is not a private SSH key" "$T/a1" && cmp "$D/one" "$D/id_ed25519" && cmp "$R/work" "$D/id_rsa" && cmp "$T/p/ec" "$D/id_ecdsa" && [ "$(mode "$D/id_ed25519") $(mode "$D/id_rsa") $(mode "$D/id_ecdsa")" = "0600 0600 0600" ] && ! grep -hv -e ----- "$R/own" "$R/work" "$D/one" "$D/two" "$T/p/ec" | grep -rqFf - "$T/out" "$S"'
+# The list with numbers does not cut long paths. The one with arrow keys goes 10 lines up: the header, two for each key and one for the file.
+TERM=dumb typed create-user.sh "|y||" --user me; tr -d '\r' < "$T/out" > "$T/a2"
+typed create-user.sh "|y|"$' \e[B\e[B | \e[B \e[B\e[B\e[B '"|$T/p/bad|$T/p/ec|" --user me; tr -d '\r' < "$T/out" > "$T/a1"
+expect "exit code 0, each key has its own public key right under it in both kinds of list, which is redrawn in full, root's login key has a note and starts unticked, two of one type and a file that is no key are asked again, and the three chosen keys are copied with mode 0600 and one warning for root's login key"; ok "private key list: shown by public key, chosen, copied" '[ $rc = 0 ] && grep -q "^ 1) \[ \] key1  $R/own (can log in as root)$" "$T/a2" && grep -q "> \[ \] key1 " "$T/a1" && grep -q "$(printf "\033\[10A\033\[J")        Key   File$" "$T/a1" && grep -q "^        Key   File$" "$T/a2" && [ "$(grep -c "WARN.*$R/own. can log in to this machine (.proxmox.) as root" "$T/a1")" = 1 ] && grep -A1 " key3  $D/one$" "$T/a2" | grep -q "^ \{14\}ssh-ed25519 ${one:0:20}\.\.\.${one:52}" && grep -A1 "\[ \] key3 " "$T/a1" | grep -qF "...${one:52}" && grep -A1 "\[ \] key2 " "$T/a1" | grep -Eq "^ {14}ssh-rsa AAAA.{16}\.\.\..{16} wo\[31mrk$" && grep -q "ERROR.*$R/own. and .$D/one. have the same type" "$T/a1" && grep -q "ERROR.*$T/p/bad. is not a private SSH key" "$T/a1" && cmp "$R/own" "$D/id_ed25519" && cmp "$R/work" "$D/id_rsa" && cmp "$T/p/ec" "$D/id_ecdsa" && [ "$(mode "$D/id_ed25519") $(mode "$D/id_rsa") $(mode "$D/id_ecdsa")" = "0600 0600 0600" ] && ! grep -hv -e ----- "$R/own" "$R/work" "$D/one" "$D/two" "$T/p/ec" | grep -rqFf - "$T/out" "$S"'
 
 #@ create-user ubuntu-container
 reset; pve; R="$T/root/home/root/.ssh"; mkdir -p "$R" "$T/p"; rm -f "$T"/p/*; for i in own two; do ssh-keygen -q -t ed25519 -N '' -C $i -f "$T/p/$i"; done; ssh-keygen -q -t ecdsa -N '' -C ec -f "$T/p/ec"; cp "$T/p/own.pub" "$R/authorized_keys"
-run create-user.sh --user me --add-private-ssh-key "$T/p/own"; one=$rc$(grep -c "WARN.*$T/p/own can log in to this machine as root" "$T/out")
-run ubuntu-container.sh --defaults $P --add-private-ssh-key "$T/p/own" --add-private-ssh-key "$T/p/ec"; one=$one$rc$(grep -c "WARN.*$T/p/own can log in to this machine as root" "$T/out"); note_args | paste -sd " " - > "$T/a1"
+run create-user.sh --user me --add-private-ssh-key "$T/p/own"; one=$rc$(grep -c "WARN.*$T/p/own' can log in to this machine ('proxmox') as root" "$T/out")
+run ubuntu-container.sh --defaults $P --add-private-ssh-key "$T/p/own" --add-private-ssh-key "$T/p/ec"; one=$one$rc$(grep -c "WARN.*$T/p/own' can log in to this machine ('proxmox') as root" "$T/out"); note_args | paste -sd " " - > "$T/a1"
 expect "exit code 0 and one warning from both scripts, and the container gets both keys, with both paths in the note and the copies removed"; ok "private key: root's own login key is allowed with a warning, the option can repeat" '[ $one = 0101 ] && grep -q "create-user.sh .*--add-private-ssh-key [^ ]*/id_ecdsa --add-private-ssh-key [^ ]*/id_ed25519" "$T/calls" && grep -q "rm -rf .*setup-key" "$T/calls" && grep -qF -e "<--add-private-ssh-key> <$T/p/own> <--add-private-ssh-key> <$T/p/ec>" "$T/a1"'
 
 #@ create-user ubuntu-container
 reset; pve; mkdir -p "$T/p"; rm -f "$T"/p/*; for i in one two; do ssh-keygen -q -t ed25519 -N '' -C $i -f "$T/p/$i"; done; : > "$T/calls"; one=
-for s in "create-user.sh --user me" "ubuntu-container.sh --defaults $P"; do run $s --add-private-ssh-key "$T/p/one" --add-private-ssh-key "$T/p/two"; one=$one$rc$(grep -c "ERROR.*$T/p/one and $T/p/two have the same type" "$T/out"); done
+for s in "create-user.sh --user me" "ubuntu-container.sh --defaults $P"; do run $s --add-private-ssh-key "$T/p/one" --add-private-ssh-key "$T/p/two"; one=$one$rc$(grep -c "ERROR.*$T/p/one' and '$T/p/two' have the same type" "$T/out"); done
 expect "exit code 1 and one error that names both files, from both scripts, before anything is made"; ok "private key: two of one type are refused" '[ $one = 1111 ] && ! grep -Eq "pct create|usermod|useradd|adduser" "$T/calls"'
 
 #@ shell-profile node
@@ -719,6 +949,11 @@ for i in 1 2 3; do run add-keys.sh; done; sed 's/Last sync.*//' "$A" > "$T/a2"
 expect "exit code 0, only the sync time differs after 3 reruns, it is a full UTC time also when an old form was there, all 4 keys are there, and the file has mode 0600"; ok "add-keys: three reruns change no byte, other keys kept" '[ $rc = 0 ] && cmp "$T/a1" "$T/a2" && grep -Eq "^# <-- END .* Last sync: $TIMEPAT -->$" "$A" && [ "$(grep -c "^ssh-.* AAAA" "$A")" = 4 ] && [ "$(mode "$A")" = 0600 ]'
 
 #@ ubuntu-container
+# [A] also ticks settings that exclude each other: the two for forwarding, and the two for the restart time.
+reset; pve; touch "$T/flag.reboot"; typed ubuntu-container.sh '|||a||5|a|04:30|' $P --id 100 --hostname a --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512 --swap 0 --bridge vmbr0 --vlan 1 --ip dhcp --privileged --start-on-boot --passwordless-sudo --timezone Europe/London --skip shell-profile --skip firewall --skip fail2ban
+expect "exit code 0, every SSH setting is on, except that blocking wins over X11 forwarding, and a fixed restart time wins over minutes after the update, each with a line that says so, the risky ones are in the summary before the question, and the end has the line that restarts the container"; ok "ask: container, [A] with settings that exclude each other" '[ $rc = 0 ] && grep -q "auto-updates.sh --defaults --auto-updates-reboot-at 04:30$" "$T/calls" && grep -q "The restart has a fixed time" "$T/out" && grep -q "harden-ssh.sh --defaults --ssh-port 22 --user me --ssh-allow-root-login --ssh-allow-password-login --ssh-max-login-tries 5 --ssh-block-forwarding$" "$T/calls" && grep -q "SSH forwarding is blocked, so X11 forwarding stays off\." "$T/out" && sed "/Create the container/q" "$T/out" | grep -q "^  Password login  *yes" && tr -d "\r" < "$T/out" | grep -qx "pct reboot 100" && ! grep -q "pct reboot" "$T/calls"'
+
+#@ ubuntu-container
 # The slow copy checks that the summary is on the screen before the question about it, so it
 # stops for a while at the last line of the summary.
-reset; pve; fake tee 'while IFS= read -r l; do case $l in "  Extras "*) '"$SLEEP"' 1;; esac; printf "%s\n" "$l"; done | "$STORE/tools/tee" "$@"'; typed ubuntu-container.sh "|||n" $P --id 100 --hostname a --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512 --swap 0 --bridge vmbr0 --vlan 1 --ip dhcp --privileged --start-on-boot --add-febkosq8-public-ssh-keys --passwordless-sudo --timezone Europe/London --skip shell-profile --ssh-port 22 --ssh-allow-root-login --ssh-allow-password-login --tailscale --docker --docker-without-sudo --node --pnpm --pm2 --cloudflared --latest-git --git-name a --git-email a@b.c; expect "exit code 1 after the answer no, the whole summary is shown before the question, nothing is created, and there is no other question"; ok "ask: container, only the confirm" '[ $rc = 1 ] && sed "/Create the container/q" "$T/out" | grep -q "^  Extras " && grep -q "Nothing was created" "$T/out" && ! grep -q "pct create" "$T/calls" && [ "$(grep -c "): $" "$T/out")" -le 1 ]'
+reset; pve; fake tee 'while IFS= read -r l; do case $l in "  Extras "*) '"$SLEEP"' 1;; esac; printf "%s\n" "$l"; done | "$STORE/tools/tee" "$@"'; typed ubuntu-container.sh "|||n" $P --id 100 --hostname a --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512 --swap 0 --bridge vmbr0 --vlan 1 --ip dhcp --privileged --start-on-boot --add-febkosq8-public-ssh-keys --passwordless-sudo --timezone Europe/London --skip shell-profile --skip firewall --skip fail2ban --skip auto-updates --ssh-port 22 --ssh-max-login-tries 3 --ssh-block-forwarding --ssh-allow-root-login --ssh-allow-password-login --docker --docker-without-sudo --node --node-version 24 --pnpm --pm2 --cloudflared --git-name a --git-email a@b.c --git-use-github-ssh; expect "exit code 1 after the answer no, the whole summary is shown before the question, nothing is created, and there is no other question"; ok "ask: container, only the confirm" '[ $rc = 1 ] && sed "/Create the container/q" "$T/out" | grep -q "^  Extras " && grep -q "Nothing was created" "$T/out" && ! grep -q "pct create" "$T/calls" && [ "$(grep -c "): $" "$T/out")" -le 1 ]'

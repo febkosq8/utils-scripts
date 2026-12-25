@@ -1,17 +1,15 @@
 #!/bin/sh
-# Hides the Ubuntu welcome text at SSH login and the news that apt shows.
+# Hides the welcome text of the system at login, and the package news of Ubuntu.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/ubuntu/quiet-messages.sh | sudo sh
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/quiet-messages.sh | sudo sh -s -- [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.3.0'
+version='1.5.0'
 title='Quiet login messages setup'
 repo='https://github.com/febkosq8/utils-scripts'
-desc='Hides the Ubuntu welcome text at SSH login and the news that apt shows.'
+desc='Hides the welcome text of the system at login, and the package news of Ubuntu.'
 usage='quiet-messages.sh [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
-
-pam_file=/etc/pam.d/sshd
 
 # The name in the log lines and of the state file.
 state_script='quiet-messages'
@@ -38,7 +36,7 @@ load_say() {
 }
 
 load_fail() {
-    say_as core ERROR "Could not load $load_name from GitHub: $1" >&2
+    say_as core ERROR "Could not load '$load_name' from GitHub: $1" >&2
     exit 1
 }
 
@@ -51,7 +49,7 @@ load_shared() {
     load_at=0
     load_lines=
     shared_files=
-    load_say INFO "Loading $# shared file$load_s from GitHub."
+    load_say INFO "Loading '$#' shared file$load_s from GitHub."
     command -v curl >/dev/null 2>&1 || load_fail "curl is not installed."
     # Only this user can write to the new folder, so no one can swap a file.
     load_dir=$(mktemp -d 2>/dev/null) || load_fail "a temporary folder could not be made."
@@ -73,7 +71,7 @@ load_shared() {
     done
     rm -rf "$load_dir"
     trap - 0 HUP INT TERM
-    load_say SUCCESS "Loaded $# file$load_s in $(took "$load_t0")."
+    load_say SUCCESS "Loaded '$#' file$load_s in '$(took "$load_t0")'."
 }
 # <--Febkosq8 loader - end-->
 
@@ -85,30 +83,36 @@ main() {
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
             --no-state-file) shift ;;
-            *) fail "Unknown option: $1. Usage: $usage" ;;
+            *) fail "Unknown option: '$1'. Usage: $usage" ;;
         esac
     done
 
     machine_start
     machine_root
-    machine_ubuntu
+    machine_packages "this script supports apt, dnf and pacman. None of them was found." apt-get dnf pacman
     machine_end
 
-    if [ ! -f "$pam_file" ]; then
-        warn "OpenSSH server is not installed. Skipping the welcome text."
-    elif grep -Eq '^[^#].*pam_motd\.so' "$pam_file"; then
+    # Most systems show the text from the sshd file. Arch does it from system-login, which logins at the machine itself use too.
+    turned_off=0
+    for pam_file in /etc/pam.d/sshd /etc/pam.d/system-login; do
+        grep -Eqs '^[^#].*pam_motd\.so' "$pam_file" || continue
         sed -i '/^[^#].*pam_motd\.so/s/^/#/' "$pam_file"
-        debug "Wrote $pam_file."
-        success "Welcome text turned off."
-    else
+        turned_off=1
+        success "Welcome text turned off in '$pam_file'."
+    done
+    if [ "$turned_off" -eq 1 ]; then
+        :
+    elif [ -f /etc/pam.d/sshd ]; then
         log "Welcome text is already off."
+    else
+        warn "OpenSSH server is not installed. Skipping the welcome text."
     fi
 
     if command -v pro >/dev/null 2>&1; then
         pro config set apt_news=false
         success "Apt news turned off."
     else
-        log "The pro tool is not installed, so there is no apt news to turn off."
+        log "This system has no package news to turn off."
     fi
 }
 

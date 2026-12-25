@@ -2,7 +2,7 @@
 # Questions, lists to choose from, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.1.0
+# Version: 1.3.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
@@ -40,7 +40,8 @@ ask() {
     fi
     while :; do
         state_flush
-        printf '%s%s: ' "$1" "${2:+ [$2]}" >/dev/tty
+        # A question from ask_yes already shows its default, as the capital letter.
+        if [ "$3" = check_yes ]; then printf '%s: ' "$1"; else printf '%s%s: ' "$1" "${2:+ [$2]}"; fi >/dev/tty
         read -r answer </dev/tty || fail "The terminal sent no more input."
         answer=${answer:-$2}
         find_problem "$3" "$answer"
@@ -53,60 +54,130 @@ ask() {
 check_yes() {
     case $1 in
         [Yy]|[Yy][Ee][Ss]|[Nn]|[Nn][Oo]) ;;
-        *) printf 'Answer y for yes or n for no, not: %s\n' "$1" ;;
+        *) printf "Answer y for yes or n for no, not '%s'.\n" "$1" ;;
     esac
 }
 
-# Usage: ask_yes QUESTION DEFAULT. DEFAULT is y or n. $answer becomes 1 for yes or 0 for no.
+# Usage: ask_yes QUESTION DEFAULT. DEFAULT is y or n, and shown as a capital. $answer becomes 1 for yes or 0 for no.
 ask_yes() {
-    ask "$1 (y/n)" "$2" check_yes
+    case $2 in y) ask "$1 (Y/n)" y check_yes ;; *) ask "$1 (y/N)" n check_yes ;; esac
     case $answer in [Yy]*) answer=1 ;; *) answer=0 ;; esac
 }
 
 check_number() {
     case $1 in
         ''|0*|*[!0-9]*|????*) ;;
-        *) [ "$1" -gt "$choose_count" ] || return 0 ;;
+        *) [ "$1" -gt "$tick_count" ] || return 0 ;;
     esac
-    printf 'Enter a number from 1 to %s, not: %s\n' "$choose_count" "${1:-nothing}"
+    printf "Enter a number from 1 to '%s', not '%s'.\n" "$tick_count" "$1"
 }
 
-# Usage: choose QUESTION DEFAULT ENTRIES. Shows a numbered list and takes a number. ENTRIES has one entry per line:
-# the value, then an optional text. The value goes into $answer. A default that is the only entry is used right away.
+# Usage: choose QUESTION DEFAULT ENTRIES [HEADER]. Shows a list where one entry can be chosen. ENTRIES has one entry per
+# line: the value, then an optional text. The value goes into $answer. With a tab behind the value, the row shows only the
+# text behind the tab. HEADER is a line above the rows. A default that is the only entry is used right away.
 choose() {
     answer=$2
     can_ask || return 0
-    choose_count=$(printf '%s\n' "$3" | wc -l | tr -d ' ')
-    choose_default=$(printf '%s\n' "$3" | awk -v want="$2" '$1 "" == want { print NR; exit }')
-    if [ "$choose_count" -eq 1 ] && [ -n "$choose_default" ]; then
+    choose_values=$(printf '%s\n' "$3" | awk '{ if (!sub(/\t.*/, "")) $0 = $1; print }')
+    tick_entries=$(printf '%s\n' "$3" | awk '{ sub(/^[^\t]*\t/, ""); print }')
+    list_head=${4-}
+    tick_count=$(printf '%s\n' "$3" | wc -l | tr -d ' ')
+    tick_lines=$((tick_count + ${list_head:+1}+0))
+    choose_default=$(printf '%s\n' "$choose_values" | awk -v want="$2" '$0 "" == want { print NR; exit }')
+    if [ "$tick_count" -eq 1 ] && [ -n "$choose_default" ]; then
         log "$1: $answer. There is no other choice."
         return 0
     fi
-    printf '%s\n' "$3" | awk -v at="$choose_default" '{ printf "%3d) %s%s\n", NR, $0, (NR == at ? " (default)" : "") }'
-    ask "$1. Number from 1 to $choose_count" "$choose_default" check_number
-    answer=$(printf '%s\n' "$3" | awk -v at="$answer" 'NR == at { print $1 }')
-    debug "Chosen: $answer"
+    state_flush
+    if tick_start 1; then
+        tick_at=${choose_default:-1}
+        tick_keys "$1" choose_rows
+        answer=$tick_at
+    else
+        tick_at=0
+        tick_width=9999
+        choose_rows
+        ask "$1. Number from 1 to '$tick_count'" "$choose_default" check_number
+    fi
+    answer=$(printf '%s\n' "$choose_values" | awk -v at="$answer" 'NR == at')
+    log "$1: $answer"
 }
 
-# Usage: tick QUESTION TICKED ENTRIES CHECK. Shows a list where several entries can be ticked. TICKED has the values that
-# start ticked. ENTRIES has one entry per line: the value, then a text. The ticked values go into $answer.
+# Prints the rows of choose: numbered when tick_at is 0, or else with a pointer at row tick_at. A row that wraps would
+# break the redraw, so it is cut to fit.
+choose_rows() {
+    choose_room=$((tick_width + 20))
+    [ -z "$list_head" ] || printf '%*s%.*s\n' $((tick_at > 0 ? 4 : 5)) '' "$choose_room" "$list_head"
+    printf '%s\n' "$tick_entries" | awk -v at="$tick_at" -v first="$choose_default" -v room="$choose_room" '{
+        text = substr($0 (NR == first ? " (default)" : ""), 1, room)
+        if (at == 0) printf "%3d) %s\n", NR, text; else printf "%3s %s\n", (NR == at ? ">" : ""), text
+    }'
+}
+
+# Usage: choose_jump DIGIT. Moves to the row with that number. A second digit makes a number such as 12, if there is one.
+choose_jump() {
+    choose_typed=$choose_typed$1
+    [ "$choose_typed" -le "$tick_count" ] || choose_typed=$1
+    if [ "$choose_typed" -ge 1 ] && [ "$choose_typed" -le "$tick_count" ]; then tick_at=$choose_typed; else choose_typed=; fi
+}
+
+# Usage: table_rows HEADER ROWS. Lines up the columns of a list for choose or tick. HEADER has the column names, with | between
+# them, such as 'User|ID|Home'. ROWS has one row per line, with a tab between the cells. The first cell is the value of the
+# row, without spaces. The header goes into $table_head and the rows into $table_body.
+table_rows() {
+    table_body=$(printf '%s\n%s\n' "$1" "$2" | awk '
+        NR == 1 { gsub(/[|]/, "\t") }
+        {
+            row[NR] = $0
+            cells = split($0, cell, "\t")
+            for (i = 1; i <= cells; i++) if (length(cell[i]) > width[i]) width[i] = length(cell[i])
+        }
+        END {
+            for (n = 1; n <= NR; n++) {
+                cells = split(row[n], cell, "\t")
+                line = ""
+                for (i = 1; i <= cells; i++) line = line sprintf("%-" (width[i] + 2) "s", cell[i])
+                sub(/ +$/, "", line)
+                print line
+            }
+        }')
+    table_head=$(printf '%s\n' "$table_body" | head -n 1)
+    table_body=$(printf '%s\n' "$table_body" | tail -n +2)
+}
+
+# Usage: tick QUESTION TICKED ENTRIES CHECK [HEADER] [VALUES]. Shows a list where several entries can be ticked. TICKED has the
+# values that start ticked. ENTRIES has one entry per line: the value, then a text. A tab in the text starts a second line on the
+# screen. HEADER is a line above the rows. With it, the rows are shown as they are, so line them up first, such as with
+# table_rows. VALUES has one word for each entry, for rows that do not start with their value. The ticked values go into $answer.
 tick() {
     tick_on=" $2 "
-    tick_entries=$3
+    list_head=${5-}
+    tick_values=${6:-$(printf '%s\n' "$3" | cut -d ' ' -f 1)}
     tick_count=$(printf '%s\n' "$3" | wc -l | tr -d ' ')
+    tick_tab=$(printf '\t')
+    tick_lines=$(printf '%s\n' "$3" | tr '\t' '\n' | wc -l | tr -d ' ')
+    # Two lines are for long texts, so then the column of the values is small.
+    tick_column=15
+    [ "$tick_lines" -eq "$tick_count" ] || tick_column=5
+    tick_lines=$((tick_lines + ${list_head:+1}+0))
+    tick_entries=$3
+    [ -n "$list_head" ] || tick_entries=$(printf '%s\n' "$3" | awk -v column="$tick_column" '{
+        name = $1
+        sub(/^[^ ]+ */, "")
+        printf "%-" column "s %s\n", name, $0
+    }')
     while :; do
         if can_ask; then
             state_flush
-            if tick_start; then
-                tick_keys "$1"
-                tick_restore
-                trap state_end 0
+            if tick_start 2; then
+                tick_at=1
+                tick_keys "$1" tick_rows
             else
                 tick_numbers "$1"
             fi
         fi
         answer=
-        for tick_name in $(printf '%s\n' "$3" | cut -d ' ' -f 1); do
+        for tick_name in $tick_values; do
             case $tick_on in *" $tick_name "*) answer="$answer${answer:+ }$tick_name" ;; esac
         done
         find_problem "$4" "$answer"
@@ -117,12 +188,13 @@ tick() {
     ! can_ask || debug "Ticked for \"$1\": ${answer:-none}"
 }
 
-# Lets the script read single keys. Returns 1 when this terminal cannot do that, or is too small for the list.
+# Usage: tick_start HELP_LINES. Lets the script read single keys. Returns 1 when this terminal cannot do that, or is too
+# small for the list with its question and HELP_LINES lines of help.
 tick_start() {
     case ${TERM:-dumb} in dumb|unknown) return 1 ;; esac
     tick_size=$(stty size </dev/tty 2>/dev/null) && tick_tty=$(stty -g </dev/tty 2>/dev/null) || return 1
     # Some terminals, such as serial ones, report a size of 0.
-    [ "${tick_size% *}" -eq 0 ] || [ "${tick_size% *}" -gt $((tick_count + 2)) ] || return 1
+    [ "${tick_size% *}" -eq 0 ] || [ "${tick_size% *}" -gt $((tick_lines + 1 + $1)) ] || return 1
     [ "${tick_size#* }" -eq 0 ] || [ "${tick_size#* }" -gt 26 ] || return 1
     trap 'state_rc=$?; tick_restore; state_end "$state_rc"' 0
     trap 'exit 1' HUP INT TERM
@@ -140,16 +212,25 @@ tick_restore() {
     { stty "$tick_tty" </dev/tty && printf '\033[?25h' >/dev/tty; } 2>/dev/null || :
 }
 
-# Prints the rows: numbered when tick_at is 0, or else with a pointer at row tick_at.
+# Prints the rows: numbered when tick_at is 0, or else with a pointer at row tick_at. A row that wraps would break the
+# redraw, so it is cut to fit.
 tick_rows() {
     tick_n=0
-    while read -r tick_name tick_text; do
+    tick_room=$((tick_width + 17))
+    [ -z "$list_head" ] || printf '%8s%.*s\n' '' "$tick_room" "$list_head"
+    # shellcheck disable=SC2086 # One word for each row.
+    set -- $tick_values
+    while IFS= read -r tick_text; do
         tick_n=$((tick_n + 1))
+        tick_name=$1
+        shift
         tick_mark=' ' tick_head=' '
         case $tick_on in *" $tick_name "*) tick_mark=x ;; esac
         if [ "$tick_at" -eq 0 ]; then tick_head="$tick_n)"; elif [ "$tick_at" -eq "$tick_n" ]; then tick_head='>'; fi
-        # A row that wraps would break the redraw, so the text is cut to fit.
-        printf '%3s [%s] %-15s %.*s\n' "$tick_head" "$tick_mark" "$tick_name" "$tick_width" "$tick_text"
+        printf '%3s [%s] %.*s\n' "$tick_head" "$tick_mark" "$tick_room" "${tick_text%%"$tick_tab"*}"
+        case $tick_text in
+            *"$tick_tab"*) printf '%*s%.*s\n' $((tick_column + 9)) '' $((tick_room - tick_column - 1)) "${tick_text#*"$tick_tab"}" ;;
+        esac
     done <<EOF
 $tick_entries
 EOF
@@ -157,49 +238,70 @@ EOF
 
 # Usage: tick_flip ROW. Ticks the row, or unticks it.
 tick_flip() {
-    tick_name=$(printf '%s\n' "$tick_entries" | awk -v at="$1" 'NR == at { print $1 }')
+    # shellcheck disable=SC2086 # One word for each row.
+    tick_name=$(printf '%s\n' $tick_values | sed -n "${1}p")
     case $tick_on in
         *" $tick_name "*) tick_on="${tick_on%%" $tick_name "*} ${tick_on#*" $tick_name "}" ;;
         *) tick_on="$tick_on$tick_name " ;;
     esac
 }
 
+# Ticks every row.
+tick_all() {
+    # shellcheck disable=SC2086 # One word for each row.
+    tick_on=" $(printf '%s ' $tick_values)"
+}
+
+# Usage: tick_keys QUESTION ROWS. Call it after tick_start. Reads keys until Enter, and then puts the terminal back. ROWS is
+# the function that prints the rows: tick_rows, or choose_rows for a list where row tick_at is the answer.
 tick_keys() {
     tick_esc=$(printf '\033') tick_cr=$(printf '\r') tick_eot=$(printf '\004')
-    tick_at=1
     tick_seq=
-    printf '%s\nArrow keys move, Space ticks, Enter accepts.\n' "$1" >/dev/tty
+    choose_typed=
+    tick_width=${tick_size#* }
+    [ "$tick_width" -gt 0 ] || tick_width=80
+    printf '%s\n' "$1" >/dev/tty
+    if [ "$2" = tick_rows ]; then
+        printf '%.*s\n' "$tick_width" '[Up/Down] Move   [Space] Select   [Enter] Accept' \
+            "$tick_width" '[A] Select all   [C] Clear all selection'
+    else
+        printf '%.*s\n' "$tick_width" '[Up/Down] Move   [Enter] Accept'
+    fi >/dev/tty
     while :; do
         tick_width=$(stty size </dev/tty 2>/dev/null | cut -d ' ' -f 2)
         [ "${tick_width:-0}" -gt 26 ] || tick_width=80
         tick_width=$((tick_width - 26))
-        tick_rows >/dev/tty
+        "$2" >/dev/tty
         while :; do
             # The x keeps a new line, which $() would drop. Without a key, only the x comes back.
             tick_key=$(dd bs=1 count=1 </dev/tty 2>/dev/null && echo x) || fail "The terminal was closed."
             tick_key=${tick_key%x}
             tick_seq=${tick_key:+$tick_seq$tick_key}
-            case $tick_seq in
+            case $2:$tick_seq in
                 # Part of an arrow key. The rest follows.
-                "$tick_esc"|"${tick_esc}["|"${tick_esc}O") continue ;;
-                "${tick_esc}[A"|"${tick_esc}OA") tick_at=$((tick_at > 1 ? tick_at - 1 : tick_count)) ;;
-                "${tick_esc}[B"|"${tick_esc}OB") tick_at=$((tick_at < tick_count ? tick_at + 1 : 1)) ;;
-                ' ') tick_flip "$tick_at" ;;
-                "$tick_cr"|'
-') return 0 ;;
-                "$tick_eot") fail "The terminal sent no more input." ;;
+                *:"$tick_esc"|*:"${tick_esc}["|*:"${tick_esc}O") continue ;;
+                *:"${tick_esc}[A"|*:"${tick_esc}OA") choose_typed=; tick_at=$((tick_at > 1 ? tick_at - 1 : tick_count)) ;;
+                *:"${tick_esc}[B"|*:"${tick_esc}OB") choose_typed=; tick_at=$((tick_at < tick_count ? tick_at + 1 : 1)) ;;
+                'tick_rows: ') tick_flip "$tick_at" ;;
+                tick_rows:[Aa]) tick_all ;;
+                tick_rows:[Cc]) tick_on=' ' ;;
+                choose_rows:[0-9]) choose_jump "$tick_seq" ;;
+                *:"$tick_cr"|*:'
+') tick_restore; trap state_end 0; return 0 ;;
+                *:"$tick_eot") fail "The terminal sent no more input." ;;
                 *) tick_seq=; continue ;;
             esac
             tick_seq=
             break
         done
         # Up to the first row, then clear from there down.
-        printf '\033[%sA\r\033[J' "$tick_count" >/dev/tty
+        printf '\033[%sA\r\033[J' "$tick_lines" >/dev/tty
     done
 }
 
 check_tick_numbers() {
     case $1 in
+        [Aa][Ll][Ll]|[Nn][Oo][Nn][Ee]) return 0 ;;
         *[!0-9\ ]*) ;;
         *)
             for tick_n in $1; do
@@ -210,18 +312,22 @@ check_tick_numbers() {
             done
             [ "${tick_n:-1}" = 0 ] || return 0 ;;
     esac
-    printf 'Enter numbers from 1 to %s, separated by spaces, not: %s\n' "$tick_count" "$1"
+    printf "Enter numbers from 1 to '%s', separated by spaces, or all or none, not '%s'.\n" "$tick_count" "$1"
 }
 
-# The same list for a terminal without single keys. Typed numbers tick and untick.
+# The same list for a terminal without single keys. Typed numbers tick and untick, all ticks every row and none clears them.
 tick_numbers() {
     tick_at=0
     tick_width=200
     while :; do
         tick_rows
-        ask "$1. Numbers to tick or untick. Enter accepts" '' check_tick_numbers
-        [ -n "$answer" ] || return 0
-        for tick_n in $answer; do tick_flip "$tick_n"; done
+        ask "$1. Numbers to tick or untick, or all or none. Enter accepts" '' check_tick_numbers
+        case $answer in
+            '') return 0 ;;
+            [Aa]*) tick_all ;;
+            [Nn]*) tick_on=' ' ;;
+            *) for tick_n in $answer; do tick_flip "$tick_n"; done ;;
+        esac
     done
 }
 
@@ -262,7 +368,7 @@ check_addresses() {
     set -f
     for address in $1; do
         if is_ipv4 "$address" || is_ipv6 "$address" || is_range "$address"; then continue; fi
-        printf 'Not an address or range: %s. Use one such as 192.168.1.5 or 192.168.1.0/24.\n' "$address"
+        printf "Not an address or range: '%s'. Use one such as 192.168.1.5 or 192.168.1.0/24.\n" "$address"
         return 0
     done
 }
@@ -275,19 +381,19 @@ check_ports() {
     IFS=,
     for port in $ports; do
         in_range "${port%/udp}" 1 65535 && continue
-        printf 'Not a port: %s. Use numbers from 1 to 65535, separated by commas, with /udp behind a number for UDP.\n' "${port:-nothing}"
+        printf "Not a port: '%s'. Use numbers from 1 to 65535, separated by commas, with /udp behind a number for UDP.\n" "$port"
         return 0
     done
 }
 
 check_time() {
     [ -z "$1" ] || printf '%s\n' "$1" | grep -Eq '^([01][0-9]|2[0-3]):[0-5][0-9]$' ||
-        printf 'Not a time: %s. Use <hour>:<minute>, for example 03:30.\n' "$1"
+        printf "Not a time: '%s'. Use <hour>:<minute>, for example 03:30.\n" "$1"
 }
 
 check_version() {
     printf '%s\n' "$1" | grep -Eq '^(lts/(\*|[a-z]+)|node|v?[0-9]+(\.[0-9]+){0,2})$' ||
-        printf 'Not a Node.js version: %s. Use a number such as 24, or lts/* for the newest long-term version.\n' "$1"
+        printf "Not a Node.js version: '%s'. Use a number such as 24, or lts/* for the newest long-term version.\n" "$1"
 }
 
 home_of() {
@@ -297,6 +403,11 @@ home_of() {
 # Lists the users that people log in with.
 login_users() {
     getent passwd | awk -F: '$3 >= 1000 && $3 < 60000 { print $1 }'
+}
+
+# Reads user names, one per line, and prints rows for table_rows 'User|ID|Home'.
+user_rows() {
+    while read -r name; do getent passwd "$name" | awk -F: '{ print $1 "\t" $3 "\t" $6 }'; done
 }
 
 # Lists the users who have an SSH key.
@@ -309,6 +420,11 @@ key_users() {
 # Lists the network interfaces and their addresses, without the ones of containers and virtual machines.
 interfaces_list() {
     ip -br addr show | awk '{ sub(/@.*/, "", $1) } $1 != "lo" && $1 !~ /^(veth|fwbr|fwpr|fwln|tap[0-9]+i)/ { print }'
+}
+
+# The same, as rows for table_rows 'Interface|State|Addresses'.
+interface_rows() {
+    interfaces_list | awk '{ row = $1 "\t" $2 "\t"; $1 = $2 = ""; sub(/^ +/, ""); print row $0 }'
 }
 
 # The loader checks this last line, so a file that was cut off is never used.

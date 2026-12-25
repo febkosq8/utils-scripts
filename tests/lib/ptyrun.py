@@ -28,7 +28,7 @@ while time.time() < end:
     # A question ends with ": " and no new line. A half-read line of the start block ends with " : ".
     last = buf[seen:].split(b"\n")[-1]
     asked = last.endswith(b": ") and not last.endswith(b" : ") and not last.startswith(b"[")
-    if (asked or b"Enter accepts.\r\n" in buf[seen:]) and answers:
+    if (asked or b"[Enter] Accept\r\n" in buf[seen:]) and answers:
         if b"\nState file : " not in buf:
             os.kill(pid, 9)
             buf += b"\nQUESTION BEFORE THE START BLOCK\n"
