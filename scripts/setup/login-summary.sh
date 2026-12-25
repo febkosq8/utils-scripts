@@ -52,7 +52,9 @@ loading 'Reading session...'
 user=$(id -un)
 remote_ip=${SSH_CONNECTION:-manual/local}
 remote_ip=${remote_ip%% *}
-last_login=$(last -i -n 2 "$user" 2>/dev/null | awk -v user="$user" 'NR == 2 && $1 == user { print $3, $4, $5, $6, $7 }')
+# In UTC, such as 25-Dec-2026 17:05:04 UTC. With -F, last also shows the seconds and the year.
+last_login=$(LC_ALL=C TZ=UTC last -F -i -n 2 "$user" 2>/dev/null | awk -v user="$user" '
+    NR == 2 && $1 == user { printf "%s %02d-%s-%s %s UTC\n", $3, $6, $5, $8, $7 }')
 last_ip=${last_login%% *}
 last_time=${last_login#* }
 

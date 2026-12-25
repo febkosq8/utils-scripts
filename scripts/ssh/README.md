@@ -2,7 +2,7 @@
 
 ## What does this script do?
 
-Adds Febkosq8's public SSH keys to the current user's OpenSSH `authorized_keys` file. Existing unrelated entries are preserved, and keys already present are not added again. Neither platform variant removes keys that are later removed from the repository.
+Adds Febkosq8's public SSH keys to the current user's OpenSSH `authorized_keys` file. Existing unrelated entries are preserved, and keys already present are not added again. On Linux, a key that is only in the block of another Febkosq8 script is added here too, so it stays when that block changes. Neither platform variant removes keys that are later removed from the repository.
 
 ## Files
 

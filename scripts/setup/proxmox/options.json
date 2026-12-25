@@ -145,6 +145,15 @@
           "example": "192.168.1.1"
         },
         {
+          "flag": "--dns",
+          "type": "string",
+          "valueName": "ADDRESS",
+          "group": "Container",
+          "description": "The DNS server.",
+          "default": "the same as the host",
+          "example": "1.1.1.1"
+        },
+        {
           "flag": "--privileged",
           "type": "boolean",
           "group": "Container",
@@ -182,30 +191,63 @@
           "pattern": "^[a-z_][a-z0-9_-]{0,31}$"
         },
         {
-          "flag": "--ssh-key-file",
+          "flag": "--github-user",
+          "type": "string",
+          "valueName": "NAME_OR_URL",
+          "group": "Setup",
+          "description": "Your GitHub account, by name or github.com address. Git gets its public name and email, unless you give them. It adds no SSH keys by itself.",
+          "default": "none",
+          "pattern": "^(@|(https://)?(www\\.)?github\\.com/)?[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\\.keys)?/?$",
+          "example": "your-name"
+        },
+        {
+          "flag": "--add-file-public-ssh-keys",
           "type": "string",
           "valueName": "FILE",
           "group": "Setup",
-          "description": "A file on the host with SSH public keys. Root and the user both get them.",
+          "description": "A file on the host with public SSH keys. Root and the user both get them.",
           "example": "/root/your-keys.pub"
         },
         {
-          "flag": "--github-keys",
-          "type": "string",
-          "valueName": "NAME",
+          "flag": "--add-github-user-public-ssh-keys",
+          "type": "boolean",
           "group": "Setup",
-          "description": "The SSH keys of this GitHub account, by name or github.com address. Root and the user both get them.",
-          "default": "none",
-          "pattern": "^(@|(https://)?(www\\.)?github\\.com/)?[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\\.keys)?/?$",
-          "example": "your-name",
+          "description": "The public SSH keys of the --github-user account. Root and the user both get them.",
+          "default": false,
+          "requires": [
+            "--github-user"
+          ],
           "warning": "Whoever owns the account can log in, so check the name."
         },
         {
-          "flag": "--add-keys",
+          "flag": "--add-url-public-ssh-keys",
+          "type": "string",
+          "valueName": "URL",
+          "group": "Setup",
+          "description": "The public SSH keys in a text file on the web, one per line. The address must start with https://. Root and the user both get them.",
+          "default": "none",
+          "pattern": "^https://[^\\s/?#@]+([/?#]\\S*)?$",
+          "example": "https://example.com/keys.pub",
+          "warning": "Whoever controls the address when the script runs decides who can log in. The note and the log keep the address, so do not use one with a secret in it."
+        },
+        {
+          "flag": "--add-febkosq8-public-ssh-keys",
           "type": "boolean",
           "group": "Setup",
-          "description": "Also gives the user Febkosq8's SSH keys.",
-          "default": false
+          "description": "Also gives the user Febkosq8's own public SSH keys.",
+          "default": false,
+          "warning": "Febkosq8 can then log in as this user."
+        },
+        {
+          "flag": "--add-private-ssh-key",
+          "type": "string",
+          "valueName": "FILE",
+          "group": "Setup",
+          "description": "Copies this private SSH key from the host to the user's ~/.ssh in the container, so the user can sign in to other places, such as GitHub. It does not let anyone log in to the container. Repeat it for a key of another type.",
+          "default": "none",
+          "repeatable": true,
+          "example": "/root/github-key",
+          "warning": "Anyone with root in the container or on the host can read the key."
         },
         {
           "flag": "--passwordless-sudo",
@@ -235,6 +277,22 @@
           "max": 65535
         },
         {
+          "flag": "--ssh-allow-root-login",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "Root can log in over SSH too, with an SSH key. With --ssh-allow-password-login, a password also works, once you set one for root. Needs the harden-ssh step, and SSH keys from a file, GitHub or the web.",
+          "default": false,
+          "warning": "Whoever logs in as root controls the whole container."
+        },
+        {
+          "flag": "--ssh-allow-password-login",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "Users can log in over SSH with a password too. Needs the harden-ssh step.",
+          "default": false,
+          "warning": "Anyone who can reach the SSH port can then try passwords."
+        },
+        {
           "flag": "--skip",
           "type": "choice",
           "valueName": "STEP",
@@ -252,6 +310,36 @@
           ]
         },
         {
+          "flag": "--firewall-allow-ports",
+          "type": "string",
+          "valueName": "PORT,PORT",
+          "group": "Setup",
+          "description": "Also opens these ports in the firewall. A port is TCP, or UDP with /udp behind it. Needs the firewall step.",
+          "default": "none",
+          "pattern": "^[1-9][0-9]{0,4}(/udp)?(,[1-9][0-9]{0,4}(/udp)?)*$",
+          "example": "80,443,51820/udp"
+        },
+        {
+          "flag": "--fail2ban-never-ban",
+          "type": "string",
+          "valueName": "ADDRESS",
+          "group": "Setup",
+          "description": "Fail2Ban never bans this address or range. Repeat it for more. Needs the fail2ban step.",
+          "default": "none",
+          "repeatable": true,
+          "example": "192.168.1.0/24"
+        },
+        {
+          "flag": "--auto-updates-reboot-at",
+          "type": "string",
+          "valueName": "HH:MM",
+          "group": "Setup",
+          "description": "Restarts the container at this time when an update needs it. Needs the auto-updates step.",
+          "default": "never",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "example": "03:30"
+        },
+        {
           "flag": "--tailscale",
           "type": "boolean",
           "group": "Extras",
@@ -266,11 +354,31 @@
           "default": false
         },
         {
+          "flag": "--docker-without-sudo",
+          "type": "boolean",
+          "group": "Extras",
+          "description": "The user can run Docker without sudo.",
+          "default": false,
+          "requires": [
+            "--docker"
+          ],
+          "warning": "This gives the user root power."
+        },
+        {
           "flag": "--node",
           "type": "boolean",
           "group": "Extras",
           "description": "Installs Node.js for the user.",
           "default": false
+        },
+        {
+          "flag": "--node-version",
+          "type": "string",
+          "valueName": "VERSION",
+          "group": "Extras",
+          "description": "The Node.js version. Needs --node, --pnpm or --pm2.",
+          "default": "the newest long-term version",
+          "example": "24"
         },
         {
           "flag": "--pnpm",
@@ -318,20 +426,21 @@
           "type": "string",
           "valueName": "NAME",
           "group": "Extras",
-          "description": "The name on the user's commits. Git is set up only when you give this.",
-          "requires": [
-            "--git-email"
-          ]
+          "description": "The name on the user's commits. With --github-user, the default is the name on that GitHub profile. Without it, Git is set up only when you give this and --git-email."
         },
         {
           "flag": "--git-email",
           "type": "string",
           "valueName": "EMAIL",
           "group": "Extras",
-          "description": "The email on the user's commits.",
-          "requires": [
-            "--git-name"
-          ]
+          "description": "The email on the user's commits. With --github-user, the default is the public email of that GitHub account, or its noreply address. Without it, --git-name is needed too."
+        },
+        {
+          "flag": "--git-use-github-ssh",
+          "type": "boolean",
+          "group": "Extras",
+          "description": "Git uses SSH for every GitHub address. The user then needs an SSH key that GitHub knows, for example from --add-private-ssh-key. Needs a Git name and email.",
+          "default": false
         },
         {
           "flag": "--defaults",

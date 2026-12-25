@@ -24,6 +24,8 @@ A collection of utilities, scripts, and configuration files for setup, maintenan
 
 Before running a script, review its source and check its prerequisites. Use its documented command to download and run the current version from the repository's `main` branch. Each script's index entry links to its usage instructions.
 
+The setup scripts share code in [`scripts/setup/shared/`](./scripts/setup/shared). Each one downloads the parts it needs when it starts.
+
 ## Adding a script
 
 1. Place it under the appropriate category, such as `scripts/ssh/`, `scripts/setup/`, or `scripts/maintenance/`.

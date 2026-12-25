@@ -20,7 +20,7 @@ Looks for updates at 02:00 and installs them at 03:00, in the server's time zone
 
 | Option | Meaning |
 | --- | --- |
-| `--reboot-at HH:MM` | Restarts the server at this time when an update needs it, such as `03:30`. By default it never restarts by itself. |
+| `--auto-updates-reboot-at HH:MM` | Restarts the server at this time when an update needs it, such as `03:30`. By default it never restarts by itself. |
 | `--defaults` | Skips the question. |
 
 The settings are in `/etc/apt/apt.conf.d/52auto-updates`.

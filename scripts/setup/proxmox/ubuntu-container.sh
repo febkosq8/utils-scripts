@@ -3,525 +3,107 @@
 # https://github.com/febkosq8/utils-scripts
 # Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh -s -- --user NAME [options] [--defaults] [--verbose] [--state-dir DIR]
 # Run it as root on the Proxmox host. Every option is listed in the README next to this script.
+# shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.1.0'
+version='1.3.0'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
 usage='ubuntu-container.sh --user NAME [--id ID] [--hostname NAME] [--ubuntu VERSION]
   [--template-storage NAME] [--storage NAME] [--disk GB] [--cores N] [--memory MB] [--swap MB]
-  [--bridge NAME] [--vlan TAG] [--ip dhcp|ADDRESS/BITS] [--gateway ADDRESS] [--privileged] [--start-on-boot|--no-start-on-boot]
-  [--ssh-key-file FILE] [--github-keys NAME_OR_URL] [--add-keys] [--passwordless-sudo] [--timezone AREA/CITY] [--ssh-port PORT]
-  [--skip STEP] [--tailscale] [--docker] [--node] [--pnpm] [--pm2] [--cloudflared] [--latest-git] [--zsh]
-  [--git-name NAME] [--git-email EMAIL] [--defaults] [--verbose] [--state-dir DIR] [--help]'
+  [--bridge NAME] [--vlan TAG] [--ip dhcp|ADDRESS/BITS] [--gateway ADDRESS] [--dns ADDRESS] [--privileged] [--start-on-boot|--no-start-on-boot]
+  [--github-user NAME_OR_URL] [--add-file-public-ssh-keys FILE] [--add-github-user-public-ssh-keys]
+  [--add-url-public-ssh-keys URL] [--add-febkosq8-public-ssh-keys]
+  [--add-private-ssh-key FILE] [--passwordless-sudo] [--timezone AREA/CITY] [--ssh-port PORT]
+  [--ssh-allow-root-login] [--ssh-allow-password-login] [--skip STEP]
+  [--firewall-allow-ports PORT,PORT] [--fail2ban-never-ban ADDRESS] [--auto-updates-reboot-at HH:MM]
+  [--tailscale] [--docker] [--docker-without-sudo] [--node] [--node-version VERSION] [--pnpm] [--pm2]
+  [--cloudflared] [--latest-git] [--zsh]
+  [--git-name NAME] [--git-email EMAIL] [--git-use-github-ssh] [--defaults] [--verbose] [--state-dir DIR] [--help]
+  --add-febkosq8-public-ssh-keys lets Febkosq8 log in as the user, with the SSH keys Febkosq8 owns.'
 
 base_url='https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup'
 skippable='harden-ssh firewall fail2ban shell-profile login-messages quiet-messages auto-updates'
 temp_sudo=/etc/sudoers.d/99-ubuntu-container-setup
+# Holds the private SSH keys inside the container until create-user.sh has copied them.
+temp_key_dir=/root/99-ubuntu-container-setup-key
 # Where the scripts run as root inside the container keep their state files.
 root_state=/var/log/febkosq8-utils-scripts
 
-# Lines look like [HH:MM:SS] [LEVEL] [script] message. ERROR goes to stderr. DEBUG shows only with --verbose.
-# Everything a run prints is also copied to a state file, for debugging: /var/log/febkosq8-utils-scripts
-# as root, or ~/.local/state/febkosq8-utils-scripts otherwise. The last 10 runs of each script are kept.
+# The name in the log lines and of the state file.
 state_script='ubuntu-container'
-state_file=
-state_t0=$(date +%s)
-verbose=0
 
-say() {
-    printf '[%s] [%s] [%s] %s\n' "$(date +%H:%M:%S)" "$1" "$state_script" "$2"
+# <--Febkosq8 loader - start-->
+# The same block in every setup script. It loads the shared code from GitHub, as there may be no copy on this machine.
+
+# Prints the time in UTC, such as 25-Dec-2026 17:05:04 UTC, with the month always in English.
+utc_time() {
+    LC_ALL=C date -u '+%d-%b-%Y %H:%M:%S UTC'
 }
 
-log() {
-    say INFO "$*"
+# Usage: say_as TAG LEVEL TEXT. Prints one log line.
+say_as() {
+    printf '[%s] [%s] [%s] %s\n' "$(utc_time)" "$2" "$1" "$3"
 }
 
-success() {
-    say SUCCESS "$*"
+# Usage: load_say LEVEL TEXT. Prints a line and keeps it for the state file, which does not exist yet.
+load_say() {
+    load_line=$(say_as core "$1" "$2")
+    printf '%s\n' "$load_line"
+    load_lines="$load_lines$load_line
+"
 }
 
-warn() {
-    say WARN "$*"
-}
-
-debug() {
-    if [ "$verbose" -eq 1 ]; then
-        say DEBUG "$*"
-    elif [ -n "$state_file" ]; then
-        say DEBUG "$*" >>"$state_file"
-    fi
-}
-
-fail() {
-    say ERROR "$*" >&2
+load_fail() {
+    say_as core ERROR "Could not load $load_name from GitHub: $1" >&2
     exit 1
 }
 
-# Usage: took START. Prints the time since START (from date +%s), such as 1m 12s.
-took() {
-    took_s=$(($(date +%s) - $1))
-    if [ "$took_s" -ge 60 ]; then printf '%sm %ss' $((took_s / 60)) $((took_s % 60)); else printf '%ss' "$took_s"; fi
-}
-
-# Prints a time stamp such as 25-Dec-2026_01-15-30, with the month always in English.
-state_stamp() {
-    LC_ALL=C date +%d-%b-%Y_%H-%M-%S
-}
-
-# Usage: state_start "$@". Answers --help, reads --state-dir, starts the state file and prints the title.
-state_start() {
-    state_given_dir=
-    state_prev=
-    for state_arg in "$@"; do
-        if [ "$state_prev" = --state-dir ]; then
-            state_given_dir=$state_arg
-            case $state_arg in ''|-*) fail "--state-dir needs a folder." ;; esac
-        elif [ "$state_arg" = -h ] || [ "$state_arg" = --help ]; then
-            state_info
-            printf '\nUsage: %s\n' "$usage"
-            exit 0
-        fi
-        state_prev=$state_arg
-    done
-    [ "$state_prev" != --state-dir ] || fail "--state-dir needs a folder."
-    state_copying=0
-    state_open "$@"
-    state_info
-    printf '%-10s : %s\n' 'State file' "${state_file:-none}"
-    state_flush
-}
-
-# Prints the name, title, description, version and repository of this script.
-state_info() {
-    printf '%-10s : %s\n' Script "$state_script.sh" Title "$title" Desc "$desc" Version "$version" Repo "$repo"
-}
-
-# Creates an empty state file, $state_new, in $state_dir. If the name is taken, it tries the next second.
-state_create() {
-    # The umask makes a new folder 0700 and the file 0600. A folder that is already there keeps its mode.
-    (umask 077 && mkdir -p "$state_dir") || return 1
-    while :; do
-        state_new=$state_dir/$state_script-$(state_stamp).log
-        # set -C refuses a file that is already there, but still opens pipes and devices, so check for those too.
-        if [ ! -e "$state_new" ] && [ ! -L "$state_new" ] && (umask 077 && set -C && : >"$state_new") 2>/dev/null; then
-            # shellcheck disable=SC3067 # dash, bash and busybox all have -O.
-            [ -f "$state_new" ] && [ ! -L "$state_new" ] && [ -O "$state_new" ]
-            return
-        fi
-        [ -e "$state_new" ] || [ -L "$state_new" ] || return 1
-        sleep 1
-    done
-}
-
-# Starts the state file and copies everything the script prints into it.
-state_open() {
-    if [ -n "$state_given_dir" ]; then
-        case $state_given_dir in /*) ;; *) state_given_dir=$PWD/$state_given_dir ;; esac
-        state_dir=$state_given_dir
-    elif [ "$(id -u)" -eq 0 ]; then
-        state_dir=/var/log/febkosq8-utils-scripts
-    else
-        state_dir=${XDG_STATE_HOME:-$HOME/.local/state}/febkosq8-utils-scripts
-    fi
-    if ! state_create; then
-        [ -z "$state_given_dir" ] || fail "Cannot write state files to $state_dir. Choose another folder with --state-dir DIR."
-        return 0
-    fi
-    state_tmp=$(mktemp -d) && mkfifo "$state_tmp/out" "$state_tmp/err" || return 0
-    state_file=$state_new
-    printf '%s\n%s.sh %s\n%s\nArgs: %s\nHost: %s\nOS: %s\nUser: %s\nStart: %s\n\n' "$title" "$state_script" "$version" "$repo" "$*" \
-        "$(uname -n)" "$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"')" "$(id -un)" \
-        "$(state_stamp)" >>"$state_file"
-    # In a shared folder the old link and files can belong to another user. That must not stop the script.
-    ln -sfn "${state_file##*/}" "$state_dir/$state_script-latest.log" 2>/dev/null || :
-    # Newest first by file time, as the names do not sort by date.
-    # shellcheck disable=SC2010,SC2012 # The names are this script's own, with no odd characters.
-    ls -t "$state_dir" | grep -x "$state_script-[0-9]\{2\}-[A-Z][a-z]\{2\}-[0-9]\{4\}_[0-9]\{2\}-[0-9]\{2\}-[0-9]\{2\}\.log" | tail -n +11 |
-        while IFS= read -r state_old; do rm -f "$state_dir/$state_old" 2>/dev/null || :; done
-    state_copy
-    trap state_end 0
+# Usage: load_shared FILE... Stops the script when a file cannot be loaded whole.
+load_shared() {
+    load_t0=$(date +%s)
+    load_name=$1
+    load_s=s
+    [ $# -gt 1 ] || load_s=
+    load_at=0
+    load_lines=
+    shared_files=
+    load_say INFO "Loading $# shared file$load_s from GitHub."
+    command -v curl >/dev/null 2>&1 || load_fail "curl is not installed."
+    # Only this user can write to the new folder, so no one can swap a file.
+    load_dir=$(mktemp -d 2>/dev/null) || load_fail "a temporary folder could not be made."
+    trap 'rm -rf "$load_dir"' 0
     trap 'exit 1' HUP INT TERM
+    for load_name in "$@"; do
+        load_at=$((load_at + 1))
+        # The script itself can come in through stdin, so curl must not read that.
+        load_error=$(curl -q -fsS --proto '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
+            "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shared/$load_name" 2>&1 </dev/null) ||
+            load_fail "$(printf '%s\n' "${load_error:-curl failed.}" | head -n 1)"
+        [ "$(tail -n 1 "$load_dir/$load_name" 2>/dev/null)" = "# <--Febkosq8 $load_name - end-->" ] ||
+            load_fail "the file is not complete."
+        load_version=$(sed -n 's/^# Version: //p' "$load_dir/$load_name")
+        # shellcheck disable=SC1090 # It was just downloaded.
+        . "$load_dir/$load_name"
+        shared_files="$shared_files${shared_files:+, }$load_name $load_version"
+        load_say INFO "$load_at of $#: $load_name $load_version"
+    done
+    rm -rf "$load_dir"
+    trap - 0 HUP INT TERM
+    load_say SUCCESS "Loaded $# file$load_s in $(took "$load_t0")."
 }
-
-# Copies all output from now on to the state file, through the two pipes in $state_tmp.
-state_copy() {
-    # Two copies, so errors still reach the screen on stderr.
-    (trap '' HUP INT TERM && exec tee -a "$state_file") <"$state_tmp/out" &
-    state_tee_out=$!
-    (trap '' HUP INT TERM && exec tee -a "$state_file" >&2) <"$state_tmp/err" &
-    state_tee_err=$!
-    exec 3>&1 4>&2 >"$state_tmp/out" 2>"$state_tmp/err"
-    state_copying=1
-    rm -rf "$state_tmp"
-}
-
-# Stops copying, once everything printed so far is on the screen and in the state file.
-state_stop() {
-    [ "$state_copying" -eq 1 ] || return 0
-    state_copying=0
-    exec 1>&3 2>&4 3>&- 4>&-
-    wait "$state_tee_out" "$state_tee_err" || :
-}
-
-# Waits until everything printed so far is on the screen. Call it before anything that writes to /dev/tty,
-# as that skips the pipes and would show up first.
-state_flush() {
-    [ "$state_copying" -eq 1 ] || return 0
-    state_stop
-    if state_tmp=$(mktemp -d) && mkfifo "$state_tmp/out" "$state_tmp/err"; then
-        state_copy
-    else
-        warn "Cannot make a temporary folder. The rest of the output is not in the state file."
-    fi
-}
-
-# Usage: state_end [EXIT_CODE]. Runs on exit: prints the run time and closes the state file.
-state_end() {
-    state_rc=${1:-$?}
-    if [ "$state_rc" -eq 0 ]; then
-        state_line=$(say SUCCESS "Finished in $(took "$state_t0").")
-    else
-        state_line=$(say ERROR "Failed after $(took "$state_t0"), exit code $state_rc.")
-    fi
-    if [ -n "$state_file" ]; then
-        state_stop
-        say INFO "State file: $state_file" | tee -a "$state_file"
-        printf '%s\n\nExit code: %s\nEnd: %s\nRun time: %s\n' "$state_line" "$state_rc" \
-            "$(state_stamp)" "$(took "$state_t0")" >>"$state_file"
-    fi
-    if [ "$state_rc" -eq 0 ]; then printf '%s\n' "$state_line"; else printf '%s\n' "$state_line" >&2; fi
-}
+# <--Febkosq8 loader - end-->
 
 usage() {
     printf 'Usage: %s\n' "$usage"
 }
 
-# Questions need a terminal. Without one, or with --defaults, the default answer is used.
-can_ask() {
-    [ "$defaults" -eq 0 ] && ( : </dev/tty ) 2>/dev/null
-}
-
-# Usage: find_problem CHECK VALUE. CHECK is a function that prints what is wrong with VALUE, or nothing.
-# The text goes into $problem. Options and questions share the CHECK functions.
-find_problem() {
-    case $2 in
-        # Such as an arrow key, or a new line that would hide the rest from a check.
-        *[[:cntrl:]]*) problem="Use plain text only, without arrow keys or new lines." ;;
-        *) problem=$("$1" "$2") ;;
-    esac
-}
-
-# Usage: check CHECK VALUE. Stops the script when VALUE is wrong.
-check() {
-    find_problem "$1" "$2"
-    [ -z "$problem" ] || fail "$problem"
-}
-
-# Usage: check_given CHECK VALUE. The same, for an option that may have been left out.
-check_given() {
-    [ -z "$2" ] || check "$1" "$2"
-}
-
-# Usage: ask QUESTION DEFAULT CHECK. Asks again until CHECK finds nothing wrong. The reply goes into $answer.
-ask() {
-    if ! can_ask; then
-        answer=$2
-        check "$3" "$answer"
-        return 0
-    fi
-    while :; do
-        state_flush
-        printf '%s%s: ' "$1" "${2:+ [$2]}" >/dev/tty
-        read -r answer </dev/tty || fail "The terminal sent no more input."
-        answer=${answer:-$2}
-        find_problem "$3" "$answer"
-        [ -n "$problem" ] || break
-        say ERROR "$problem" >&2
+# Usage: keys_new KEYS FILE. Prints the KEYS that are on no line of FILE.
+keys_new() {
+    printf '%s\n' "$1" | while read -r type key comment; do
+        grep -Fq -e "$type $key" "$2" || printf '%s %s %s\n' "$type" "$key" "$comment"
     done
-    debug "Answer to \"$1\": ${answer:-none}"
-}
-
-check_yes() {
-    case $1 in
-        [Yy]|[Yy][Ee][Ss]|[Nn]|[Nn][Oo]) ;;
-        *) printf 'Answer y for yes or n for no, not: %s\n' "$1" ;;
-    esac
-}
-
-# Usage: ask_yes QUESTION DEFAULT. DEFAULT is y or n. $answer becomes 1 for yes or 0 for no.
-ask_yes() {
-    ask "$1 (y/n)" "$2" check_yes
-    case $answer in [Yy]*) answer=1 ;; *) answer=0 ;; esac
-}
-
-check_number() {
-    case $1 in
-        ''|0*|*[!0-9]*|????*) ;;
-        *) [ "$1" -gt "$choose_count" ] || return 0 ;;
-    esac
-    printf 'Enter a number from 1 to %s, not: %s\n' "$choose_count" "${1:-nothing}"
-}
-
-# Usage: choose QUESTION DEFAULT ENTRIES. Shows a numbered list and takes a number. ENTRIES has one entry per line:
-# the value, then an optional text. The value goes into $answer. A default that is the only entry is used right away.
-choose() {
-    answer=$2
-    can_ask || return 0
-    choose_count=$(printf '%s\n' "$3" | wc -l | tr -d ' ')
-    choose_default=$(printf '%s\n' "$3" | awk -v want="$2" '$1 "" == want { print NR; exit }')
-    if [ "$choose_count" -eq 1 ] && [ -n "$choose_default" ]; then
-        log "$1: $answer. There is no other choice."
-        return 0
-    fi
-    printf '%s\n' "$3" | awk -v at="$choose_default" '{ printf "%3d) %s%s\n", NR, $0, (NR == at ? " (default)" : "") }'
-    ask "$1. Number from 1 to $choose_count" "$choose_default" check_number
-    answer=$(printf '%s\n' "$3" | awk -v at="$answer" 'NR == at { print $1 }')
-    debug "Chosen: $answer"
-}
-
-# Usage: tick QUESTION TICKED ENTRIES CHECK. Shows a list where several entries can be ticked. TICKED has the values that
-# start ticked. ENTRIES has one entry per line: the value, then a text. The ticked values go into $answer.
-tick() {
-    tick_on=" $2 "
-    tick_entries=$3
-    tick_count=$(printf '%s\n' "$3" | wc -l | tr -d ' ')
-    while :; do
-        if can_ask; then
-            state_flush
-            if tick_start; then
-                tick_keys "$1"
-                tick_restore
-                trap state_end 0
-            else
-                tick_numbers "$1"
-            fi
-        fi
-        answer=
-        for tick_name in $(printf '%s\n' "$3" | cut -d ' ' -f 1); do
-            case $tick_on in *" $tick_name "*) answer="$answer${answer:+ }$tick_name" ;; esac
-        done
-        find_problem "$4" "$answer"
-        [ -n "$problem" ] || break
-        can_ask || fail "$problem"
-        say ERROR "$problem" >&2
-    done
-    ! can_ask || debug "Ticked for \"$1\": ${answer:-none}"
-}
-
-# Lets the script read single keys. Returns 1 when this terminal cannot do that, or is too small for the list.
-tick_start() {
-    case ${TERM:-dumb} in dumb|unknown) return 1 ;; esac
-    tick_size=$(stty size </dev/tty 2>/dev/null) && tick_tty=$(stty -g </dev/tty 2>/dev/null) || return 1
-    # Some terminals, such as serial ones, report a size of 0.
-    [ "${tick_size% *}" -eq 0 ] || [ "${tick_size% *}" -gt $((tick_count + 2)) ] || return 1
-    [ "${tick_size#* }" -eq 0 ] || [ "${tick_size#* }" -gt 26 ] || return 1
-    trap 'state_rc=$?; tick_restore; state_end "$state_rc"' 0
-    trap 'exit 1' HUP INT TERM
-    # A read ends after a second without a key, so a signal never has to wait for one.
-    if ! stty -icanon -echo min 0 time 10 susp undef </dev/tty 2>/dev/null; then
-        tick_restore
-        trap state_end 0
-        return 1
-    fi
-    printf '\033[?25l' >/dev/tty
-}
-
-# Puts the terminal back as it was, with the cursor visible.
-tick_restore() {
-    { stty "$tick_tty" </dev/tty && printf '\033[?25h' >/dev/tty; } 2>/dev/null || :
-}
-
-# Prints the rows: numbered when tick_at is 0, or else with a pointer at row tick_at.
-tick_rows() {
-    tick_n=0
-    while read -r tick_name tick_text; do
-        tick_n=$((tick_n + 1))
-        tick_mark=' ' tick_head=' '
-        case $tick_on in *" $tick_name "*) tick_mark=x ;; esac
-        if [ "$tick_at" -eq 0 ]; then tick_head="$tick_n)"; elif [ "$tick_at" -eq "$tick_n" ]; then tick_head='>'; fi
-        # A row that wraps would break the redraw, so the text is cut to fit.
-        printf '%3s [%s] %-15s %.*s\n' "$tick_head" "$tick_mark" "$tick_name" "$tick_width" "$tick_text"
-    done <<EOF
-$tick_entries
-EOF
-}
-
-# Usage: tick_flip ROW. Ticks the row, or unticks it.
-tick_flip() {
-    tick_name=$(printf '%s\n' "$tick_entries" | awk -v at="$1" 'NR == at { print $1 }')
-    case $tick_on in
-        *" $tick_name "*) tick_on="${tick_on%%" $tick_name "*} ${tick_on#*" $tick_name "}" ;;
-        *) tick_on="$tick_on$tick_name " ;;
-    esac
-}
-
-tick_keys() {
-    tick_esc=$(printf '\033') tick_cr=$(printf '\r') tick_eot=$(printf '\004')
-    tick_at=1
-    tick_seq=
-    printf '%s\nArrow keys move, Space ticks, Enter accepts.\n' "$1" >/dev/tty
-    while :; do
-        tick_width=$(stty size </dev/tty 2>/dev/null | cut -d ' ' -f 2)
-        [ "${tick_width:-0}" -gt 26 ] || tick_width=80
-        tick_width=$((tick_width - 26))
-        tick_rows >/dev/tty
-        while :; do
-            # The x keeps a new line, which $() would drop. Without a key, only the x comes back.
-            tick_key=$(dd bs=1 count=1 </dev/tty 2>/dev/null && echo x) || fail "The terminal was closed."
-            tick_key=${tick_key%x}
-            tick_seq=${tick_key:+$tick_seq$tick_key}
-            case $tick_seq in
-                # Part of an arrow key. The rest follows.
-                "$tick_esc"|"${tick_esc}["|"${tick_esc}O") continue ;;
-                "${tick_esc}[A"|"${tick_esc}OA") tick_at=$((tick_at > 1 ? tick_at - 1 : tick_count)) ;;
-                "${tick_esc}[B"|"${tick_esc}OB") tick_at=$((tick_at < tick_count ? tick_at + 1 : 1)) ;;
-                ' ') tick_flip "$tick_at" ;;
-                "$tick_cr"|'
-') return 0 ;;
-                "$tick_eot") fail "The terminal sent no more input." ;;
-                *) tick_seq=; continue ;;
-            esac
-            tick_seq=
-            break
-        done
-        # Up to the first row, then clear from there down.
-        printf '\033[%sA\r\033[J' "$tick_count" >/dev/tty
-    done
-}
-
-check_tick_numbers() {
-    case $1 in
-        *[!0-9\ ]*) ;;
-        *)
-            for tick_n in $1; do
-                case $tick_n in
-                    0*|????*) tick_n=0; break ;;
-                    *) [ "$tick_n" -le "$tick_count" ] || { tick_n=0; break; } ;;
-                esac
-            done
-            [ "${tick_n:-1}" = 0 ] || return 0 ;;
-    esac
-    printf 'Enter numbers from 1 to %s, separated by spaces, not: %s\n' "$tick_count" "$1"
-}
-
-# The same list for a terminal without single keys. Typed numbers tick and untick.
-tick_numbers() {
-    tick_at=0
-    tick_width=200
-    while :; do
-        tick_rows
-        ask "$1. Numbers to tick or untick. Enter accepts" '' check_tick_numbers
-        [ -n "$answer" ] || return 0
-        for tick_n in $answer; do tick_flip "$tick_n"; done
-    done
-}
-
-# Usage: github_name VALUE. Prints the account name in a name or github.com address, or nothing if it is neither.
-github_name() {
-    LC_ALL=C
-    name=$(printf '%s\n' "$1" | sed -E 's#^(https://)?(www\.)?github\.com/##; s#^@##; s#/$##; s#\.keys$##')
-    case $name in ''|*[!A-Za-z0-9-]*|-*|*-|*--*) return 0 ;; esac
-    [ "${#name}" -gt 39 ] || printf '%s\n' "$name"
-}
-
-check_github() {
-    [ -z "$1" ] || [ -n "$(github_name "$1")" ] ||
-        printf 'Not a GitHub account: %s. Use a name such as your-name, or its https://github.com address.\n' "$1"
-}
-
-# Usage: github_fetch NAME_OR_ADDRESS. Downloads the public SSH keys of an account and prints their fingerprints.
-# The keys go into $github_keys and the name into $github. If it fails, both stay empty and $problem says why.
-github_fetch() {
-    github='' github_keys=''
-    find_problem check_github "$1"
-    [ -z "$problem" ] || return 0
-    name=$(github_name "$1")
-    if ! command -v curl >/dev/null 2>&1 || ! command -v ssh-keygen >/dev/null 2>&1; then
-        problem="Reading keys from GitHub needs curl and ssh-keygen. Install them first."
-        return 0
-    fi
-    github_dir=$(mktemp -d)
-    log "Reading the SSH keys of github.com/$name."
-    curl_rc=0
-    # These keys can log in, so: https only, no redirects, no settings from a .curlrc, and limits on time and size.
-    # Some curl versions only know the size up front, so ulimit also stops a file that keeps growing.
-    code=$(ulimit -f 256; curl -q -s --proto '=https' --connect-timeout 10 --max-time 20 --max-filesize 65536 \
-        -o "$github_dir/answer" -w '%{http_code}' "https://github.com/$name.keys" 2>/dev/null) || curl_rc=$?
-    case $curl_rc:$code in
-        0:200) github_read ;;
-        0:404) problem="GitHub has no account called $name." ;;
-        0:429|0:5??) problem="GitHub is busy or limits requests right now (HTTP $code). Try again later." ;;
-        0:*) problem="GitHub gave an answer that is not keys (HTTP $code)." ;;
-        6:*) problem="Could not find github.com. Check the network and DNS." ;;
-        7:*) problem="Could not connect to github.com. Check the network." ;;
-        28:*) problem="GitHub did not answer in time. Try again later." ;;
-        63:*|153:*) problem="GitHub sent too much to be a list of keys." ;;
-        *) problem="Could not read from github.com (curl error $curl_rc)." ;;
-    esac
-    rm -rf "$github_dir"
-}
-
-# Keeps only plain public keys from the answer, without options or comments.
-github_read() {
-    : >"$github_dir/keys"
-    github_bad=0
-    github_prints=
-    while read -r type key _ || [ -n "$type" ]; do
-        case $type in
-            '') continue ;;
-            ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com) ;;
-            *) key= ;;
-        esac
-        case $key in ''|*[!A-Za-z0-9+/=]*) github_bad=$((github_bad + 1)); continue ;; esac
-        printf '%s %s github.com/%s\n' "$type" "$key" "$name" >"$github_dir/key"
-        if ! print=$(ssh-keygen -l -f "$github_dir/key" 2>/dev/null </dev/null); then
-            github_bad=$((github_bad + 1))
-        elif ! grep -Fxq -f "$github_dir/key" "$github_dir/keys"; then
-            cat "$github_dir/key" >>"$github_dir/keys"
-            github_prints="$github_prints$(printf '%s\n' "$print" | awk '{ printf "  %-22s %s", type, $2 }' type="$type")
-"
-        fi
-    done <"$github_dir/answer"
-    if [ ! -s "$github_dir/keys" ]; then
-        problem="GitHub gave an answer that is not keys."
-        [ "$github_bad" -gt 0 ] || problem="$name has no SSH keys on GitHub."
-        return 0
-    fi
-    github=$name
-    github_keys=$(cat "$github_dir/keys")
-    github_count=$(wc -l <"$github_dir/keys" | tr -d ' ')
-    [ "$github_bad" -eq 0 ] || warn "Left out $github_bad lines from GitHub that are not SSH keys."
-    log "SSH keys of github.com/$name. Whoever holds one of them can log in:"
-    printf '%s' "$github_prints"
-}
-
-# Asks for an account until its keys are read and agreed to. An empty answer leaves $github empty.
-ask_github() {
-    while :; do
-        github='' github_keys=''
-        ask "GitHub name or address. Leave empty for none" '' check_github
-        [ -n "$answer" ] || return 0
-        github_fetch "$answer"
-        if [ -n "$problem" ]; then
-            say ERROR "$problem" >&2
-            continue
-        fi
-        if [ "$github_count" -eq 1 ]; then ask_yes "Add this key?" n; else ask_yes "Add these $github_count keys?" n; fi
-        [ "$answer" -eq 0 ] || return 0
-    done
-}
-
-# For a list where every answer is fine.
-check_anything() {
-    :
-}
-
-# Usage: in_range NUMBER MIN MAX.
-in_range() {
-    case $1 in ''|0?*|*[!0-9]*|??????????*) return 1 ;; esac
-    [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
 }
 
 # Usage: in_list LIST VALUE. LIST has one entry per line.
@@ -532,11 +114,6 @@ in_list() {
 # Usage: one_line LIST. Prints the entries on one line, separated by spaces.
 one_line() {
     printf '%s\n' "$1" | paste -sd ' ' -
-}
-
-# Four numbers from 0 to 255 with no zero in front, as in RFC 3986, section 3.2.2.
-is_ipv4() {
-    printf '%s\n' "$1" | grep -Eq '^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$'
 }
 
 # The checks. Each one prints what is wrong with the value, or nothing.
@@ -610,6 +187,10 @@ check_gateway() {
     fi
 }
 
+check_dns() {
+    is_ipv4 "$1" || is_ipv6 "$1" || printf 'Not a valid DNS server: %s. Use an address such as 1.1.1.1.\n' "$1"
+}
+
 check_user() {
     if [ -z "$1" ]; then
         echo "Give the user to create, such as alex. The option is --user NAME."
@@ -620,6 +201,18 @@ check_user() {
     fi
 }
 
+# Stops when an option was given for a step that does not run.
+check_unused() {
+    [ "$docker_no_sudo" -eq 0 ] || [ "$docker" -eq 1 ] || fail "--docker-without-sudo needs Docker. The option is --docker."
+    [ -z "$node_version" ] || [ "$node" -eq 1 ] || fail "--node-version needs Node.js. The option is --node."
+    [ "$github_ssh" -eq 0 ] || [ -n "$git_name" ] || fail "--git-use-github-ssh needs Git. The options are --git-name NAME and --git-email EMAIL, or --github-user NAME."
+    [ -z "$open_ports" ] || ! skipped firewall || fail "--firewall-allow-ports needs the firewall step."
+    [ -z "$never_ban" ] || ! skipped fail2ban || fail "--fail2ban-never-ban needs the fail2ban step."
+    [ -z "$reboot_at" ] || ! skipped auto-updates || fail "--auto-updates-reboot-at needs the auto-updates step."
+}
+
+allow_needs='--ssh-allow-root-login and --ssh-allow-password-login need the harden-ssh step. Without it they do nothing.'
+
 # Usage: check_skip STEPS.
 check_skip() {
     set -f
@@ -629,12 +222,14 @@ check_skip() {
             *) printf 'Cannot skip %s. Steps you can skip: %s\n' "$step" "$skippable"; return 0 ;;
         esac
     done
-    case "$zsh $1 " in "1 "*" shell-profile "*) echo "zsh needs the shell-profile step." ;; esac
+    case "$zsh $1 " in "1 "*" shell-profile "*) echo "zsh needs the shell-profile step."; return 0 ;; esac
+    case "$allow_root$allow_password $1 " in 1*" harden-ssh "*) echo "$allow_needs" ;; esac
 }
 
 # Usage: check_steps STEPS. The steps to run, as ticked in the list.
 check_steps() {
-    [ "$zsh" != 1 ] || case " $1 " in *" shell-profile "*) ;; *) echo "zsh needs the shell-profile step." ;; esac
+    [ "$zsh" != 1 ] || case " $1 " in *" shell-profile "*) ;; *) echo "zsh needs the shell-profile step."; return 0 ;; esac
+    [ -z "$allow_root$allow_password" ] || case " $1 " in *" harden-ssh "*) ;; *) echo "$allow_needs" ;; esac
 }
 
 check_key_file() {
@@ -647,10 +242,17 @@ check_key_file() {
     fi
 }
 
-# Usage: check_sources SOURCES. harden-ssh would lock out a user without a key.
+# Usage: check_sources SOURCES. harden-ssh would lock out a user without a key. Root does not get Febkosq8's keys.
 check_sources() {
-    skipped harden-ssh || [ -n "$1$key_file$github" ] || [ "$add_keys" = 1 ] ||
-        printf 'harden-ssh turns off password logins, so %s needs an SSH key. Choose where it comes from. The options are --ssh-key-file FILE, --github-keys NAME and --add-keys, or --skip harden-ssh.\n' "$user"
+    ! skipped harden-ssh || return 0
+    if [ -z "$1$key_file$github$url" ] && [ "$add_febkosq8_ssh_keys" != 1 ]; then
+        printf 'With harden-ssh, %s needs an SSH key. Choose where it comes from. The options are --add-file-public-ssh-keys FILE, --github-user NAME with --add-github-user-public-ssh-keys, --add-url-public-ssh-keys URL and --add-febkosq8-public-ssh-keys, or --skip harden-ssh.\n' "$user"
+    elif [ "$allow_root" = 1 ] && [ -z "$key_file$github$url" ]; then
+        case " $1 " in
+            *' file '*|*' github '*|*' url '*) ;;
+            *) echo "With --ssh-allow-root-login, root needs an SSH key. The options are --add-file-public-ssh-keys FILE, --github-user NAME with --add-github-user-public-ssh-keys and --add-url-public-ssh-keys URL." ;;
+        esac
+    fi
 }
 
 check_timezone() {
@@ -778,28 +380,47 @@ rerun_command() {
     [ "$hostname" = "$default_hostname" ] || set -- "$@" --hostname "$hostname"
     set -- "$@" --ubuntu "$ubuntu" --template-storage "$template_storage" --storage "$storage" --disk "$disk" \
         --cores "$cores" --memory "$memory" --swap "$swap" --bridge "$bridge" ${vlan:+--vlan "$vlan"} \
-        --ip "$ip" ${gateway:+--gateway "$gateway"}
+        --ip "$ip" ${gateway:+--gateway "$gateway"} ${dns:+--dns "$dns"}
     [ "$privileged" -eq 0 ] || set -- "$@" --privileged
     if [ "$onboot" -eq 1 ]; then set -- "$@" --start-on-boot; else set -- "$@" --no-start-on-boot; fi
     case $key_file in
         '') ;;
-        /*) set -- "$@" --ssh-key-file "$key_file" ;;
-        *) set -- "$@" --ssh-key-file "$PWD/$key_file" ;;
+        /*) set -- "$@" --add-file-public-ssh-keys "$key_file" ;;
+        *) set -- "$@" --add-file-public-ssh-keys "$PWD/$key_file" ;;
     esac
-    set -- "$@" ${github:+--github-keys "$github"}
-    [ "$add_keys" -eq 0 ] || set -- "$@" --add-keys
+    # Without its keys, the account only gave the Git name and email, and those are in the command themselves.
+    [ -z "$github" ] || set -- "$@" --github-user "$github" --add-github-user-public-ssh-keys
+    set -- "$@" ${url:+--add-url-public-ssh-keys "$url"}
+    [ "$add_febkosq8_ssh_keys" -eq 0 ] || set -- "$@" --add-febkosq8-public-ssh-keys
+    while IFS= read -r key_path; do
+        case $key_path in
+            '') ;;
+            /*) set -- "$@" --add-private-ssh-key "$key_path" ;;
+            *) set -- "$@" --add-private-ssh-key "$PWD/$key_path" ;;
+        esac
+    done <<EOF
+$private_keys
+EOF
     [ "$passwordless" -eq 0 ] || set -- "$@" --passwordless-sudo
     set -- "$@" ${timezone:+--timezone "$timezone"} ${ssh_port:+--ssh-port "$ssh_port"}
+    [ "$allow_root" -eq 0 ] || set -- "$@" --ssh-allow-root-login
+    [ "$allow_password" -eq 0 ] || set -- "$@" --ssh-allow-password-login
     for value in $skip; do set -- "$@" --skip "$value"; done
+    set -- "$@" ${open_ports:+--firewall-allow-ports "$open_ports"}
+    for value in $never_ban; do set -- "$@" --fail2ban-never-ban "$value"; done
+    set -- "$@" ${reboot_at:+--auto-updates-reboot-at "$reboot_at"}
     [ "$tailscale" -eq 0 ] || set -- "$@" --tailscale
     [ "$docker" -eq 0 ] || set -- "$@" --docker
+    [ "$docker_no_sudo" -eq 0 ] || set -- "$@" --docker-without-sudo
     [ "$node" -eq 0 ] || set -- "$@" --node
+    set -- "$@" ${node_version:+--node-version "$node_version"}
     [ "$pnpm" -eq 0 ] || set -- "$@" --pnpm
     [ "$pm2" -eq 0 ] || set -- "$@" --pm2
     [ "$cloudflared" -eq 0 ] || set -- "$@" --cloudflared
     [ "$latest_git" -eq 0 ] || set -- "$@" --latest-git
     [ "$zsh" -eq 0 ] || set -- "$@" --zsh
     [ -z "$git_name" ] || set -- "$@" --git-name "$git_name" --git-email "$git_email"
+    [ "$github_ssh" -eq 0 ] || set -- "$@" --git-use-github-ssh
     [ "$verbose" -eq 0 ] || set -- "$@" --verbose
     [ -z "$state_given_dir" ] || set -- "$@" --state-dir "$state_given_dir"
     # The Notes box fits about 68 characters, and one longer line makes the whole note wider than the box.
@@ -832,6 +453,22 @@ note_list() {
 # Usage: note_row NAME HTML. Prints one table row.
 note_row() {
     printf '<tr><td width="125">%s</td><td>%s</td></tr>\n' "$1" "$2"
+}
+
+# Usage: summary_row NAME VALUE. Prints one line of the summary.
+summary_row() {
+    printf '  %-16s %s\n' "$1" "$2"
+}
+
+# Usage: given_rows ROW. Runs ROW NAME VALUE for each of these settings that is in use.
+given_rows() {
+    [ -z "$dns" ] || "$1" 'DNS server' "$dns"
+    [ -z "$open_ports" ] || "$1" 'Open ports' "$(note_list "$(printf '%s\n' "$open_ports" | tr , ' ')")"
+    [ -z "$never_ban" ] || "$1" 'Never banned' "$(note_list "$never_ban")"
+    [ -z "$reboot_at" ] || "$1" 'Restart time' "$reboot_at"
+    [ "$docker_no_sudo" -eq 0 ] || "$1" 'Docker no sudo' "$user"
+    [ -z "$node_version" ] || "$1" 'Node.js version' "$node_version"
+    [ "$github_ssh" -eq 0 ] || "$1" 'GitHub over SSH' yes
 }
 
 # Usage: note_fold TITLE. Prints what it reads as a folded part, with a line below it.
@@ -870,6 +507,12 @@ note_text() {
     {
         printf '<table width="100%%">\n'
         note_row 'Time zone' "$(note_html "${timezone:-unchanged}")"
+        note_row 'Public SSH keys' "$(note_html "${ssh_keys:-none}")"
+        note_row 'Private SSH keys' "$(note_html "$private_shown")"
+        note_row Git "$(note_html "${git_as:-not set up}")"
+        note_row 'Root login' "$root_login"
+        note_row 'Password login' "$password_login"
+        given_rows note_row
         note_row Sudo "$( [ "$passwordless" -eq 1 ] && echo 'no password needed' || echo 'asks for a password')"
         note_row Privileged "$( [ "$privileged" -eq 1 ] && echo yes || echo no)"
         note_row 'Steps done' "$(note_list "$steps_done")"
@@ -896,8 +539,15 @@ write_note() {
         warn "Could not write the note of container $id."
 }
 
-# Removes the temporary sudo rule. If that fails, the next call tries again. The last one is on exit.
+# Removes the temporary sudo rule and the copies of the private keys. If that fails, the next call tries again. The last one is on exit.
 cleanup() {
+    if [ "$temp_key_added" -eq 1 ]; then
+        if in_container rm -rf "$temp_key_dir"; then
+            temp_key_added=0
+        else
+            warn "Could not remove $temp_key_dir inside container $id. It has private SSH keys, so remove it yourself."
+        fi
+    fi
     [ "$temp_sudo_added" -eq 1 ] || return 0
     if in_container rm -f "$temp_sudo"; then
         temp_sudo_added=0
@@ -907,15 +557,17 @@ cleanup() {
 }
 
 main() {
-    state_start "$@"
+    load_shared common.sh questions.sh keys.sh
+    start_masked "$@"
     defaults=0
     id='' hostname='' ubuntu='' template_storage='' storage='' disk='' cores='' memory='' swap=''
     bridge='' vlan='' ip='' gateway='' privileged='' onboot=''
-    user='' key_file='' github_from='' github='' github_keys='' add_keys='' passwordless='' timezone='' ssh_port='' skip=''
+    user='' key_file='' github_user='' add_github=0 github='' github_keys='' url_from='' url='' url_keys='' add_febkosq8_ssh_keys='' private_keys='' passwordless='' timezone='' ssh_port='' allow_root='' allow_password='' skip=''
     tailscale='' docker='' node='' pnpm='' pm2='' cloudflared='' latest_git='' zsh='' git_name='' git_email=''
+    dns='' open_ports='' never_ban='' reboot_at='' docker_no_sudo='' node_version='' github_ssh=''
     while [ $# -gt 0 ]; do
         case $1 in
-            --id|--hostname|--ubuntu|--template-storage|--storage|--disk|--cores|--memory|--swap|--bridge|--vlan|--ip|--gateway|--ssh-key-file|--github-keys|--user|--timezone|--ssh-port|--skip|--git-name|--git-email)
+            --id|--hostname|--ubuntu|--template-storage|--storage|--disk|--cores|--memory|--swap|--bridge|--vlan|--ip|--gateway|--dns|--github-user|--add-file-public-ssh-keys|--add-url-public-ssh-keys|--add-private-ssh-key|--user|--timezone|--ssh-port|--skip|--firewall-allow-ports|--fail2ban-never-ban|--auto-updates-reboot-at|--node-version|--git-name|--git-email)
                 [ $# -ge 2 ] || fail "$1 needs a value."
                 case $1 in
                     --id) id=$2 ;;
@@ -931,8 +583,16 @@ main() {
                     --vlan) vlan=$2 ;;
                     --ip) ip=$2 ;;
                     --gateway) gateway=$2 ;;
-                    --ssh-key-file) key_file=$2 ;;
-                    --github-keys) github_from=$2 ;;
+                    --add-file-public-ssh-keys) key_file=$2 ;;
+                    --dns) dns=$2 ;;
+                    --github-user) github_user=$2 ;;
+                    --firewall-allow-ports) open_ports=$2 ;;
+                    --fail2ban-never-ban) never_ban="$never_ban $2" ;;
+                    --auto-updates-reboot-at) reboot_at=$2 ;;
+                    --node-version) node_version=$2 ;;
+                    --add-url-public-ssh-keys) url_from=$2 ;;
+                    --add-private-ssh-key) private_keys="$private_keys${private_keys:+
+}$2" ;;
                     --user) user=$2 ;;
                     --timezone) timezone=$2 ;;
                     --ssh-port) ssh_port=$2 ;;
@@ -941,13 +601,19 @@ main() {
                     --git-email) git_email=$2 ;;
                 esac
                 shift 2 ;;
+            --add-private-ssh-key=*) fail "Put a space, not =, between --add-private-ssh-key and the file." ;;
+            --ssh-allow-root-login) allow_root=1; shift ;;
+            --ssh-allow-password-login) allow_password=1; shift ;;
             --privileged) privileged=1; shift ;;
             --start-on-boot) onboot=1; shift ;;
             --no-start-on-boot) onboot=0; shift ;;
-            --add-keys) add_keys=1; shift ;;
+            --add-github-user-public-ssh-keys) add_github=1; shift ;;
+            --add-febkosq8-public-ssh-keys) add_febkosq8_ssh_keys=1; shift ;;
             --passwordless-sudo) passwordless=1; shift ;;
             --tailscale) tailscale=1; shift ;;
             --docker) docker=1; shift ;;
+            --docker-without-sudo) docker_no_sudo=1; shift ;;
+            --git-use-github-ssh) github_ssh=1; shift ;;
             --node) node=1; shift ;;
             --pnpm) pnpm=1; node=1; shift ;;
             --pm2) pm2=1; node=1; shift ;;
@@ -957,7 +623,10 @@ main() {
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
-            *) usage >&2; fail "Unknown option: $1" ;;
+            *)
+                # The unknown option can then be a line of the key.
+                [ "$mask_on" -eq 0 ] || fail "The value of --add-private-ssh-key is not a file."
+                usage >&2; fail "Unknown option: $1" ;;
         esac
     done
 
@@ -1001,11 +670,26 @@ main() {
     check_given check_user "$user"
     check_given check_skip "${skip# }"
     check_given check_key_file "$key_file"
+    private_keys_check "$private_keys"
+    [ -z "$problem" ] || fail "$problem"
     check_given check_timezone "$timezone"
     check_given check_ssh_port "$ssh_port"
     check_given check_git_email "$git_email"
-    if [ -n "$github_from" ]; then
-        github_fetch "$github_from"
+    check_given check_dns "$dns"
+    check_given check_ports "$open_ports"
+    check_given check_addresses "${never_ban# }"
+    check_given check_time "$reboot_at"
+    check_given check_version "$node_version"
+    check_given check_github "$github_user"
+    github_user=$(github_name "$github_user")
+    if [ "$add_github" -eq 1 ] && [ -n "$github_user" ]; then
+        github_fetch "$github_user"
+        [ -z "$problem" ] || fail "$problem"
+    elif [ "$add_github" -eq 1 ] && ! can_ask; then
+        fail "--add-github-user-public-ssh-keys needs an account. The option is --github-user NAME_OR_URL."
+    fi
+    if [ -n "$url_from" ]; then
+        url_fetch "$url_from"
         [ -z "$problem" ] || fail "$problem"
     fi
 
@@ -1033,7 +717,7 @@ main() {
         ! skipped "$step" || continue
         steps="$steps $step"
         case $step in
-            harden-ssh) text="Own SSH port, key logins only" ;;
+            harden-ssh) text="Own SSH port, limits who can log in" ;;
             firewall) text="Blocks everything except SSH" ;;
             fail2ban) text="Bans repeated failed logins" ;;
             shell-profile) text="Bash settings" ;;
@@ -1051,22 +735,39 @@ main() {
         done
     fi
 
+    [ "$add_github" -eq 0 ] || [ -n "$github" ] || ask_keys github_fetch "GitHub name or address" check_github
+
     # Where the SSH keys come from, without what an option already set.
     entries=
     [ -n "$key_file" ] || entries="file A file with public keys on this host
 "
     [ -n "$github" ] || entries="${entries}github A GitHub profile
 "
-    [ -n "$add_keys" ] || entries="${entries}febkosq8 Febkosq8's own keys, for Febkosq8's servers
+    [ -n "$url" ] || entries="${entries}url A text file on the web
+"
+    [ -n "$add_febkosq8_ssh_keys" ] || entries="${entries}febkosq8 Febkosq8's own keys, for Febkosq8's servers
 "
     if [ -n "$entries" ]; then
         while :; do
-            tick "SSH keys that can log in as $user" '' "${entries%?}" check_sources
+            tick "Public SSH keys that can log in as $user" '' "${entries%?}" check_sources
             for source in $answer; do
                 case $source in
                     file) ask "File with SSH public keys. Leave empty for none" '' check_key_file; key_file=$answer ;;
-                    github) ask_github ;;
-                    febkosq8) add_keys=1 ;;
+                    github)
+                        if [ -z "$github_user" ]; then
+                            ask_keys github_fetch "GitHub name or address" check_github
+                        else
+                            # The account is known already, so only its keys need a yes.
+                            github_fetch "$github_user"
+                            if [ -n "$problem" ]; then
+                                say ERROR "$problem" >&2
+                            else
+                                ask_yes "Add these keys of github.com/$github?" n
+                                [ "$answer" -eq 1 ] || github='' github_keys=''
+                            fi
+                        fi ;;
+                    url) ask_keys url_fetch "The https address of the keys. Whoever controls it decides who can log in" check_url ;;
+                    febkosq8) add_febkosq8_ssh_keys=1 ;;
                 esac
             done
             # Ticked, but then left empty.
@@ -1075,10 +776,26 @@ main() {
             say ERROR "$problem" >&2
         done
     fi
-    add_keys=${add_keys:-0}
+    add_febkosq8_ssh_keys=${add_febkosq8_ssh_keys:-0}
+    github_user=${github_user:-$github}
+    [ -n "$private_keys" ] || ask_private_keys "$user"
+    private_shown=$(printf '%s\n' "${private_keys:-none}" | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')
     [ -n "$passwordless" ] || { ask_yes "Let $user use sudo without a password?" n; passwordless=$answer; }
     [ -n "$timezone" ] || { ask "Time zone" "$host_timezone" check_timezone; timezone=$answer; }
     skipped harden-ssh || [ -n "$ssh_port" ] || { ask "SSH port" 22 check_ssh_port; ssh_port=$answer; }
+    if ! skipped harden-ssh; then
+        [ -n "$allow_password" ] || { ask_yes "Allow SSH logins with a password? Anyone who can reach the port can then try passwords" n; allow_password=$answer; }
+        # With only Febkosq8's keys, root has no key to log in with.
+        [ -n "$allow_root" ] || [ -z "$key_file$github$url" ] || { ask_yes "Let root log in over SSH?" n; allow_root=$answer; }
+    fi
+    allow_root=${allow_root:-0} allow_password=${allow_password:-0}
+    root_login=no password_login=no
+    [ "$allow_root" -eq 0 ] || root_login='with a key'
+    if [ "$allow_password" -eq 1 ]; then
+        password_login=yes
+        [ "$allow_root" -eq 0 ] || root_login='with a key or a password'
+    fi
+    ! skipped harden-ssh || root_login=unchanged password_login=unchanged
 
     entries=
     [ -n "$tailscale" ] || entries="tailscale Private network. Waits for you to sign in
@@ -1114,8 +831,24 @@ main() {
     fi
     tailscale=${tailscale:-0} docker=${docker:-0} node=${node:-0} pnpm=${pnpm:-0} pm2=${pm2:-0}
     cloudflared=${cloudflared:-0} latest_git=${latest_git:-0} zsh=${zsh:-0}
+    [ "$docker" -eq 0 ] || [ -n "$docker_no_sudo" ] || { ask_yes "Let $user run Docker without sudo? This gives them root power" n; docker_no_sudo=$answer; }
+    docker_no_sudo=${docker_no_sudo:-0}
+    # The GitHub account fills in what no option gave.
+    if [ -n "$github_user" ] && { [ -z "$git_name" ] || [ -z "$git_email" ]; }; then
+        github_profile "$github_user"
+        if [ -n "$problem" ]; then
+            warn "$problem"
+        else
+            profile_name=${git_name:-$profile_name} profile_email=${git_email:-$profile_email}
+            ask_yes "Set up Git as $profile_name <$profile_email>, from GitHub?" y
+            [ "$answer" -eq 0 ] || git_name=$profile_name git_email=$profile_email
+        fi
+    fi
     [ -n "$git_name" ] || { ask "Name for Git commits. Leave empty to skip Git" '' check_git_name; git_name=$answer; }
     [ -z "$git_name" ] || [ -n "$git_email" ] || { ask "Email for Git commits" '' check_git_email; git_email=$answer; }
+    [ -z "$git_name" ] || [ -z "$private_keys" ] || [ -n "$github_ssh" ] || { ask_yes "Use SSH for every GitHub address?" n; github_ssh=$answer; }
+    github_ssh=${github_ssh:-0}
+    check_unused
 
     template=$(printf '%s\n' "$available" | grep -F "ubuntu-$ubuntu-standard_" | sort -V | tail -n 1)
     features=nesting=1
@@ -1134,19 +867,24 @@ main() {
     [ "$pnpm" -eq 0 ] || extras="$extras pnpm"
     [ "$pm2" -eq 0 ] || extras="$extras pm2"
     [ "$cloudflared" -eq 0 ] || extras="$extras cloudflared"
+    git_as="${git_name:+$git_name <$git_email>}"
     ssh_keys=$key_file
-    [ -z "$github" ] || ssh_keys="$ssh_keys${ssh_keys:+, }github.com/$github ($github_count)"
-    [ "$add_keys" -eq 0 ] || ssh_keys="$ssh_keys${ssh_keys:+, }Febkosq8"
+    [ -z "$github" ] || ssh_keys="$ssh_keys${ssh_keys:+, }github.com/$github ($(printf '%s\n' "$github_keys" | grep -c .))"
+    [ -z "$url" ] || ssh_keys="$ssh_keys${ssh_keys:+, }$url ($(printf '%s\n' "$url_keys" | grep -c .))"
+    [ "$add_febkosq8_ssh_keys" -eq 0 ] || ssh_keys="$ssh_keys${ssh_keys:+, }Febkosq8"
 
     printf '\n'
     printf '  %-16s %s\n' 'Container ID' "$id" 'Host name' "$hostname" 'Template' "$template_storage:vztmpl/$template" \
         'Disk' "$storage, ${disk} GB" 'CPU and memory' "$cores cores, $memory MB, swap $swap MB" \
         'Network' "$net" 'Privileged' "$( [ "$privileged" -eq 1 ] && echo yes || echo no)" \
         'Start on boot' "$( [ "$onboot" -eq 1 ] && echo yes || echo no)" 'User' "$user" \
-        'SSH keys' "${ssh_keys:-none}" \
+        'Public SSH keys' "${ssh_keys:-none}" 'Private SSH keys' "$private_shown" 'Git' "${git_as:-not set up}" \
         'Sudo password' "$( [ "$passwordless" -eq 1 ] && echo 'not needed' || echo needed)" \
         'Time zone' "${timezone:-unchanged}" 'SSH port' "${ssh_port:-unchanged}" \
-        'Skipped steps' "${skip# }" 'Extras' "${extras# }"
+        'Root login' "$root_login" 'Password login' "$password_login"
+    given_rows summary_row
+    summary_row 'Skipped steps' "${skip# }"
+    summary_row Extras "${extras# }"
     printf '\n'
     if can_ask; then
         ask_yes "Create the container?" y
@@ -1155,16 +893,21 @@ main() {
 
     work_dir=$(mktemp -d)
     temp_sudo_added=0
+    temp_key_added=0
     user_state=
     steps_done=
     address=
     [ "$ip" = dhcp ] || address=${ip%/*}
-    # The start time, as in the state file's name. Such as 25-Dec-2026 12:30:05.
+    # The start time, as in the state file's name. Such as 25-Dec-2026 17:05:04 UTC.
     made=${state_file##*/"$state_script"-}
-    made=$(printf '%s\n' "${made:-$(state_stamp)}" | sed 's/\.log$//; s/_/ /; s/-\([0-9][0-9]\)-\([0-9][0-9]\)$/:\1:\2/')
+    made=$(printf '%s\n' "${made:-$(state_stamp)}" | sed 's/\.log$//; s/_/ /g; s/-\([0-9][0-9]\)-\([0-9][0-9]\) UTC$/:\1:\2 UTC/')
     # 1 from when the container exists until the setup is done, so the note is only ever set on the new container.
     unfinished=0
     trap 'state_rc=$?; cleanup; [ "$unfinished" -eq 0 ] || write_note stopped; rm -rf "$work_dir"; state_end "$state_rc"' 0
+
+    mkdir "$work_dir/private"
+    private_keys_read "$private_keys" "$work_dir/private"
+    [ -z "$problem" ] || fail "$problem"
 
     if pveam list "$template_storage" | awk '{ print $1 }' | grep -Fxq "$template_storage:vztmpl/$template"; then
         log "Template $template is already downloaded."
@@ -1176,10 +919,13 @@ main() {
     log "Creating container $id."
     set -- pct create "$id" "$template_storage:vztmpl/$template" --hostname "$hostname" --ostype ubuntu \
         --cores "$cores" --memory "$memory" --swap "$swap" --rootfs "$storage:$disk" --net0 "$net" \
-        --unprivileged "$((1 - privileged))" --features "$features" --onboot "$onboot"
-    if [ -n "$key_file$github" ]; then
-        # Proxmox takes one file, and refuses one with comment lines.
-        { [ -z "$key_file" ] || grep -Ev '^[[:space:]]*(#|$)' "$key_file"; [ -z "$github" ] || printf '%s\n' "$github_keys"; } >"$work_dir/keys"
+        --unprivileged "$((1 - privileged))" --features "$features" --onboot "$onboot" ${dns:+--nameserver "$dns"}
+    if [ -n "$key_file$github$url" ]; then
+        # Proxmox takes one file, and refuses one with comment lines. A key from several places goes in once.
+        : >"$work_dir/keys"
+        [ -z "$key_file" ] || grep -Ev '^[[:space:]]*(#|$)' "$key_file" >"$work_dir/keys"
+        [ -z "$github" ] || keys_new "$github_keys" "$work_dir/keys" >>"$work_dir/keys"
+        [ -z "$url" ] || keys_new "$url_keys" "$work_dir/keys" >>"$work_dir/keys"
         set -- "$@" --ssh-public-keys "$work_dir/keys"
     fi
     # With a umask of 077, Proxmox makes the container's /etc unreadable to its network service.
@@ -1212,23 +958,55 @@ main() {
     root_step base-system.sh --defaults ${timezone:+--timezone "$timezone"}
     [ "$latest_git" -eq 0 ] || root_step ubuntu/latest-git.sh
     set -- --defaults --user "$user"
-    [ -z "$key_file$github" ] || set -- "$@" --copy-keys-from root
-    [ "$add_keys" -eq 0 ] || set -- "$@" --add-keys
+    [ -z "$key_file$github$url" ] || set -- "$@" --add-user-public-ssh-keys root
+    [ "$add_febkosq8_ssh_keys" -eq 0 ] || set -- "$@" --add-febkosq8-public-ssh-keys
     [ "$passwordless" -eq 0 ] || set -- "$@" --passwordless-sudo
+    if [ -n "$private_keys" ]; then
+        # Only root can enter the folder, so no one else can read a key while Proxmox writes it.
+        step='private key copy'
+        temp_key_added=1
+        in_container mkdir -m 700 "$temp_key_dir" || fail "Could not make a folder for the private SSH keys in container $id. The container was kept."
+        for key_part in "$work_dir"/private/id_*; do
+            key_target=$temp_key_dir/${key_part##*/}
+            pct push "$id" "$key_part/key" "$key_target" --perms 0600 &&
+                { [ ! -s "$key_part/pub" ] || pct push "$id" "$key_part/pub" "$key_target.pub" --perms 0600; } ||
+                fail "Could not copy a private SSH key into container $id. The container was kept."
+            set -- "$@" --add-private-ssh-key "$key_target"
+        done
+        rm -rf "$work_dir/private"
+    fi
     root_step create-user.sh "$@"
+    cleanup
     user_home=$(in_container getent passwd "$user" | cut -d: -f6)
     [ -n "$user_home" ] || fail "Could not find the home folder of $user."
-    [ -z "$git_name" ] || user_step git.sh --defaults --name "$git_name" --email "$git_email"
+    if [ -n "$git_name" ]; then
+        set -- --defaults --git-name "$git_name" --git-email "$git_email"
+        [ "$github_ssh" -eq 0 ] || set -- "$@" --git-use-github-ssh
+        user_step git.sh "$@"
+    fi
     [ "$tailscale" -eq 0 ] || root_step tailscale.sh --defaults
-    skipped harden-ssh || root_step harden-ssh.sh --defaults --port "$ssh_port" --user "$user"
-    skipped firewall || root_step firewall.sh --defaults
-    skipped fail2ban || root_step fail2ban.sh --defaults
+    if ! skipped harden-ssh; then
+        set -- --defaults --ssh-port "$ssh_port" --user "$user"
+        [ "$allow_root" -eq 0 ] || set -- "$@" --ssh-allow-root-login
+        [ "$allow_password" -eq 0 ] || set -- "$@" --ssh-allow-password-login
+        root_step harden-ssh.sh "$@"
+    fi
+    skipped firewall || root_step firewall.sh --defaults ${open_ports:+--firewall-allow-ports "$open_ports"}
+    if ! skipped fail2ban; then
+        set -- --defaults
+        for value in $never_ban; do set -- "$@" --fail2ban-never-ban "$value"; done
+        root_step fail2ban.sh "$@"
+    fi
     if ! skipped shell-profile; then
         if [ "$zsh" -eq 1 ]; then user_step shell-profile.sh --defaults --default-zsh; else user_step shell-profile.sh --defaults; fi
     fi
-    [ "$docker" -eq 0 ] || root_step docker.sh --defaults
-    if [ "$node" -eq 1 ]; then
+    if [ "$docker" -eq 1 ]; then
         set -- --defaults
+        [ "$docker_no_sudo" -eq 0 ] || set -- "$@" --user "$user"
+        root_step docker.sh "$@"
+    fi
+    if [ "$node" -eq 1 ]; then
+        set -- --defaults ${node_version:+--node-version "$node_version"}
         [ "$pnpm" -eq 0 ] || set -- "$@" --pnpm
         [ "$pm2" -eq 0 ] || set -- "$@" --pm2
         user_step node.sh "$@"
@@ -1236,18 +1014,22 @@ main() {
     [ "$cloudflared" -eq 0 ] || root_step cloudflared.sh
     skipped login-messages || root_step login-messages.sh
     skipped quiet-messages || root_step ubuntu/quiet-messages.sh
-    skipped auto-updates || root_step ubuntu/auto-updates.sh --defaults
+    skipped auto-updates || root_step ubuntu/auto-updates.sh --defaults ${reboot_at:+--auto-updates-reboot-at "$reboot_at"}
     step='user password'
 
-    if [ "$passwordless" -eq 0 ]; then
+    needs=
+    [ "$passwordless" -eq 1 ] || needs=sudo
+    [ "$allow_password" -eq 0 ] || needs="${needs:+$needs and }password logins"
+    if [ -n "$needs" ]; then
         if ( : </dev/tty ) 2>/dev/null; then
-            log "Choose a password for $user. It is needed for sudo."
+            log "Choose a password for $user. It is needed for $needs."
             state_flush
             pct exec "$id" -- passwd "$user" </dev/tty || warn "The password was not set. Run: pct exec $id -- passwd $user"
         else
-            warn "User $user has no password, so sudo will not work yet. Run: pct exec $id -- passwd $user"
+            warn "User $user has no password, so $needs will not work yet. Run: pct exec $id -- passwd $user"
         fi
     fi
+    [ "$allow_root$allow_password" != 11 ] || log "Root has no password yet. To let root log in with one, run: pct exec $id -- passwd root"
 
     address=$(in_container hostname -I 2>/dev/null | awk '{ print $1 }' || true)
     unfinished=0

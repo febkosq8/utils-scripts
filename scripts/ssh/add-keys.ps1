@@ -114,7 +114,7 @@ try {
 
     $finalLines.Add($beginMarker)
     $finalLines.AddRange($managedLines)
-    $lastSync = [System.DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+    $lastSync = [System.DateTime]::UtcNow.ToString("dd-MMM-yyyy HH:mm:ss 'UTC'", [System.Globalization.CultureInfo]::InvariantCulture)
     $finalLines.Add("$endMarkerPrefix$lastSync -->")
     $finalLines.AddRange($afterLines)
 

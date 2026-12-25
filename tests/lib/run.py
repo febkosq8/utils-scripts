@@ -2,8 +2,8 @@
 
 tests/run.sh calls this; see that file for the usage. Every block in cases.sh starts with a
 "#@ name ..." line and sets its own fake system up, so a block can run on its own, in any
-order. One bash process per part, handed out to a pool of workers, keeps the slowest block
-from deciding how long the whole run takes.
+order. Each part is one bash process that takes the next block when it is done with one, so
+no part sits idle while another still has several slow blocks.
 """
 import html
 import os
@@ -11,23 +11,28 @@ import re
 import select
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
 TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(TESTS)
 SRC = os.path.join(ROOT, "scripts", "setup")
 MARKER = "# ---- cases ----"
-PART_TIMEOUT = 300
+MAC = sys.platform == "darwin"
+# Seconds one script may run, before its part counts as stuck. The slowest take about 10 on a busy Mac.
+RUN_TIMEOUT = 60
 GITHUB = "GITHUB_ACTIONS" in os.environ
 
 # The test steps of .github/workflows/tests.yml, run there with "tests/run.sh --step NAME".
 # A block belongs to the step of the first script on its "#@" line, so it runs once.
+# common, questions and keys are the files in scripts/setup/shared.
 STEPS = {
-    "base": "base-system create-user login-messages login-summary shell-profile auto-updates quiet-messages latest-git",
+    "base": "common questions keys base-system create-user login-messages login-summary shell-profile auto-updates quiet-messages latest-git",
     "network": "harden-ssh add-keys firewall fail2ban tailscale cloudflared remote-desktop",
     "tools": "git node docker vscode",
     "proxmox": "ubuntu-container",
@@ -35,12 +40,25 @@ STEPS = {
 STEPS = {step: names.split() for step, names in STEPS.items()}
 NO_CASES = {"login-summary"}  # Only installed by login-messages; it has no cases of its own.
 
-# Replaces ok() from cases.sh. It reports each case to run_part as soon as it is done, and
-# keeps the check and the output of a failed one in a file of its own.
+# Replaces expect() and ok() from cases.sh. They report each case to run_part as soon as it is done, and
+# keep the check and the output of a failed one in a file of its own. unmet() prints the first part of
+# a check that is not true. It only tries a piece of the check that is complete, so not one cut in a quote.
 OK = r"""
+expect() { printf 'expect %s\n' "$1" > "$REC"; }
+unmet() {
+    local rest=$1 whole= last=
+    while :; do
+        whole+=${rest%%" && "*}; last+=${rest%%" && "*}
+        if bash -n -c "$whole" 2>/dev/null; then
+            eval "$whole" >/dev/null 2>&1 || { printf '%s\n' "$last"; return; }
+            last=
+        else last+=" && "; fi
+        case $rest in *" && "*) rest=${rest#*" && "}; whole+=" && ";; *) return;; esac
+    done
+}
 ok() {
     if eval "$2"; then pass=$((pass+1)); printf 'pass %s\n' "$1" > "$REC"; return; fi
-    bad=$((bad+1)); { printf 'Check: %s\nOutput:\n' "$2"; cat "$T/out"; } > "$REC.$bad" 2>&1
+    bad=$((bad+1)); { printf 'Not met: %s\nOutput:\n' "$(unmet "$2")"; cat "$T/out"; } > "$REC.$bad" 2>&1
     printf 'fail %s\n' "$1" > "$REC"
 }
 """
@@ -48,12 +66,17 @@ ok() {
 
 def clean(text):
     """Test output as lines without control characters or "##[", which GitHub reads as a command."""
+    text = re.sub(r"/[^\s\"'<>]*/utils-scripts-tests-[^/]+/T\.\w+", "TEMP", text)  # A part's temp folder.
     lines = re.split(r"\r\n|\r|\n", text.rstrip())
     return [re.sub(r"[^\t\x20-\x7e\xa0-\uffff]", "?", l).replace("##[", "## [") for l in lines]
 
 
+MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()  # The month from strftime depends on the language.
+
+
 def log(level, text, at=None):
-    print(f"[{time.strftime('%H:%M:%S', time.localtime(at))}] [{level}] {' '.join(clean(text))}")
+    t = time.gmtime(at)
+    print(f"[{t.tm_mday:02}-{MONTHS[t.tm_mon - 1]}-{time.strftime('%Y %H:%M:%S', t)} UTC] [{level}] {' '.join(clean(text))}")
 
 
 def annotate(title, text="", line=1):
@@ -95,63 +118,148 @@ def check_steps():
     wrong += [f"{n}.sh has no test cases in tests/cases.sh." for n in sorted(scripts - tagged - NO_CASES)]
     wrong += [f"The cases at tests/cases.sh:{b[2]} are in no test step." for b in blocks if not b[0] or b[0][0] not in stepped]
     wrong += [f"Step {s} is not in tests.yml exactly once." for s in STEPS if run.count(s) != 1]
+    for b in blocks:
+        for expected, name in re.findall(r'(?:expect "([^"]*)"; )?\bok "([^"]*)"', "\n".join(b[1])):
+            if not expected.strip():
+                wrong.append(f"The case \"{name}\" at tests/cases.sh:{b[2]} has no Expected text. Put expect \"...\"; before its ok.")
     for text in wrong:
         log("ERROR", text)
         annotate(text)
     if not wrong:
-        log("SUCCESS", f"All {len(scripts)} scripts and {len(blocks)} blocks of cases are in a test step.")
+        log("SUCCESS", f"All {len(scripts)} scripts and {len(blocks)} blocks of cases are in a test step, and every case says what it expects.")
     return 1 if wrong else 0
 
 
-def run_part(head, blocks, env, rec):
-    """Runs blocks in one bash. Returns the cases as dicts, and the output of a part that stopped early."""
-    # The named pipe is opened for reading and writing, so neither side ever waits for the other.
+def running(pid):
+    """Lists pid and all programs below it, as text and as pids."""
+    pids, lines = [pid], []
+    for parent in pids:  # The list grows while it is read, so this reaches every level.
+        found = subprocess.run(["pgrep", "-lf", "-P", str(parent)], capture_output=True, text=True, errors="replace").stdout
+        for line in found.splitlines():
+            if line.split(" ")[0].isdigit():
+                pids.append(int(line.split(" ")[0]))
+                lines.append(f"{line} (parent {parent})")
+    try:
+        ps = ["ps", "-o", "pid,ppid,stat,etime,command", "-p", ",".join(map(str, pids))]
+        lines = subprocess.run(ps, capture_output=True, text=True, errors="replace", check=True).stdout.splitlines()
+    except (OSError, subprocess.CalledProcessError):
+        pass  # A sandbox can forbid ps. The lines from pgrep then have to do, without state and age.
+    return "\n".join(["Still running:"] + lines), pids
+
+
+def stop(pid):
+    """Stops a part and everything it started."""
+    for n in running(pid)[1]:
+        try:
+            os.kill(n, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def work(head, queue, env, rec, again):
+    """Runs a part. On a Mac, a block that got stuck on a named pipe runs once more, in a new part.
+
+    macOS sometimes never tells a program that a named pipe was closed: about 1 in 4000 pipes on a busy
+    Mac, also without any of the scripts. The scripts copy their output through such pipes with tee, so
+    that tee, and the script that waits for it, then wait forever. Plain pipes do not have this fault.
+    """
+    cases, stopped = run_part(head, queue, env, rec)
+    if stopped and MAC and stopped[2] and stopped[2][2] not in again and "tee -a " in stopped[1].partition("\n\n")[0]:
+        again.add(stopped[2][2])
+        log("WARN", f"{stopped[0]}. A tee waits for a pipe that macOS did not close, so this block runs again.")
+        print("\n".join("    | " + l for l in clean(stopped[1])))
+        queue.appendleft(stopped[2])
+        more, stopped = work(head, queue, env, rec + "-again", again)
+        cases = [c for c in cases if c["block"][2] not in {m["block"][2] for m in more}] + more
+    return cases, stopped
+
+
+def next_case(block, done):
+    """The name of the first case of a block that has not ended, as written in cases.sh."""
+    names = re.findall(r"""\bok (?:"([^"]*)"|'([^']*)')""", "\n".join(block[1]))
+    names = [(a or b).split("$")[0] for a, b in names]
+    return next((n for n in names if not any(c.startswith(n) for c in done)), names[-1] if names else "?")
+
+
+def run_part(head, queue, env, rec):
+    """Runs blocks from the queue in one bash. Returns the cases as dicts, and the output of a part that stopped early."""
+    # The named pipes are opened for reading and writing, so neither side ever waits for the other.
     os.mkfifo(rec)
+    os.mkfifo(rec + ".next")
     pipe = os.open(rec, os.O_RDWR | os.O_NONBLOCK)
-    body = [f"REC={shlex.quote(rec)}", OK]
-    for i, block in enumerate(blocks):
-        body += [f'echo "block {i}" > "$REC"'] + block[1]
+    order = os.open(rec + ".next", os.O_RDWR)
+    # Each block is a file of its own. Bash asks for one, reads its name, and runs it.
+    body = [f"REC={shlex.quote(rec)}", OK, 'while echo next > "$REC"; IFS= read -r part_block < "$REC.next"; [ -n "$part_block" ]; do',
+            '    . "$part_block"', "done", 'echo end > "$REC"']
     with open(rec + ".sh", "w") as f:
-        f.write("\n".join(head + body + ['echo end > "$REC"']) + "\n")
-    cases, block, bad, buf, finished = [], None, 0, b"", False
+        f.write("\n".join(head + body) + "\n")
+    cases, block, bad, buf, finished, still, script_run, looked, before, expected = [], None, 0, b"", False, "", "", 0, None, ""
     with open(rec + ".log", "wb") as out:
         p = subprocess.Popen(["bash", rec + ".sh"], stdout=out, stderr=out, stdin=subprocess.DEVNULL, env=env)
-        last = time.time()
-        end = last + PART_TIMEOUT
+        last = heard = time.time()
         while not finished:
             exited = p.poll() is not None
             if not select.select([pipe], [], [], 0.2)[0]:
-                if exited or time.time() > end:
+                if exited:
+                    break
+                now = time.time()
+                # On a Mac, look every 4 seconds for the stuck tee that work() tells about: the same programs as
+                # last time, and the newest is a tee.
+                if MAC and now - max(heard, looked) > 4:
+                    looked = now
+                    text, pids = running(p.pid)
+                    if pids == before and text.splitlines()[-1].find("tee -a ") >= 0:
+                        still = text
+                        break
+                    before = pids
+                if now - heard > RUN_TIMEOUT:
+                    still = running(p.pid)[0]
                     break
                 continue
             buf += os.read(pipe, 65536)
             *lines, buf = buf.split(b"\n")
             for line in lines:
                 kind, _, name = line.decode(errors="replace").partition(" ")
-                now = time.time()
-                if kind == "block":
-                    block = blocks[int(name)]
+                now = heard = time.time()
+                if kind == "run":
+                    script_run = name
+                    continue
+                if kind == "expect":
+                    expected = name
+                    continue
+                if kind == "next":
+                    block = queue.popleft() if queue else None
+                    path = ""
+                    if block:
+                        path = f"{rec}.block{block[2]}"
+                        with open(path, "w") as f:
+                            f.write("\n".join(block[1]) + "\n")
+                    os.write(order, path.encode() + b"\n")
                 elif kind == "end":
                     finished = True
                 else:
                     # A block for several scripts names the script first, as in "docker --help".
                     script = name.split(" ")[0]
                     case = dict(block=block, script=script if script in block[0] else (block[0] or ["(none)"])[0],
-                                name=name, ok=kind == "pass", took=now - last, at=now, detail="")
+                                name=name, expected=expected or "no text given", ok=kind == "pass", took=now - last, at=now, detail="")
+                    expected = ""
                     if kind == "fail":
                         bad += 1
                         case["detail"] = open(f"{rec}.{bad}", errors="replace").read()
                     cases.append(case)
                 last = now
         if not finished:
-            p.kill()
+            stop(p.pid)
         p.wait()
     os.close(pipe)
+    os.close(order)
     if finished:
         return cases, None
-    why = f"timed out after {PART_TIMEOUT}s" if time.time() > end else f"exit code {p.returncode}"
-    where = f"at tests/cases.sh:{block[2]}" if block else "before its first case"
-    return cases, (f"A part stopped early {where}, {why}", open(rec + ".log", errors="replace").read(), block)
+    why = f"stuck for {time.time() - heard:.0f}s in: {script_run}" if still else f"exit code {p.returncode}"
+    where = "before its first case"
+    if block:
+        where = f"at tests/cases.sh:{block[2]}, in the case \"{next_case(block, [c['name'] for c in cases if c['block'] is block])}\""
+    return cases, (f"A part stopped early {where}, {why}", still + "\n\n" + open(rec + ".log", errors="replace").read(), block)
 
 
 def show(blocks, results, seconds):
@@ -174,10 +282,13 @@ def show(blocks, results, seconds):
         else:
             log("ERROR" if bad else "INFO", title)
         for c in mine:
-            log("SUCCESS" if c["ok"] else "ERROR", f"{name} | {c['name']} ({c['took']:.1f}s)", c["at"])
+            # Some names end with a list of what went wrong, which is empty in a passed case.
+            log("INFO", f"{name} | Testing: {re.sub(r'([.] (Missing|Not refused))?: ?$', '', c['name'])}", c["at"])
+            log("INFO", f"{name} | Expected: {c['expected']}", c["at"])
+            log("SUCCESS" if c["ok"] else "ERROR", f"{name} | Result: {'passed' if c['ok'] else 'failed'} ({c['took']:.1f}s)", c["at"])
             if not c["ok"]:
                 print("\n".join("    | " + l for l in clean(c["detail"])))
-                annotate(f"{name} | {c['name']}", c["detail"], c["block"][2])
+                annotate(f"{name} | {c['name']}", f"Expected: {c['expected']}\n{c['detail']}", c["block"][2])
         if GITHUB and not bad:
             print("::endgroup::")
     for text, output, block in stops:
@@ -244,22 +355,27 @@ def main(wanted):
 
     store = tempfile.mkdtemp(prefix="utils-scripts-tests-")
     env = dict(os.environ, SRC=SRC, TESTS_LIB=os.path.join(TESTS, "lib"), STORE=store)
-    # Setting a part up costs about a second, so there are as many parts as workers and no more.
-    # The blocks go round-robin, which spreads the slow ones (the Proxmox container) over the parts.
     # The cases mostly wait (sleeps, time stamps), so a small machine such as GitHub's still gets 8.
     workers = min(len(picked), max(8, os.cpu_count() or 8))
-    parts = [picked[i::workers] for i in range(workers)]
+    # The slow blocks go first, so none starts when the rest is done. Those are the ones that run many
+    # scripts, and the Proxmox container, which has many steps.
+    def weight(block):
+        text = "\n".join(block[1])
+        slow = re.findall(r"^source_keys|(?:run|typed) ubuntu-container\.sh", text, re.M)
+        return len(re.findall(r"\b(?:run|typed)\b", text)) + 6 * len(slow)
+    queue = deque(sorted(picked, key=weight, reverse=True))
     log("INFO", f"Running {len(picked)} blocks of cases in {workers} parts side by side. Each line shows when its case ended.")
     sys.stdout.flush()
     t = time.time()
     try:
         # The fakes and the host key go in one place that every part links to, so a part sets up fast.
-        init = run_part(head, [], dict(env, STORE_INIT="1"), os.path.join(store, "init"))
+        init = run_part(head, deque(), dict(env, STORE_INIT="1"), os.path.join(store, "init"))
         if not os.path.isdir(os.path.join(store, "bin")):
             print("\n".join("    | " + l for l in clean(init[1][1] or "Could not build the fake commands")), file=sys.stderr)
             return 2
+        again = set()
         with ThreadPoolExecutor(workers) as pool:
-            results = list(pool.map(lambda i: run_part(head, parts[i], env, os.path.join(store, f"part{i}")), range(workers)))
+            results = list(pool.map(lambda i: work(head, queue, env, os.path.join(store, f"part{i}"), again), range(workers)))
     finally:
         shutil.rmtree(store, ignore_errors=True)
     return 1 if show(picked, results, time.time() - t) else 0

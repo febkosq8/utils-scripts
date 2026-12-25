@@ -24,7 +24,7 @@
       ],
       "options": [
         {
-          "flag": "--reboot-at",
+          "flag": "--auto-updates-reboot-at",
           "type": "string",
           "valueName": "HH:MM",
           "group": "Updates",

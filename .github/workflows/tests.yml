@@ -28,13 +28,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends dash zsh openssh-client openssh-server
 
-      # The setup scripts are POSIX sh, so they are checked as sh.
+      # The setup scripts and the files in scripts/setup/shared are POSIX sh, so they are checked as sh.
+      # On its own, a script cannot tell which names come from the shared files, so it turns the check for
+      # unknown names (SC2154) off. The second check does that one, with the files the script loads behind it.
+      # work_dir is only needed by scripts that call update_block.
       - name: ShellCheck
         run: |
           bad=0
+          unknown_names() {
+            shared=$(sed -n 's/^ *load_shared \(.*\.sh\)$/\1/p' "$1")
+            [ -n "$shared" ] || return 0
+            { cat "$1"; (cd scripts/setup/shared && cat $shared); echo 'work_dir='; } |
+              sed 's/^# shellcheck disable=SC2034,SC2154.*//' | shellcheck -i SC2154 -s sh -
+          }
           for f in $(find scripts -name '*.sh' | sort); do
-            if shellcheck -S warning -s sh "$f"; then level=SUCCESS; else level=ERROR; bad=1; fi
-            echo "[$(date +%H:%M:%S)] [$level] $f"
+            if shellcheck -S warning -s sh "$f" && unknown_names "$f"; then level=SUCCESS; else level=ERROR; bad=1; fi
+            echo "[$(LC_ALL=C date -u '+%d-%b-%Y %H:%M:%S UTC')] [$level] $f"
           done
           exit "$bad"
 

@@ -83,30 +83,66 @@
           "pattern": "^[a-z_][a-z0-9_-]{0,31}$"
         },
         {
-          "flag": "--copy-keys-from",
+          "flag": "--github-user",
           "type": "string",
-          "valueName": "USER",
+          "valueName": "NAME_OR_URL",
           "group": "Setup",
-          "description": "Also accept the SSH keys of this existing user.",
-          "default": "none"
-        },
-        {
-          "flag": "--github-keys",
-          "type": "string",
-          "valueName": "NAME",
-          "group": "Setup",
-          "description": "Also accept the SSH keys of this GitHub account. Takes the name or its github.com address.",
+          "description": "The GitHub account for --add-github-user-public-ssh-keys, by name or github.com address.",
           "default": "none",
           "pattern": "^(@|(https://)?(www\\.)?github\\.com/)?[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\\.keys)?/?$",
           "example": "your-name",
+          "requires": [
+            "--add-github-user-public-ssh-keys"
+          ]
+        },
+        {
+          "flag": "--add-user-public-ssh-keys",
+          "type": "string",
+          "valueName": "USER",
+          "group": "Setup",
+          "description": "Also accept the public SSH keys of this existing user.",
+          "default": "none"
+        },
+        {
+          "flag": "--add-github-user-public-ssh-keys",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "Also accept the public SSH keys of the --github-user account.",
+          "default": false,
+          "requires": [
+            "--github-user"
+          ],
           "warning": "Whoever owns the account can log in, so check the name."
         },
         {
-          "flag": "--add-keys",
+          "flag": "--add-url-public-ssh-keys",
+          "type": "string",
+          "valueName": "URL",
+          "group": "Setup",
+          "description": "Also accept the public SSH keys in a text file on the web, one per line. The address must start with https://.",
+          "default": "none",
+          "pattern": "^https://[^\\s/?#@]+([/?#]\\S*)?$",
+          "example": "https://example.com/keys.pub",
+          "warning": "Whoever controls the address when the script runs decides who can log in. The log keeps the address, so do not use one with a secret in it."
+        },
+        {
+          "flag": "--add-febkosq8-public-ssh-keys",
           "type": "boolean",
           "group": "Setup",
-          "description": "Also accept Febkosq8's keys, using the SSH key setup.",
-          "default": false
+          "description": "Also accept Febkosq8's own public SSH keys, using the SSH key setup.",
+          "default": false,
+          "warning": "Febkosq8 can then log in as this user."
+        },
+        {
+          "flag": "--add-private-ssh-key",
+          "type": "string",
+          "valueName": "FILE",
+          "group": "Setup",
+          "description": "Copies this private SSH key to the user's ~/.ssh, so the user can sign in to other places, such as GitHub. It does not let anyone log in to this system. Repeat it for a key of another type.",
+          "default": "none",
+          "repeatable": true,
+          "example": "/root/github-key",
+          "warning": "Anyone with root on this system can read the key."
         },
         {
           "flag": "--passwordless-sudo",
@@ -158,23 +194,31 @@
       ],
       "options": [
         {
-          "flag": "--name",
+          "flag": "--github-user",
+          "type": "string",
+          "valueName": "NAME_OR_URL",
+          "group": "Setup",
+          "description": "Takes the name and email from this GitHub account, by name or github.com address. A hidden email becomes the account's noreply address.",
+          "default": "none",
+          "pattern": "^(@|(https://)?(www\\.)?github\\.com/)?[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\\.keys)?/?$",
+          "example": "your-name"
+        },
+        {
+          "flag": "--git-name",
           "type": "string",
           "valueName": "NAME",
           "group": "Setup",
-          "description": "The name on your commits.",
-          "required": true
+          "description": "The name on your commits. Required without --github-user."
         },
         {
-          "flag": "--email",
+          "flag": "--git-email",
           "type": "string",
           "valueName": "EMAIL",
           "group": "Setup",
-          "description": "The email on your commits.",
-          "required": true
+          "description": "The email on your commits. Required without --github-user."
         },
         {
-          "flag": "--signing-key",
+          "flag": "--git-gpg-signing-key",
           "type": "string",
           "valueName": "ID",
           "group": "Setup",
@@ -182,7 +226,7 @@
           "default": "none"
         },
         {
-          "flag": "--github-ssh",
+          "flag": "--git-use-github-ssh",
           "type": "boolean",
           "group": "Setup",
           "description": "Uses SSH for every GitHub address, even ones that start with https://. This system then needs an SSH key that GitHub knows.",
@@ -192,7 +236,7 @@
           "flag": "--defaults",
           "type": "boolean",
           "group": "Run",
-          "description": "Skips the questions and uses the default for everything you leave out. Stops if --name or --email is missing.",
+          "description": "Skips the questions and uses the default for everything you leave out. Stops if there is no name or email from --git-name and --git-email, --github-user or your Git settings.",
           "default": false
         },
         {
@@ -231,7 +275,7 @@
       ],
       "options": [
         {
-          "flag": "--routes",
+          "flag": "--tailscale-routes",
           "type": "string",
           "valueName": "RANGE,RANGE",
           "group": "Network",
@@ -241,14 +285,14 @@
           "example": "192.168.1.0/24"
         },
         {
-          "flag": "--exit-node",
+          "flag": "--tailscale-exit-node",
           "type": "boolean",
           "group": "Network",
           "description": "Lets your other devices send all their internet traffic through this one.",
           "default": false
         },
         {
-          "flag": "--accept-routes",
+          "flag": "--tailscale-accept-routes",
           "type": "boolean",
           "group": "Network",
           "description": "Uses networks that other devices share.",
@@ -282,7 +326,7 @@
     {
       "id": "harden-ssh",
       "name": "Harden SSH",
-      "description": "Moves SSH to your port, and turns off root logins and password logins. Only the users you name can log in.",
+      "description": "Moves SSH to your port, and turns off root logins and password logins, unless you allow them. Only the users you name can log in.",
       "path": "scripts/setup/harden-ssh.sh",
       "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh",
       "platforms": [
@@ -292,7 +336,7 @@
       "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh",
       "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh -s -- {args}",
       "notes": [
-        "The script stops before changing anything if a user has no SSH key, or if a firewall on the system blocks the port.",
+        "The script stops before changing anything if a user has no SSH key, or if a firewall on the system blocks the port. With --ssh-allow-password-login, a user with a password needs no key.",
         "If SSH does not come back on the new port, it puts the old settings back.",
         "If your cloud provider has its own firewall, open the port there first. The script cannot see that one.",
         "Keep your session open and test from a new terminal.",
@@ -300,7 +344,7 @@
       ],
       "options": [
         {
-          "flag": "--port",
+          "flag": "--ssh-port",
           "type": "number",
           "valueName": "PORT",
           "group": "SSH",
@@ -320,10 +364,26 @@
           "pattern": "^[a-z_][a-z0-9_-]*$"
         },
         {
+          "flag": "--ssh-allow-root-login",
+          "type": "boolean",
+          "group": "SSH",
+          "description": "Root can log in too, with an SSH key. With --ssh-allow-password-login, a password also works.",
+          "default": false,
+          "warning": "Whoever logs in as root controls the whole system."
+        },
+        {
+          "flag": "--ssh-allow-password-login",
+          "type": "boolean",
+          "group": "SSH",
+          "description": "Users can log in with a password too.",
+          "default": false,
+          "warning": "Anyone who can reach the SSH port can then try passwords."
+        },
+        {
           "flag": "--defaults",
           "type": "boolean",
           "group": "Run",
-          "description": "Skips the questions and uses the default for everything left out. Stops if --port or --user is missing.",
+          "description": "Skips the questions and uses the default for everything left out. Stops if --ssh-port or --user is missing.",
           "default": false
         },
         {
@@ -363,7 +423,7 @@
       ],
       "options": [
         {
-          "flag": "--interface",
+          "flag": "--firewall-interface",
           "type": "string",
           "valueName": "NAME",
           "group": "Firewall",
@@ -373,10 +433,20 @@
           "example": "eth0"
         },
         {
-          "flag": "--forward-tailscale",
+          "flag": "--firewall-allow-ports",
+          "type": "string",
+          "valueName": "PORT,PORT",
+          "group": "Firewall",
+          "description": "Also opens these ports, on the same interfaces as SSH. A port is TCP, or UDP with /udp behind it. To close one again, run the script without it.",
+          "default": "none",
+          "pattern": "^[1-9][0-9]{0,4}(/udp)?(,[1-9][0-9]{0,4}(/udp)?)*$",
+          "example": "80,443,51820/udp"
+        },
+        {
+          "flag": "--firewall-forward-tailscale",
           "type": "boolean",
           "group": "Firewall",
-          "description": "Lets Tailscale devices reach the main network. Needed for --routes and --exit-node.",
+          "description": "Lets Tailscale devices reach the main network. Needed for --tailscale-routes and --tailscale-exit-node.",
           "default": false
         },
         {
@@ -407,7 +477,7 @@
     {
       "id": "fail2ban",
       "name": "Fail2Ban",
-      "description": "Bans an address for one hour after three failed SSH logins in ten minutes. It reads the port from SSH, so run it again if you change the port.",
+      "description": "Bans an address after too many failed SSH logins. By default that is one hour, after three failed logins within 10 minutes. It reads the port from SSH, so run it again if you change the port.",
       "path": "scripts/setup/fail2ban.sh",
       "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/fail2ban.sh",
       "platforms": [
@@ -417,11 +487,11 @@
       "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/fail2ban.sh | sudo sh",
       "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/fail2ban.sh | sudo sh -s -- {args}",
       "notes": [
-        "This computer and Tailscale devices are always ignored."
+        "This computer and Tailscale devices are never banned."
       ],
       "options": [
         {
-          "flag": "--ignore",
+          "flag": "--fail2ban-never-ban",
           "type": "string",
           "valueName": "ADDRESS",
           "group": "Fail2Ban",
@@ -430,6 +500,25 @@
           "repeatable": true,
           "pattern": "^[0-9A-Fa-f]*[.:][0-9A-Fa-f.:]*(/[0-9]{1,3})?$",
           "example": "192.168.1.0/24"
+        },
+        {
+          "flag": "--fail2ban-ban-after-failed-logins",
+          "type": "number",
+          "valueName": "N",
+          "group": "Fail2Ban",
+          "description": "Ban after this many failed logins within 10 minutes.",
+          "default": 3,
+          "min": 1
+        },
+        {
+          "flag": "--fail2ban-ban-duration",
+          "type": "string",
+          "valueName": "TIME",
+          "group": "Fail2Ban",
+          "description": "How long a ban lasts: a number with m, h or d.",
+          "default": "1h",
+          "pattern": "^[1-9][0-9]{0,4}[mhd]$",
+          "example": "7d"
         },
         {
           "flag": "--defaults",
@@ -755,7 +844,7 @@
           "required": true
         },
         {
-          "flag": "--desktop",
+          "flag": "--remote-desktop-session",
           "type": "choice",
           "valueName": "NAME",
           "group": "Setup",
@@ -768,7 +857,7 @@
           ]
         },
         {
-          "flag": "--interface",
+          "flag": "--remote-desktop-interface",
           "type": "string",
           "valueName": "NAME",
           "group": "Setup",
@@ -781,7 +870,7 @@
           "flag": "--defaults",
           "type": "boolean",
           "group": "Run",
-          "description": "Skips the questions and uses the default for everything you leave out. Stops if --user, --desktop or --interface is missing.",
+          "description": "Skips the questions and uses the default for everything you leave out. Stops if --user, --remote-desktop-session or --remote-desktop-interface is missing.",
           "default": false
         },
         {
