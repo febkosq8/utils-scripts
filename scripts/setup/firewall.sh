@@ -4,7 +4,7 @@
 # Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/firewall.sh | sudo sh -s -- [--interface NAME] [--forward-tailscale] [--defaults] [--verbose] [--state-dir DIR]
 set -eu
 
-version='1.0.0'
+version='1.1.0'
 title='Firewall setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on UFW. It blocks incoming traffic, except SSH on the chosen network interfaces.'
@@ -53,9 +53,9 @@ took() {
     if [ "$took_s" -ge 60 ]; then printf '%sm %ss' $((took_s / 60)) $((took_s % 60)); else printf '%ss' "$took_s"; fi
 }
 
-# Prints a time stamp such as 25Dec2026_01-15-30, with the month always in English.
+# Prints a time stamp such as 25-Dec-2026_01-15-30, with the month always in English.
 state_stamp() {
-    LC_ALL=C date +%d%b%Y_%H-%M-%S
+    LC_ALL=C date +%d-%b-%Y_%H-%M-%S
 }
 
 # Usage: state_start "$@". Answers --help, reads --state-dir, starts the state file and prints the title.
@@ -126,7 +126,7 @@ state_open() {
     ln -sfn "${state_file##*/}" "$state_dir/$state_script-latest.log" 2>/dev/null || :
     # Newest first by file time, as the names do not sort by date.
     # shellcheck disable=SC2010,SC2012 # The names are this script's own, with no odd characters.
-    ls -t "$state_dir" | grep -x "$state_script-[0-9]\{2\}[A-Z][a-z]\{2\}[0-9]\{4\}_[0-9]\{2\}-[0-9]\{2\}-[0-9]\{2\}\.log" | tail -n +11 |
+    ls -t "$state_dir" | grep -x "$state_script-[0-9]\{2\}-[A-Z][a-z]\{2\}-[0-9]\{4\}_[0-9]\{2\}-[0-9]\{2\}-[0-9]\{2\}\.log" | tail -n +11 |
         while IFS= read -r state_old; do rm -f "$state_dir/$state_old" 2>/dev/null || :; done
     state_copy
     trap state_end 0
@@ -200,23 +200,209 @@ can_ask() {
     [ "$defaults" -eq 0 ] && ( : </dev/tty ) 2>/dev/null
 }
 
-# Usage: ask QUESTION DEFAULT. The reply goes into $answer.
-ask() {
-    answer=$2
-    can_ask || return 0
-    state_flush
-    printf '%s%s: ' "$1" "${2:+ [$2]}" >/dev/tty
-    IFS= read -r answer </dev/tty || answer=
-    [ -n "$answer" ] || answer=$2
+# Usage: find_problem CHECK VALUE. CHECK is a function that prints what is wrong with VALUE, or nothing.
+# The text goes into $problem. Options and questions share the CHECK functions.
+find_problem() {
+    case $2 in
+        # Such as an arrow key, or a new line that would hide the rest from a check.
+        *[[:cntrl:]]*) problem="Use plain text only, without arrow keys or new lines." ;;
+        *) problem=$("$1" "$2") ;;
+    esac
 }
 
-# Usage: ask_yes QUESTION. The default answer is no.
-ask_yes() {
-    ask "$1 (y/N)" ''
-    case $answer in
-        [Yy]|[Yy][Ee][Ss]) return 0 ;;
-        *) return 1 ;;
+# Usage: check CHECK VALUE. Stops the script when VALUE is wrong.
+check() {
+    find_problem "$1" "$2"
+    [ -z "$problem" ] || fail "$problem"
+}
+
+# Usage: check_given CHECK VALUE. The same, for an option that may have been left out.
+check_given() {
+    [ -z "$2" ] || check "$1" "$2"
+}
+
+# Usage: ask QUESTION DEFAULT CHECK. Asks again until CHECK finds nothing wrong. The reply goes into $answer.
+ask() {
+    if ! can_ask; then
+        answer=$2
+        check "$3" "$answer"
+        return 0
+    fi
+    while :; do
+        state_flush
+        printf '%s%s: ' "$1" "${2:+ [$2]}" >/dev/tty
+        read -r answer </dev/tty || fail "The terminal sent no more input."
+        answer=${answer:-$2}
+        find_problem "$3" "$answer"
+        [ -n "$problem" ] || break
+        say ERROR "$problem" >&2
+    done
+    debug "Answer to \"$1\": ${answer:-none}"
+}
+
+check_yes() {
+    case $1 in
+        [Yy]|[Yy][Ee][Ss]|[Nn]|[Nn][Oo]) ;;
+        *) printf 'Answer y for yes or n for no, not: %s\n' "$1" ;;
     esac
+}
+
+# Usage: ask_yes QUESTION DEFAULT. DEFAULT is y or n. $answer becomes 1 for yes or 0 for no.
+ask_yes() {
+    ask "$1 (y/n)" "$2" check_yes
+    case $answer in [Yy]*) answer=1 ;; *) answer=0 ;; esac
+}
+
+# Usage: tick QUESTION TICKED ENTRIES CHECK. Shows a list where several entries can be ticked. TICKED has the values that
+# start ticked. ENTRIES has one entry per line: the value, then a text. The ticked values go into $answer.
+tick() {
+    tick_on=" $2 "
+    tick_entries=$3
+    tick_count=$(printf '%s\n' "$3" | wc -l | tr -d ' ')
+    while :; do
+        if can_ask; then
+            state_flush
+            if tick_start; then
+                tick_keys "$1"
+                tick_restore
+                trap state_end 0
+            else
+                tick_numbers "$1"
+            fi
+        fi
+        answer=
+        for tick_name in $(printf '%s\n' "$3" | cut -d ' ' -f 1); do
+            case $tick_on in *" $tick_name "*) answer="$answer${answer:+ }$tick_name" ;; esac
+        done
+        find_problem "$4" "$answer"
+        [ -n "$problem" ] || break
+        can_ask || fail "$problem"
+        say ERROR "$problem" >&2
+    done
+    ! can_ask || debug "Ticked for \"$1\": ${answer:-none}"
+}
+
+# Lets the script read single keys. Returns 1 when this terminal cannot do that, or is too small for the list.
+tick_start() {
+    case ${TERM:-dumb} in dumb|unknown) return 1 ;; esac
+    tick_size=$(stty size </dev/tty 2>/dev/null) && tick_tty=$(stty -g </dev/tty 2>/dev/null) || return 1
+    # Some terminals, such as serial ones, report a size of 0.
+    [ "${tick_size% *}" -eq 0 ] || [ "${tick_size% *}" -gt $((tick_count + 2)) ] || return 1
+    [ "${tick_size#* }" -eq 0 ] || [ "${tick_size#* }" -gt 26 ] || return 1
+    trap 'state_rc=$?; tick_restore; state_end "$state_rc"' 0
+    trap 'exit 1' HUP INT TERM
+    # A read ends after a second without a key, so a signal never has to wait for one.
+    if ! stty -icanon -echo min 0 time 10 susp undef </dev/tty 2>/dev/null; then
+        tick_restore
+        trap state_end 0
+        return 1
+    fi
+    printf '\033[?25l' >/dev/tty
+}
+
+# Puts the terminal back as it was, with the cursor visible.
+tick_restore() {
+    { stty "$tick_tty" </dev/tty && printf '\033[?25h' >/dev/tty; } 2>/dev/null || :
+}
+
+# Prints the rows: numbered when tick_at is 0, or else with a pointer at row tick_at.
+tick_rows() {
+    tick_n=0
+    while read -r tick_name tick_text; do
+        tick_n=$((tick_n + 1))
+        tick_mark=' ' tick_head=' '
+        case $tick_on in *" $tick_name "*) tick_mark=x ;; esac
+        if [ "$tick_at" -eq 0 ]; then tick_head="$tick_n)"; elif [ "$tick_at" -eq "$tick_n" ]; then tick_head='>'; fi
+        # A row that wraps would break the redraw, so the text is cut to fit.
+        printf '%3s [%s] %-15s %.*s\n' "$tick_head" "$tick_mark" "$tick_name" "$tick_width" "$tick_text"
+    done <<EOF
+$tick_entries
+EOF
+}
+
+# Usage: tick_flip ROW. Ticks the row, or unticks it.
+tick_flip() {
+    tick_name=$(printf '%s\n' "$tick_entries" | awk -v at="$1" 'NR == at { print $1 }')
+    case $tick_on in
+        *" $tick_name "*) tick_on="${tick_on%%" $tick_name "*} ${tick_on#*" $tick_name "}" ;;
+        *) tick_on="$tick_on$tick_name " ;;
+    esac
+}
+
+tick_keys() {
+    tick_esc=$(printf '\033') tick_cr=$(printf '\r') tick_eot=$(printf '\004')
+    tick_at=1
+    tick_seq=
+    printf '%s\nArrow keys move, Space ticks, Enter accepts.\n' "$1" >/dev/tty
+    while :; do
+        tick_width=$(stty size </dev/tty 2>/dev/null | cut -d ' ' -f 2)
+        [ "${tick_width:-0}" -gt 26 ] || tick_width=80
+        tick_width=$((tick_width - 26))
+        tick_rows >/dev/tty
+        while :; do
+            # The x keeps a new line, which $() would drop. Without a key, only the x comes back.
+            tick_key=$(dd bs=1 count=1 </dev/tty 2>/dev/null && echo x) || fail "The terminal was closed."
+            tick_key=${tick_key%x}
+            tick_seq=${tick_key:+$tick_seq$tick_key}
+            case $tick_seq in
+                # Part of an arrow key. The rest follows.
+                "$tick_esc"|"${tick_esc}["|"${tick_esc}O") continue ;;
+                "${tick_esc}[A"|"${tick_esc}OA") tick_at=$((tick_at > 1 ? tick_at - 1 : tick_count)) ;;
+                "${tick_esc}[B"|"${tick_esc}OB") tick_at=$((tick_at < tick_count ? tick_at + 1 : 1)) ;;
+                ' ') tick_flip "$tick_at" ;;
+                "$tick_cr"|'
+') return 0 ;;
+                "$tick_eot") fail "The terminal sent no more input." ;;
+                *) tick_seq=; continue ;;
+            esac
+            tick_seq=
+            break
+        done
+        # Up to the first row, then clear from there down.
+        printf '\033[%sA\r\033[J' "$tick_count" >/dev/tty
+    done
+}
+
+check_tick_numbers() {
+    case $1 in
+        *[!0-9\ ]*) ;;
+        *)
+            for tick_n in $1; do
+                case $tick_n in
+                    0*|????*) tick_n=0; break ;;
+                    *) [ "$tick_n" -le "$tick_count" ] || { tick_n=0; break; } ;;
+                esac
+            done
+            [ "${tick_n:-1}" = 0 ] || return 0 ;;
+    esac
+    printf 'Enter numbers from 1 to %s, separated by spaces, not: %s\n' "$tick_count" "$1"
+}
+
+# The same list for a terminal without single keys. Typed numbers tick and untick.
+tick_numbers() {
+    tick_at=0
+    tick_width=200
+    while :; do
+        tick_rows
+        ask "$1. Numbers to tick or untick. Enter accepts" '' check_tick_numbers
+        [ -n "$answer" ] || return 0
+        for tick_n in $answer; do tick_flip "$tick_n"; done
+    done
+}
+
+# Lists the network interfaces and their addresses, without the ones of containers and virtual machines.
+interfaces_list() {
+    ip -br addr show | awk '{ sub(/@.*/, "", $1) } $1 != "lo" && $1 !~ /^(veth|fwbr|fwpr|fwln|tap[0-9]+i)/ { print }'
+}
+
+check_interfaces() {
+    set -f
+    [ -n "$1" ] || echo "Choose at least one network interface. The option is --interface NAME."
+    for interface in $1; do
+        ip link show dev "$interface" >/dev/null 2>&1 && continue
+        printf 'Network interface %s does not exist. List them with: ip -br link\n' "$interface"
+        return 0
+    done
 }
 
 # Usage: remove_old_rules PREFIX KEPT. Rules this script added before have a comment that starts with PREFIX.
@@ -272,24 +458,25 @@ main() {
     ! ip link show dev tailscale0 >/dev/null 2>&1 || has_tailscale=1
     debug "Default interface: ${default_interface:-none}. Tailscale found: $has_tailscale."
 
+    check_given check_interfaces "${interfaces# }"
+    if [ "$forward" = 1 ]; then
+        [ "$has_tailscale" -eq 1 ] || fail "--forward-tailscale needs Tailscale. Run tailscale.sh first."
+        [ -n "$default_interface" ] || fail "--forward-tailscale needs a default route."
+    fi
+
     if [ -z "$interfaces" ]; then
         suggested=$default_interface
         [ "$has_tailscale" -eq 0 ] || suggested="$suggested tailscale0"
-        ! can_ask || { state_flush; ip -br addr show >/dev/tty; }
-        ask "Network interfaces to allow SSH on, separated by spaces" "$suggested"
+        tick "Network interfaces to allow SSH on" "$suggested" "$(interfaces_list)" check_interfaces
         interfaces=$answer
     fi
     if [ -z "$forward" ]; then
         forward=0
-        [ "$has_tailscale" -eq 0 ] || ! ask_yes "Let Tailscale devices reach the main network?" || forward=1
-    fi
-    [ -n "$interfaces" ] || fail "No network interface found. Give one with --interface NAME."
-    for interface in $interfaces; do
-        ip link show dev "$interface" >/dev/null 2>&1 || fail "Network interface $interface does not exist. List them with: ip -br link"
-    done
-    if [ "$forward" -eq 1 ]; then
-        [ "$has_tailscale" -eq 1 ] || fail "--forward-tailscale needs Tailscale. Run tailscale.sh first."
-        [ -n "$default_interface" ] || fail "--forward-tailscale needs a default route."
+        # Tailscale traffic can only be passed on when there is a main network.
+        if [ "$has_tailscale" -eq 1 ] && [ -n "$default_interface" ]; then
+            ask_yes "Let Tailscale devices reach the main network?" n
+            forward=$answer
+        fi
     fi
     debug "Interfaces: ${interfaces# }. Forward Tailscale: $forward."
 

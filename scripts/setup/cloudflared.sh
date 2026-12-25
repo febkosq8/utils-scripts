@@ -4,7 +4,7 @@
 # Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/cloudflared.sh | sudo sh
 set -eu
 
-version='1.0.0'
+version='1.1.0'
 title='Cloudflare Tunnel setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs cloudflared, the Cloudflare Tunnel program. It does not create or start a tunnel.'
@@ -53,9 +53,9 @@ took() {
     if [ "$took_s" -ge 60 ]; then printf '%sm %ss' $((took_s / 60)) $((took_s % 60)); else printf '%ss' "$took_s"; fi
 }
 
-# Prints a time stamp such as 25Dec2026_01-15-30, with the month always in English.
+# Prints a time stamp such as 25-Dec-2026_01-15-30, with the month always in English.
 state_stamp() {
-    LC_ALL=C date +%d%b%Y_%H-%M-%S
+    LC_ALL=C date +%d-%b-%Y_%H-%M-%S
 }
 
 # Usage: state_start "$@". Answers --help, reads --state-dir, starts the state file and prints the title.
@@ -126,7 +126,7 @@ state_open() {
     ln -sfn "${state_file##*/}" "$state_dir/$state_script-latest.log" 2>/dev/null || :
     # Newest first by file time, as the names do not sort by date.
     # shellcheck disable=SC2010,SC2012 # The names are this script's own, with no odd characters.
-    ls -t "$state_dir" | grep -x "$state_script-[0-9]\{2\}[A-Z][a-z]\{2\}[0-9]\{4\}_[0-9]\{2\}-[0-9]\{2\}-[0-9]\{2\}\.log" | tail -n +11 |
+    ls -t "$state_dir" | grep -x "$state_script-[0-9]\{2\}-[A-Z][a-z]\{2\}-[0-9]\{4\}_[0-9]\{2\}-[0-9]\{2\}-[0-9]\{2\}\.log" | tail -n +11 |
         while IFS= read -r state_old; do rm -f "$state_dir/$state_old" 2>/dev/null || :; done
     state_copy
     trap state_end 0

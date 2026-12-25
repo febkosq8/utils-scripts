@@ -4,7 +4,7 @@
 # Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/tailscale.sh | sudo sh -s -- [--routes RANGE,RANGE] [--exit-node] [--accept-routes] [--defaults] [--verbose] [--state-dir DIR]
 set -eu
 
-version='1.0.0'
+version='1.1.0'
 title='Tailscale setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Tailscale, signs in and turns on automatic updates. It can also share networks or act as an exit node.'
@@ -53,9 +53,9 @@ took() {
     if [ "$took_s" -ge 60 ]; then printf '%sm %ss' $((took_s / 60)) $((took_s % 60)); else printf '%ss' "$took_s"; fi
 }
 
-# Prints a time stamp such as 25Dec2026_01-15-30, with the month always in English.
+# Prints a time stamp such as 25-Dec-2026_01-15-30, with the month always in English.
 state_stamp() {
-    LC_ALL=C date +%d%b%Y_%H-%M-%S
+    LC_ALL=C date +%d-%b-%Y_%H-%M-%S
 }
 
 # Usage: state_start "$@". Answers --help, reads --state-dir, starts the state file and prints the title.
@@ -126,7 +126,7 @@ state_open() {
     ln -sfn "${state_file##*/}" "$state_dir/$state_script-latest.log" 2>/dev/null || :
     # Newest first by file time, as the names do not sort by date.
     # shellcheck disable=SC2010,SC2012 # The names are this script's own, with no odd characters.
-    ls -t "$state_dir" | grep -x "$state_script-[0-9]\{2\}[A-Z][a-z]\{2\}[0-9]\{4\}_[0-9]\{2\}-[0-9]\{2\}-[0-9]\{2\}\.log" | tail -n +11 |
+    ls -t "$state_dir" | grep -x "$state_script-[0-9]\{2\}-[A-Z][a-z]\{2\}-[0-9]\{4\}_[0-9]\{2\}-[0-9]\{2\}-[0-9]\{2\}\.log" | tail -n +11 |
         while IFS= read -r state_old; do rm -f "$state_dir/$state_old" 2>/dev/null || :; done
     state_copy
     trap state_end 0
@@ -187,23 +187,98 @@ can_ask() {
     [ "$defaults" -eq 0 ] && ( : </dev/tty ) 2>/dev/null
 }
 
-# Usage: ask QUESTION DEFAULT. The reply goes into $answer.
-ask() {
-    answer=$2
-    can_ask || return 0
-    state_flush
-    printf '%s%s: ' "$1" "${2:+ [$2]}" >/dev/tty
-    IFS= read -r answer </dev/tty || answer=
-    [ -n "$answer" ] || answer=$2
+# Usage: find_problem CHECK VALUE. CHECK is a function that prints what is wrong with VALUE, or nothing.
+# The text goes into $problem. Options and questions share the CHECK functions.
+find_problem() {
+    case $2 in
+        # Such as an arrow key, or a new line that would hide the rest from a check.
+        *[[:cntrl:]]*) problem="Use plain text only, without arrow keys or new lines." ;;
+        *) problem=$("$1" "$2") ;;
+    esac
 }
 
-# Usage: ask_yes QUESTION. The default answer is no.
-ask_yes() {
-    ask "$1 (y/N)" ''
-    case $answer in
-        [Yy]|[Yy][Ee][Ss]) return 0 ;;
-        *) return 1 ;;
+# Usage: check CHECK VALUE. Stops the script when VALUE is wrong.
+check() {
+    find_problem "$1" "$2"
+    [ -z "$problem" ] || fail "$problem"
+}
+
+# Usage: check_given CHECK VALUE. The same, for an option that may have been left out.
+check_given() {
+    [ -z "$2" ] || check "$1" "$2"
+}
+
+# Usage: ask QUESTION DEFAULT CHECK. Asks again until CHECK finds nothing wrong. The reply goes into $answer.
+ask() {
+    if ! can_ask; then
+        answer=$2
+        check "$3" "$answer"
+        return 0
+    fi
+    while :; do
+        state_flush
+        printf '%s%s: ' "$1" "${2:+ [$2]}" >/dev/tty
+        read -r answer </dev/tty || fail "The terminal sent no more input."
+        answer=${answer:-$2}
+        find_problem "$3" "$answer"
+        [ -n "$problem" ] || break
+        say ERROR "$problem" >&2
+    done
+    debug "Answer to \"$1\": ${answer:-none}"
+}
+
+check_yes() {
+    case $1 in
+        [Yy]|[Yy][Ee][Ss]|[Nn]|[Nn][Oo]) ;;
+        *) printf 'Answer y for yes or n for no, not: %s\n' "$1" ;;
     esac
+}
+
+# Usage: ask_yes QUESTION DEFAULT. DEFAULT is y or n. $answer becomes 1 for yes or 0 for no.
+ask_yes() {
+    ask "$1 (y/n)" "$2" check_yes
+    case $answer in [Yy]*) answer=1 ;; *) answer=0 ;; esac
+}
+
+# Usage: in_range NUMBER MIN MAX.
+in_range() {
+    case $1 in ''|0?*|*[!0-9]*|??????????*) return 1 ;; esac
+    [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
+}
+
+# Four numbers from 0 to 255 with no zero in front, as in RFC 3986, section 3.2.2.
+is_ipv4() {
+    printf '%s\n' "$1" | grep -Eq '^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$'
+}
+
+# Eight groups of up to four hex digits, or fewer with one :: in them.
+# shortcut: refuses the form that ends in an IPv4 address, such as ::ffff:1.2.3.4. Add it if someone needs it.
+is_ipv6() {
+    printf '%s\n' "$1" | awk -F: '
+        /[^0-9A-Fa-f:]/ || /:::/ || /::.*::/ || /^:[^:]/ || /[^:]:$/ { exit 1 }
+        {
+            for (i = 1; i <= NF; i++) { if (length($i) > 4) exit 1; if ($i != "") groups++ }
+            exit !(/::/ ? groups <= 7 : groups == 8)
+        }'
+}
+
+# An address, a slash and the bits, such as 192.168.1.0/24.
+is_range() {
+    case $1 in */*) ;; *) return 1 ;; esac
+    if is_ipv4 "${1%/*}"; then in_range "${1##*/}" 0 32; else is_ipv6 "${1%/*}" && in_range "${1##*/}" 0 128; fi
+}
+
+check_routes() {
+    [ -n "$1" ] || return 0
+    # The extra comma keeps an empty last entry, so that it is refused too.
+    ranges="$1,"
+    set -f
+    IFS=,
+    for range in $ranges; do
+        is_range "$range" && continue
+        printf 'Not a network range: %s. Use ranges such as 192.168.1.0/24, separated by commas.\n' "${range:-nothing}"
+        return 0
+    done
 }
 
 main() {
@@ -225,22 +300,10 @@ main() {
     done
 
     [ "$(id -u)" -eq 0 ] || fail "Run this script as root (use sudo)."
-    if [ -z "$routes" ]; then
-        ask "Networks to share, separated by commas. Leave empty for none" ''
-        routes=$answer
-    fi
-    if [ -z "$exit_node" ]; then
-        exit_node=0
-        ! ask_yes "Offer this device as an exit node?" || exit_node=1
-    fi
-    if [ -z "$accept_routes" ]; then
-        accept_routes=0
-        ! ask_yes "Use networks shared by your other devices?" || accept_routes=1
-    fi
-    if [ -n "$routes" ]; then
-        printf '%s\n' "$routes" | grep -Eq '^[0-9A-Fa-f.:]+/[0-9]+(,[0-9A-Fa-f.:]+/[0-9]+)*$' ||
-            fail "Not a list of network ranges: $routes"
-    fi
+    check_given check_routes "$routes"
+    [ -n "$routes" ] || { ask "Networks to share, separated by commas. Leave empty for none" '' check_routes; routes=$answer; }
+    [ -n "$exit_node" ] || { ask_yes "Offer this device as an exit node?" n; exit_node=$answer; }
+    [ -n "$accept_routes" ] || { ask_yes "Use networks shared by your other devices?" n; accept_routes=$answer; }
     debug "Routes: ${routes:-none}. Exit node: $exit_node. Accept routes: $accept_routes."
     if systemd-detect-virt --container --quiet && [ ! -c /dev/net/tun ]; then
         fail "This container has no /dev/net/tun. In Proxmox, add it under Resources > Add > Device Passthrough, then restart the container."

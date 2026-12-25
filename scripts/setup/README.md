@@ -10,13 +10,18 @@ You can run a script again. It updates its own settings and leaves the rest alon
 
 ## Options
 
-Every setting has an option. The script asks about each one you leave out, and Enter picks the default. To set options, add `-s --` and the options to the end of the command:
+Every setting has an option. The script asks about each one you leave out, and Enter picks the default. It checks each answer at once, and asks again if something is wrong.
+
+- A numbered list takes the number of one entry.
+- A checkbox list takes several. The arrow keys move, Space ticks and Enter accepts. On a simple terminal you type the numbers instead.
+
+To set options, add `-s --` and the options to the end of the command:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/base-system.sh | sudo sh -s -- --timezone Europe/London
 ```
 
-Add `--defaults` to skip the questions and use the default for everything you leave out. This also happens when there is no terminal, such as in automation. The script then stops if a required option is missing. Cloudflared, VS Code, Login messages, Latest Git and Quiet messages ask nothing, so they do not take `--defaults`.
+Add `--defaults` to skip the questions and use the default for everything you leave out. This also happens when there is no terminal, such as in automation. The script then stops if a required option is missing. A wrong option always stops it. Cloudflared, VS Code, Login messages, Latest Git and Quiet messages ask nothing, so they do not take `--defaults`.
 
 Every script also takes these options:
 
@@ -28,10 +33,10 @@ Every script also takes these options:
 
 ## State files
 
-Each run writes a state file with everything it printed, the options it got and its exit code. Use it to see what went wrong.
+Each run writes a state file with everything it printed, the options and answers it got, and its exit code. Use it to see what went wrong.
 
 - Where: `/var/log/febkosq8-utils-scripts/` as root, or `~/.local/state/febkosq8-utils-scripts/` as a user, unless you give `--state-dir`.
-- Name: `SCRIPT-DDMonYYYY_HH-MM-SS.log`, such as `firewall-25Dec2026_01-15-30.log`. `SCRIPT-latest.log` points at the newest one.
+- Name: `SCRIPT-DD-Mon-YYYY_HH-MM-SS.log`, such as `firewall-25-Dec-2026_01-15-30.log`. `SCRIPT-latest.log` points at the newest one.
 - Kept: the last 10 runs of each script. Older ones are deleted.
 
 ## Order
@@ -40,16 +45,16 @@ Each run writes a state file with everything it printed, the options it got and 
 | --- | --- | --- | --- |
 | 1 | [Base system](#base-system) | Updates, basic tools and time sync | root |
 | 2 | [Create user](#create-user) | A user with sudo and SSH keys | root |
-| 3 | [Tailscale](#tailscale) | Private network access | root |
-| 4 | [Harden SSH](#harden-ssh) | Own port, key logins only | root |
-| 5 | [Firewall](#firewall) | Blocks everything except SSH | root |
-| 6 | [Fail2Ban](#fail2ban) | Bans repeated failed logins | root |
-| 7 | [Login messages](#login-messages) | Warning banner and system summary | root |
+| 3 | [Git](#git) | Name, email, signing | your user |
+| 4 | [Tailscale](#tailscale) | Private network access | root |
+| 5 | [Harden SSH](#harden-ssh) | Own port, key logins only | root |
+| 6 | [Firewall](#firewall) | Blocks everything except SSH | root |
+| 7 | [Fail2Ban](#fail2ban) | Bans repeated failed logins | root |
 | 8 | [Shell profile](#shell-profile) | Bash and zsh settings | your user |
-| 9 | [Git](#git) | Name, email, signing | your user |
-| 10 | [Docker](#docker) | Containers | root |
-| 11 | [Node.js](#nodejs) | nvm, Node.js, pnpm, PM2 | your user |
-| 12 | [Cloudflared](#cloudflared) | Cloudflare Tunnel program | root |
+| 9 | [Docker](#docker) | Containers | root |
+| 10 | [Node.js](#nodejs) | nvm, Node.js, pnpm, PM2 | your user |
+| 11 | [Cloudflared](#cloudflared) | Cloudflare Tunnel program | root |
+| 12 | [Login messages](#login-messages) | Warning banner and system summary | root |
 | 13 | [VS Code](#vs-code) | Code editor | root |
 | 14 | [Remote desktop](#remote-desktop) | Open the desktop from another computer | root |
 
@@ -79,14 +84,32 @@ Creates the user, or updates it if it exists. The user can use `sudo` and read s
 | --- | --- |
 | `--user NAME` | The user to create. Required. |
 | `--copy-keys-from USER` | Also accept the SSH keys of this existing user. |
+| `--github-keys NAME` | Also accept the SSH keys of this GitHub account. Takes the name or its `github.com` address. |
 | `--add-keys` | Also accept Febkosq8's keys, using the [SSH key setup](../ssh/README.md). |
 | `--passwordless-sudo` | `sudo` never asks for a password. Any program this user runs can then become root. |
+
+Whoever owns the GitHub account can log in, so check the name. The script shows the fingerprint of each key and asks before it adds them. With `--github-keys` it does not ask. The keys sit in a marked block, and running the script again replaces only that block. If GitHub cannot be read, nothing changes.
 
 The script does not delete the old default user. First log in as the new user from another terminal and check that `sudo` works. Then run this, with the old name in place of `ubuntu`:
 
 ```sh
 sudo userdel ubuntu
 ```
+
+## Git
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh
+```
+
+Installs Git if it is missing, and sets your name and email.
+
+| Option | Meaning |
+| --- | --- |
+| `--name NAME` | The name on your commits. Required. |
+| `--email EMAIL` | The email on your commits. Required. |
+| `--signing-key ID` | Signs every commit with this GPG key. Import the key first with `gpg --import KEY_FILE`. |
+| `--github-ssh` | Uses SSH for every GitHub address, even ones that start with `https://`. This system then needs an SSH key that GitHub knows. |
 
 ## Tailscale
 
@@ -158,14 +181,6 @@ Bans an address for one hour after three failed SSH logins in ten minutes. It re
 | --- | --- |
 | `--ignore ADDRESS` | Never ban this address or range, such as `192.168.1.0/24`. Repeat it for more. This computer and Tailscale devices are always ignored. |
 
-## Login Messages
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh | sudo sh
-```
-
-Shows a [warning banner](./login-banner.txt) before login, and a [summary](./login-summary.sh) of the system and its recent alerts after login. If `/etc/ssh/sshrc` already has other content, a dated copy is kept next to it.
-
 ## Shell Profile
 
 ```sh
@@ -178,21 +193,6 @@ Adds the [Bash settings](./bashrc.bash) to `~/.bashrc`: longer history, Vim as t
 | --- | --- |
 | `--zsh` | Also installs zsh and adds the [zsh settings](./zshrc.zsh) to `~/.zshrc`. |
 | `--default-zsh` | Does the same, and makes zsh your default shell. |
-
-## Git
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh
-```
-
-Installs Git if it is missing, and sets your name and email.
-
-| Option | Meaning |
-| --- | --- |
-| `--name NAME` | The name on your commits. Required. |
-| `--email EMAIL` | The email on your commits. Required. |
-| `--signing-key ID` | Signs every commit with this GPG key. Import the key first with `gpg --import KEY_FILE`. |
-| `--github-ssh` | Uses SSH for every GitHub address, even ones that start with `https://`. This system then needs an SSH key that GitHub knows. |
 
 ## Docker
 
@@ -227,6 +227,14 @@ curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts
 ```
 
 Installs the program only. To sign in and make a tunnel, run `cloudflared tunnel login`.
+
+## Login Messages
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh | sudo sh
+```
+
+Shows a [warning banner](./login-banner.txt) before login, and a [summary](./login-summary.sh) of the system and its recent alerts after login. If `/etc/ssh/sshrc` already has other content, a dated copy is kept next to it.
 
 ## VS Code
 

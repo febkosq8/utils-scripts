@@ -85,7 +85,8 @@
           "group": "Container",
           "description": "CPU cores.",
           "default": 2,
-          "min": 1
+          "min": 1,
+          "max": 8192
         },
         {
           "flag": "--memory",
@@ -94,7 +95,7 @@
           "group": "Container",
           "description": "Memory in MB.",
           "default": 2048,
-          "min": 1
+          "min": 16
         },
         {
           "flag": "--swap",
@@ -189,6 +190,17 @@
           "example": "/root/your-keys.pub"
         },
         {
+          "flag": "--github-keys",
+          "type": "string",
+          "valueName": "NAME",
+          "group": "Setup",
+          "description": "The SSH keys of this GitHub account, by name or github.com address. Root and the user both get them.",
+          "default": "none",
+          "pattern": "^(@|(https://)?(www\\.)?github\\.com/)?[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\\.keys)?/?$",
+          "example": "your-name",
+          "warning": "Whoever owns the account can log in, so check the name."
+        },
+        {
           "flag": "--add-keys",
           "type": "boolean",
           "group": "Setup",
@@ -233,10 +245,10 @@
             "harden-ssh",
             "firewall",
             "fail2ban",
+            "shell-profile",
             "login-messages",
-            "auto-updates",
             "quiet-messages",
-            "shell-profile"
+            "auto-updates"
           ]
         },
         {
@@ -298,7 +310,7 @@
           "flag": "--zsh",
           "type": "boolean",
           "group": "Extras",
-          "description": "Installs zsh and makes it the user's default shell.",
+          "description": "Installs zsh and makes it the user's default shell. Needs the shell-profile step.",
           "default": false
         },
         {

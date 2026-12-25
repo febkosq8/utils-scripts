@@ -91,6 +91,17 @@
           "default": "none"
         },
         {
+          "flag": "--github-keys",
+          "type": "string",
+          "valueName": "NAME",
+          "group": "Setup",
+          "description": "Also accept the SSH keys of this GitHub account. Takes the name or its github.com address.",
+          "default": "none",
+          "pattern": "^(@|(https://)?(www\\.)?github\\.com/)?[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\\.keys)?/?$",
+          "example": "your-name",
+          "warning": "Whoever owns the account can log in, so check the name."
+        },
+        {
           "flag": "--add-keys",
           "type": "boolean",
           "group": "Setup",
@@ -110,6 +121,78 @@
           "type": "boolean",
           "group": "Run",
           "description": "Skips the questions and uses the default for everything left out. Stops if --user is missing.",
+          "default": false
+        },
+        {
+          "flag": "--verbose",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also shows DEBUG lines. They always go into the state file.",
+          "default": false
+        },
+        {
+          "flag": "--state-dir",
+          "type": "string",
+          "valueName": "DIR",
+          "group": "Run",
+          "description": "Writes the state file of this run to DIR.",
+          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "example": "/root/setup-logs"
+        }
+      ]
+    },
+    {
+      "id": "git",
+      "name": "Git",
+      "description": "Installs Git if it is missing, and sets your name and email.",
+      "path": "scripts/setup/git.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh",
+      "platforms": [
+        "Linux"
+      ],
+      "runAs": "user",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh -s -- {args}",
+      "notes": [
+        "Run it as your own user, without sudo."
+      ],
+      "options": [
+        {
+          "flag": "--name",
+          "type": "string",
+          "valueName": "NAME",
+          "group": "Setup",
+          "description": "The name on your commits.",
+          "required": true
+        },
+        {
+          "flag": "--email",
+          "type": "string",
+          "valueName": "EMAIL",
+          "group": "Setup",
+          "description": "The email on your commits.",
+          "required": true
+        },
+        {
+          "flag": "--signing-key",
+          "type": "string",
+          "valueName": "ID",
+          "group": "Setup",
+          "description": "Signs every commit with this GPG key. Import the key first with gpg --import KEY_FILE.",
+          "default": "none"
+        },
+        {
+          "flag": "--github-ssh",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "Uses SSH for every GitHub address, even ones that start with https://. This system then needs an SSH key that GitHub knows.",
+          "default": false
+        },
+        {
+          "flag": "--defaults",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Skips the questions and uses the default for everything you leave out. Stops if --name or --email is missing.",
           "default": false
         },
         {
@@ -374,40 +457,6 @@
       ]
     },
     {
-      "id": "login-messages",
-      "name": "Login messages",
-      "description": "Shows a warning banner before login, and a summary of the system and its recent alerts after login. If /etc/ssh/sshrc already has other content, a dated copy is kept next to it.",
-      "path": "scripts/setup/login-messages.sh",
-      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh",
-      "platforms": [
-        "Linux"
-      ],
-      "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh | sudo sh",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh | sudo sh -s -- {args}",
-      "notes": [
-        "This script takes no options."
-      ],
-      "options": [
-        {
-          "flag": "--verbose",
-          "type": "boolean",
-          "group": "Run",
-          "description": "Also shows DEBUG lines. They always go into the state file.",
-          "default": false
-        },
-        {
-          "flag": "--state-dir",
-          "type": "string",
-          "valueName": "DIR",
-          "group": "Run",
-          "description": "Writes the state file of this run to DIR.",
-          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
-          "example": "/root/setup-logs"
-        }
-      ]
-    },
-    {
       "id": "shell-profile",
       "name": "Shell profile",
       "description": "Adds the Bash settings to ~/.bashrc: longer history, Vim as the editor, and short commands such as aup to update the system. They sit in a marked block, and running the script again replaces only that block.",
@@ -445,78 +494,6 @@
           "type": "boolean",
           "group": "Run",
           "description": "Skips the questions and uses the default for everything you leave out.",
-          "default": false
-        },
-        {
-          "flag": "--verbose",
-          "type": "boolean",
-          "group": "Run",
-          "description": "Also shows DEBUG lines. They always go into the state file.",
-          "default": false
-        },
-        {
-          "flag": "--state-dir",
-          "type": "string",
-          "valueName": "DIR",
-          "group": "Run",
-          "description": "Writes the state file of this run to DIR.",
-          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
-          "example": "/root/setup-logs"
-        }
-      ]
-    },
-    {
-      "id": "git",
-      "name": "Git",
-      "description": "Installs Git if it is missing, and sets your name and email.",
-      "path": "scripts/setup/git.sh",
-      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh",
-      "platforms": [
-        "Linux"
-      ],
-      "runAs": "user",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh -s -- {args}",
-      "notes": [
-        "Run it as your own user, without sudo."
-      ],
-      "options": [
-        {
-          "flag": "--name",
-          "type": "string",
-          "valueName": "NAME",
-          "group": "Setup",
-          "description": "The name on your commits.",
-          "required": true
-        },
-        {
-          "flag": "--email",
-          "type": "string",
-          "valueName": "EMAIL",
-          "group": "Setup",
-          "description": "The email on your commits.",
-          "required": true
-        },
-        {
-          "flag": "--signing-key",
-          "type": "string",
-          "valueName": "ID",
-          "group": "Setup",
-          "description": "Signs every commit with this GPG key. Import the key first with gpg --import KEY_FILE.",
-          "default": "none"
-        },
-        {
-          "flag": "--github-ssh",
-          "type": "boolean",
-          "group": "Setup",
-          "description": "Uses SSH for every GitHub address, even ones that start with https://. This system then needs an SSH key that GitHub knows.",
-          "default": false
-        },
-        {
-          "flag": "--defaults",
-          "type": "boolean",
-          "group": "Run",
-          "description": "Skips the questions and uses the default for everything you leave out. Stops if --name or --email is missing.",
           "default": false
         },
         {
@@ -661,6 +638,40 @@
       "runAs": "root",
       "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/cloudflared.sh | sudo sh",
       "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/cloudflared.sh | sudo sh -s -- {args}",
+      "notes": [
+        "This script takes no options."
+      ],
+      "options": [
+        {
+          "flag": "--verbose",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also shows DEBUG lines. They always go into the state file.",
+          "default": false
+        },
+        {
+          "flag": "--state-dir",
+          "type": "string",
+          "valueName": "DIR",
+          "group": "Run",
+          "description": "Writes the state file of this run to DIR.",
+          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "example": "/root/setup-logs"
+        }
+      ]
+    },
+    {
+      "id": "login-messages",
+      "name": "Login messages",
+      "description": "Shows a warning banner before login, and a summary of the system and its recent alerts after login. If /etc/ssh/sshrc already has other content, a dated copy is kept next to it.",
+      "path": "scripts/setup/login-messages.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh",
+      "platforms": [
+        "Linux"
+      ],
+      "runAs": "root",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh | sudo sh",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh | sudo sh -s -- {args}",
       "notes": [
         "This script takes no options."
       ],

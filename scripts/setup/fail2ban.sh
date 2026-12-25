@@ -4,7 +4,7 @@
 # Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/fail2ban.sh | sudo sh -s -- [--ignore ADDRESS] [--defaults] [--verbose] [--state-dir DIR]
 set -eu
 
-version='1.0.0'
+version='1.1.0'
 title='Fail2ban setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Fail2Ban and bans addresses for one hour after three failed SSH logins in ten minutes.'
@@ -55,9 +55,9 @@ took() {
     if [ "$took_s" -ge 60 ]; then printf '%sm %ss' $((took_s / 60)) $((took_s % 60)); else printf '%ss' "$took_s"; fi
 }
 
-# Prints a time stamp such as 25Dec2026_01-15-30, with the month always in English.
+# Prints a time stamp such as 25-Dec-2026_01-15-30, with the month always in English.
 state_stamp() {
-    LC_ALL=C date +%d%b%Y_%H-%M-%S
+    LC_ALL=C date +%d-%b-%Y_%H-%M-%S
 }
 
 # Usage: state_start "$@". Answers --help, reads --state-dir, starts the state file and prints the title.
@@ -128,7 +128,7 @@ state_open() {
     ln -sfn "${state_file##*/}" "$state_dir/$state_script-latest.log" 2>/dev/null || :
     # Newest first by file time, as the names do not sort by date.
     # shellcheck disable=SC2010,SC2012 # The names are this script's own, with no odd characters.
-    ls -t "$state_dir" | grep -x "$state_script-[0-9]\{2\}[A-Z][a-z]\{2\}[0-9]\{4\}_[0-9]\{2\}-[0-9]\{2\}-[0-9]\{2\}\.log" | tail -n +11 |
+    ls -t "$state_dir" | grep -x "$state_script-[0-9]\{2\}-[A-Z][a-z]\{2\}-[0-9]\{4\}_[0-9]\{2\}-[0-9]\{2\}-[0-9]\{2\}\.log" | tail -n +11 |
         while IFS= read -r state_old; do rm -f "$state_dir/$state_old" 2>/dev/null || :; done
     state_copy
     trap state_end 0
@@ -202,14 +202,81 @@ can_ask() {
     [ "$defaults" -eq 0 ] && ( : </dev/tty ) 2>/dev/null
 }
 
-# Usage: ask QUESTION DEFAULT. The reply goes into $answer.
+# Usage: find_problem CHECK VALUE. CHECK is a function that prints what is wrong with VALUE, or nothing.
+# The text goes into $problem. Options and questions share the CHECK functions.
+find_problem() {
+    case $2 in
+        # Such as an arrow key, or a new line that would hide the rest from a check.
+        *[[:cntrl:]]*) problem="Use plain text only, without arrow keys or new lines." ;;
+        *) problem=$("$1" "$2") ;;
+    esac
+}
+
+# Usage: check CHECK VALUE. Stops the script when VALUE is wrong.
+check() {
+    find_problem "$1" "$2"
+    [ -z "$problem" ] || fail "$problem"
+}
+
+# Usage: check_given CHECK VALUE. The same, for an option that may have been left out.
+check_given() {
+    [ -z "$2" ] || check "$1" "$2"
+}
+
+# Usage: ask QUESTION DEFAULT CHECK. Asks again until CHECK finds nothing wrong. The reply goes into $answer.
 ask() {
-    answer=$2
-    can_ask || return 0
-    state_flush
-    printf '%s%s: ' "$1" "${2:+ [$2]}" >/dev/tty
-    IFS= read -r answer </dev/tty || answer=
-    [ -n "$answer" ] || answer=$2
+    if ! can_ask; then
+        answer=$2
+        check "$3" "$answer"
+        return 0
+    fi
+    while :; do
+        state_flush
+        printf '%s%s: ' "$1" "${2:+ [$2]}" >/dev/tty
+        read -r answer </dev/tty || fail "The terminal sent no more input."
+        answer=${answer:-$2}
+        find_problem "$3" "$answer"
+        [ -n "$problem" ] || break
+        say ERROR "$problem" >&2
+    done
+    debug "Answer to \"$1\": ${answer:-none}"
+}
+
+# Usage: in_range NUMBER MIN MAX.
+in_range() {
+    case $1 in ''|0?*|*[!0-9]*|??????????*) return 1 ;; esac
+    [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
+}
+
+# Four numbers from 0 to 255 with no zero in front, as in RFC 3986, section 3.2.2.
+is_ipv4() {
+    printf '%s\n' "$1" | grep -Eq '^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$'
+}
+
+# Eight groups of up to four hex digits, or fewer with one :: in them.
+# shortcut: refuses the form that ends in an IPv4 address, such as ::ffff:1.2.3.4. Add it if someone needs it.
+is_ipv6() {
+    printf '%s\n' "$1" | awk -F: '
+        /[^0-9A-Fa-f:]/ || /:::/ || /::.*::/ || /^:[^:]/ || /[^:]:$/ { exit 1 }
+        {
+            for (i = 1; i <= NF; i++) { if (length($i) > 4) exit 1; if ($i != "") groups++ }
+            exit !(/::/ ? groups <= 7 : groups == 8)
+        }'
+}
+
+# An address, a slash and the bits, such as 192.168.1.0/24.
+is_range() {
+    case $1 in */*) ;; *) return 1 ;; esac
+    if is_ipv4 "${1%/*}"; then in_range "${1##*/}" 0 32; else is_ipv6 "${1%/*}" && in_range "${1##*/}" 0 128; fi
+}
+
+check_addresses() {
+    set -f
+    for address in $1; do
+        if is_ipv4 "$address" || is_ipv6 "$address" || is_range "$address"; then continue; fi
+        printf 'Not an address or range: %s. Use one such as 192.168.1.5 or 192.168.1.0/24.\n' "$address"
+        return 0
+    done
 }
 
 main() {
@@ -229,14 +296,12 @@ main() {
     done
 
     [ "$(id -u)" -eq 0 ] || fail "Run this script as root (use sudo)."
+    check_given check_addresses "${extra# }"
     if [ -z "$extra" ]; then
-        ask "Other addresses to never ban, separated by spaces. Leave empty for none" ''
+        ask "Other addresses to never ban, separated by spaces. Leave empty for none" '' check_addresses
         extra=$answer
     fi
-    for address in $extra; do
-        printf '%s\n' "$address" | grep -Eq '^[0-9A-Fa-f]*[.:][0-9A-Fa-f.:]*(/[0-9]{1,3})?$' || fail "Not an address or range: $address"
-        ignore="$ignore $address"
-    done
+    for address in $extra; do ignore="$ignore $address"; done
     command -v sshd >/dev/null 2>&1 || fail "OpenSSH server is not installed."
 
     mkdir -p /run/sshd

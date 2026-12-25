@@ -25,7 +25,7 @@ for p in /usr/sbin/sshd /usr/libexec/sshd /usr/bin/sshd; do [ -x "$p" ] && { SSH
 # File mode as four digits, such as 0700 or 1777. BSD stat and GNU stat use different flags.
 mode() { if [ "$bsd" = 1 ]; then stat -f %Mp%Lp "$1"; else stat -c %04a "$1"; fi; }
 # A time stamp in the state-file form, for a time given in seconds since the epoch.
-stamp_at() { if [ "$bsd" = 1 ]; then LC_ALL=C date -r "$1" +%d%b%Y_%H-%M-%S; else LC_ALL=C date -d "@$1" +%d%b%Y_%H-%M-%S; fi; }
+stamp_at() { if [ "$bsd" = 1 ]; then LC_ALL=C date -r "$1" +%d-%b-%Y_%H-%M-%S; else LC_ALL=C date -d "@$1" +%d-%b-%Y_%H-%M-%S; fi; }
 
 # A fake command writes $TD, the temp folder of the part that runs it, so one copy of the file
 # works for every part. That matters on macOS: the first run of a NEW program file costs about
@@ -36,7 +36,7 @@ fake() { rm -f "$BIN/$1"; printf '#!/bin/bash\n%s\n' "$2" > "$BIN/$1"; chmod +x 
 
 # The only real commands a script under test can reach, linked by name into $STORE/tools. Never put
 # /usr/bin on TESTPATH: a case that removes a fake, such as apt-get, would run the real one on Linux.
-TOOLS='awk basename bash cat chmod cmp cp cut dash date dirname env git grep head ln ls mkdir mkfifo mktemp mv od paste readlink rm sed sh sleep sort tail tee touch tr true uname wc zsh'
+TOOLS='awk basename bash cat chmod cmp cp cut dash date dd dirname env git grep head ln ls mkdir mkfifo mktemp mv od paste readlink rm sed sh sleep sort ssh-keygen stty tail tee touch tr true uname wc zsh'
 
 # Builds $STORE. tests/run.sh calls this once, before the parts, with STORE_INIT set.
 store_build() {
@@ -49,7 +49,7 @@ store_build() {
     ssh-keygen -q -t ed25519 -N '' -f "$STORE/hostkey"
     BIN=$STORE/bin
     fake id 'case "$*" in -u) echo 0;; -un) echo me;; "-gn "*) echo grp;; *) [ "$1" != nobody2 ];; esac'
-    fake getent 'if [ "$1" = passwd ]; then echo "$2:x:1:1::$TD/root/home/$2:/bin/sh"; else echo "$2:x:9:"; fi'
+    fake getent 'if [ "$*" = passwd ]; then for u in root me ubuntu; do echo "$u:x:1000:1000::$TD/root/home/$u:/bin/sh"; done; elif [ "$1" = passwd ]; then echo "$2:x:1:1::$TD/root/home/$2:/bin/sh"; else echo "$2:x:9:"; fi'
     fake sshd "$SSHD"' "$@" -f "$TD/root/etc/ssh/sshd_config"'
     fake install 'a=(); while [ $# -gt 0 ]; do case $1 in -o|-g) shift 2;; -D) shift;; *) a+=("$1"); shift;; esac; done; '"$INSTALL"' "${a[@]}"'
     fake systemctl 'echo "systemctl $*" >> "$TD/calls"; case "$*" in "is-enabled --quiet ssh.socket") [ -f "$TD/flag.socket" ];; esac'
@@ -57,13 +57,13 @@ store_build() {
     # A short real sleep, not ":": the scripts wait a second for a free state-file name, and a
     # no-op sleep turns that wait into a spin that starts a "date" process per round.
     fake sleep 'exec '"$SLEEP"' 0.25'
-    fake ip 'case "$*" in "route show default") echo "default via 1.1.1.1 dev eth0@if5 proto dhcp";; *tailscale0) [ -f "$TD/flag.ts" ];; *nope*) exit 1;; esac'
+    fake ip 'case "$*" in "route show default") echo "default via 1.1.1.1 dev eth0@if5 proto dhcp";; "-br addr show") printf "lo UNKNOWN 127.0.0.1/8\neth0@if5 UP 10.0.0.5/24\neth1 UP 10.0.1.5/24\n"; [ ! -f "$TD/flag.ts" ] || echo "tailscale0 UNKNOWN 100.64.0.1/32";; *"type bridge") printf "3: vmbr0: <UP> mtu\n4: vmbr1: <UP> mtu\n9: fwbr100i0: <UP> mtu\n";; *tailscale0) [ -f "$TD/flag.ts" ];; *nope*) exit 1;; esac'
     fake runuser 'echo "runuser $*" >> "$TD/calls"; cat >/dev/null'
     fake visudo ':'; fake passwd 'echo "$2 P x"'
     fake pro 'echo "pro $*" >> "$TD/calls"'
     fake timedatectl 'echo "timedatectl $*" >> "$TD/calls"; case "$1" in list-timezones) echo Europe/London;; show) echo no;; esac'
     fake systemd-detect-virt 'exit 1'
-    fake curl 'o=; while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift 2;; http*) u=$1; shift;; *) shift;; esac; done; f='"$SRC"'/${u##*/}; [ -f "$f" ] || f=/dev/null; case $u in */ssh/add-keys.sh) echo x > "$o";; */ssh/ssh-keys.pub) cat "$TD/keys" > "$o";; *) cat "$f" > "$o";; esac'
+    fake curl 'o=; while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift 2;; http*) u=$1; shift;; *) shift;; esac; done; f='"$SRC"'/${u##*/}; [ -f "$f" ] || f=/dev/null; case $u in */ssh/add-keys.sh) echo x > "$o";; */ssh/ssh-keys.pub) cat "$TD/keys" > "$o";; https://github.com/*.keys) echo "$u" >> "$TD/calls"; cat "$TD/github" > "$o"; cat "$TD/flag.http" 2>/dev/null || printf 200;; *) cat "$f" > "$o";; esac'
     # BSD sed needs an empty suffix after -i; GNU sed takes "-i" on its own, so it needs no fake.
     [ "$bsd" = 1 ] && fake sed 'if [ "$1" = -i ]; then shift; '"$SED"' -i "" "$@"; else '"$SED"' "$@"; fi'
     for c in apt-get useradd usermod ufw fail2ban-client apt-config tailscale sysctl sudo docker cloudflared debconf-set-selections add-apt-repository; do fake $c "echo \"$c \$*\" >> \$TD/calls"; done
@@ -71,7 +71,7 @@ store_build() {
     # The Proxmox fakes replace some of the ones above, so they live in their own folder.
     BIN=$STORE/bin-pve
     # Notes go to $TD/note-first and $TD/note, not to calls: other cases look for step names there.
-    fake pct 'if [ "$1 $3" = "set --description" ]; then echo "pct set $2 --description" >> "$TD/calls"; [ ! -f "$TD/flag.nonote" ] || exit 1; [ -f "$TD/note-first" ] || printf "%s\n" "$4" > "$TD/note-first"; printf "%s\n" "$4" > "$TD/note"; exit; fi; echo "pct $*" >> "$TD/calls"; echo "$1 $(umask)" >> "$TD/umasks"; [ "$1" != create ] || [ ! -f "$TD/flag.nocreate" ] || exit 1;[ "$1" = exec ] || exit 0; shift 3; [ "$1" != env ] || shift 6; case $1 in getent) if [ "$2" = passwd ]; then echo "$3:x:1000:1000::/home/$3:/bin/bash"; else [ ! -f "$TD/flag.nonet" ]; fi;; hostname) echo 10.0.0.5;; *) for a; do case $a in https://*) [ ! -f "$TD/flag.fail.${a##*/}" ] || exit 1;; esac; done;; esac'
+    fake pct 'if [ "$1 $3" = "set --description" ]; then echo "pct set $2 --description" >> "$TD/calls"; [ ! -f "$TD/flag.nonote" ] || exit 1; [ -f "$TD/note-first" ] || printf "%s\n" "$4" > "$TD/note-first"; printf "%s\n" "$4" > "$TD/note"; exit; fi; echo "pct $*" >> "$TD/calls"; echo "$1 $(umask)" >> "$TD/umasks"; [ "$1" != create ] || cp "${@: -1}" "$TD/ctkeys" 2>/dev/null; [ "$1" != create ] || [ ! -f "$TD/flag.nocreate" ] || exit 1;[ "$1" = exec ] || exit 0; shift 3; [ "$1" != env ] || shift 6; case $1 in getent) if [ "$2" = passwd ]; then echo "$3:x:1000:1000::/home/$3:/bin/bash"; else [ ! -f "$TD/flag.nonet" ]; fi;; hostname) echo 10.0.0.5;; *) for a; do case $a in https://*) [ ! -f "$TD/flag.fail.${a##*/}" ] || exit 1;; esac; done;; esac'
     fake pveam 'case $1 in available) printf "system ubuntu-24.04-standard_24.04-2_amd64.tar.zst\nsystem ubuntu-24.10-standard_24.10-1_amd64.tar.zst\n";; list) ;; *) echo "pveam $*" >> "$TD/calls";; esac'
     fake pvesm 'case "$*" in *vztmpl) printf "Name Type Status\nlocal dir active\n";; *rootdir) printf "Name Type Status\nlocal dir active\nlocal-lvm lvmthin active\n";; esac'
     fake pvesh 'case "$*" in *"--vmid 101"*) exit 1;; *--vmid*) :;; *) echo 100;; esac'
@@ -124,13 +124,15 @@ F="$T/root/etc/fail2ban/jail.d/zz-sshd.local"
 K="$T/root/home/new/.ssh/authorized_keys"
 B="$T/root/home/me/.bashrc"
 S="$T/root/var/log/febkosq8-utils-scripts"
-NAMEPAT='[0-9]{2}[A-Z][a-z]{2}[0-9]{4}_[0-9]{2}-[0-9]{2}-[0-9]{2}\.log'
+NAMEPAT='[0-9]{2}-[A-Z][a-z]{2}-[0-9]{4}_[0-9]{2}-[0-9]{2}-[0-9]{2}\.log'
 logs() { ls "$1" 2>/dev/null | grep -Ec "^$2-$NAMEPAT$"; }
 nodefake() { mkdir -p "$T/root/home/me/.nvm" "$T/nodebin"; echo 'nvm() { [ "$1" != which ] || echo '"$T"'/nodebin/node; }' > "$T/root/home/me/.nvm/nvm.sh"; ln -f "$STORE/nodebin"/* "$T/nodebin"/; }
 # Puts the Proxmox fakes in place, over the ones reset() linked in.
 pve() { ln -f "$STORE/bin-pve"/* "$T/bin"/; P="--user me --ssh-key-file $T/hostkey.pub"; }
 # Runs the command in the container's note with a fake curl and sh, and prints each option on its own line.
 note_args() { sed -n '/^```sh$/,/^```$/p' "$T/note" | sed '1d;$d' > "$T/note.sh"; (curl() { :; }; sh() { shift 2; printf '<%s>\n' "$@"; }; . "$T/note.sh"); }
+# Puts the note's table rows in $T/rows, as "Name: value".
+note_rows() { sed -n 's/<wbr>//g; s#^<tr><td[^>]*>\(.*\)</td><td>\(.*\)</td></tr>$#\1: \2#p' "$T/note" > "$T/rows"; }
 G="git.sh --name A --email a@b.c"
 O="--docker --node --git-name A --git-email a@b.c"
 # Puts something at the state-file names of the next 6 seconds, so a run has to look for a free one.
@@ -184,7 +186,7 @@ reset; fake firewall-cmd ':'; run firewall.sh; ok "firewalld clash refused" '[ $
 
 #@ fail2ban
 reset; run fail2ban.sh --ignore 192.168.1.0/24 --ignore fd00::/8; ok "fail2ban" '[ $rc = 0 ] && grep -q "^port = 22$" "$F" && grep -q "100.64.0.0/10 192.168.1.0/24 fd00::/8$" "$F"'
-run fail2ban.sh --ignore 'abc'; ok "fail2ban bad address" '[ $rc = 1 ]'
+b=; for a in abc 01.2.3.4 999.999.999.999/999 10.0.0.0/33 fd00::/129 1::2::3; do run fail2ban.sh --ignore "$a"; [ $rc = 1 ] && grep -qF "Not an address or range: $a." "$T/out" || b="$b $a"; done; ok "fail2ban bad address. Not refused:$b" '[ -z "$b" ]'
 
 #@ fail2ban
 reset; fake fail2ban-client '[ "$1" != -t ]'; run fail2ban.sh; ok "fail2ban bad config undone" '[ $rc = 1 ] && [ ! -f "$F" ]'
@@ -254,9 +256,9 @@ ok "node block, twice" '[ $rc = 0 ] && cmp -s "$N/.bashrc" "$T/b1" && [ "$(grep 
 #@ ubuntu-container
 reset; pve; umask 077; run ubuntu-container.sh --defaults $P; umask 022
 ok "container defaults" '[ $rc = 0 ] && [ "$(grep -E "^(create|exec) " "$T/umasks" | sort -u | tr "\n" " ")" = "create 0022 exec 0022 " ] && grep -q "pct create 100 local:vztmpl/ubuntu-24.04-standard_24.04-2_amd64.tar.zst .*--rootfs local-lvm:8 .*ip=dhcp .*--unprivileged 1 --features nesting=1 --onboot 1 --ssh-public-keys" "$T/calls" && grep -q "pveam download local ubuntu-24.04" "$T/calls" && grep -q "pct start 100" "$T/calls"'
-ok "container steps in order" '[ "$(grep -Eo "setup/[a-z0-9/-]+\.sh" "$T/calls" | tr "\n" " ")" = "setup/base-system.sh setup/create-user.sh setup/harden-ssh.sh setup/firewall.sh setup/fail2ban.sh setup/login-messages.sh setup/ubuntu/auto-updates.sh setup/ubuntu/quiet-messages.sh setup/shell-profile.sh " ]'
+ok "container steps in order" '[ "$(grep -Eo "setup/[a-z0-9/-]+\.sh" "$T/calls" | tr "\n" " ")" = "setup/base-system.sh setup/create-user.sh setup/harden-ssh.sh setup/firewall.sh setup/fail2ban.sh setup/shell-profile.sh setup/login-messages.sh setup/ubuntu/quiet-messages.sh setup/ubuntu/auto-updates.sh " ]'
 ok "container step options" 'grep -q "base-system.sh --defaults --timezone Europe/London" "$T/calls" && grep -q "create-user.sh --defaults --user me --copy-keys-from root$" "$T/calls" && grep -q "harden-ssh.sh --defaults --port 22 --user me" "$T/calls" && grep -q "runuser -u me -- env HOME=/home/me" "$T/calls"'
-ok "container temp sudo removed" 'grep -q "99-ubuntu-container-setup" "$T/calls" && grep -q "rm -f .*99-ubuntu-container-setup" "$T/calls" && grep -q "ssh -p 22 me@10.0.0.5" "$T/out"'
+ok "container temp sudo only around the user step" '[ "$(awk "/NOPASSWD/ { print \"on\" } /rm -f .*99-ubuntu-container-setup/ { print \"off\" } /setup\/(fail2ban|shell-profile|login-messages)\.sh/ { print \"step\" }" "$T/calls" | tr "\n" " ")" = "step on step off step " ] && grep -q "ssh -p 22 me@10.0.0.5" "$T/out"'
 
 #@ ubuntu-container
 reset; pve; run ubuntu-container.sh --defaults $P --docker --tailscale --pnpm --zsh --git-name 'A B' --git-email a@b.c --passwordless-sudo --skip firewall --skip fail2ban --cloudflared --latest-git
@@ -267,7 +269,7 @@ reset; pve; run ubuntu-container.sh --defaults $P --ip 192.168.1.50/24 --gateway
 ok "container fixed address" '[ $rc = 0 ] && grep -q "pct create 120 .*ip=192.168.1.50/24,gw=192.168.1.1,tag=20 .*--unprivileged 0 --features nesting=1 --onboot 0" "$T/calls"'
 
 #@ ubuntu-container
-for a in "--defaults --user me" "--defaults --user me --ssh-key-file $T/hostkey.pub --id 101"; do reset; pve; run ubuntu-container.sh $a; ok "container refuses: $a" '[ $rc = 1 ] && ! grep -q "pct create" "$T/calls"'; done
+for a in "--defaults --user me" "--defaults --user me --ssh-key-file $T/hostkey.pub --id 101" "--user me --ssh-key-file $T/hostkey.pub --cores badinput"; do reset; pve; run ubuntu-container.sh $a; ok "container refuses: $a" '[ $rc = 1 ] && ! grep -q "pct create" "$T/calls"'; done
 
 #@ ubuntu-container
 reset; pve; touch "$T/flag.fail.shell-profile.sh"; run ubuntu-container.sh --defaults $P; ok "container temp sudo removed on failure" '[ $rc = 1 ] && grep -q "rm -f .*99-ubuntu-container-setup" "$T/calls"'
@@ -276,7 +278,7 @@ reset; pve; touch "$T/flag.fail.shell-profile.sh"; run ubuntu-container.sh --def
 reset; pve; fake sleep :; touch "$T/flag.nonet"; run ubuntu-container.sh --defaults $P; ok "container no network" '[ $rc = 1 ] && grep -q "no working network" "$T/out" && ! grep -q base-system "$T/calls"'
 
 #@ firewall
-reset; run firewall.sh; L="$S/$(ls "$S" | grep -E "^firewall-$NAMEPAT$")"; ok "state: one file per run, header and exit code" '[ $rc = 0 ] && [ "$(logs "$S" firewall)" = 1 ] && [ "$(sed -n 1p "$L")" = "Firewall setup" ] && [ "$(sed -n 2p "$L")" = "firewall.sh 1.0.0" ] && [ "$(sed -n 3p "$L")" = "https://github.com/febkosq8/utils-scripts" ] && grep -q "^Args: $" "$L" && grep -q "^User: me$" "$L" && grep -Eq "^Start: [0-9]{2}[A-Z][a-z]{2}[0-9]{4}_[0-9]{2}-[0-9]{2}-[0-9]{2}$" "$L" && grep -q "^Exit code: 0$" "$L" && grep -Eq "^End: [0-9]{2}[A-Z][a-z]{2}[0-9]{4}_" "$L" && grep -q "^Run time: " "$L"'
+reset; run firewall.sh; L="$S/$(ls "$S" | grep -E "^firewall-$NAMEPAT$")"; ok "state: one file per run, header and exit code" '[ $rc = 0 ] && [ "$(logs "$S" firewall)" = 1 ] && [ "$(sed -n 1p "$L")" = "Firewall setup" ] && [ "$(sed -n 2p "$L")" = "firewall.sh 1.1.0" ] && [ "$(sed -n 3p "$L")" = "https://github.com/febkosq8/utils-scripts" ] && grep -q "^Args: $" "$L" && grep -q "^User: me$" "$L" && grep -Eq "^Start: [0-9]{2}-[A-Z][a-z]{2}-[0-9]{4}_[0-9]{2}-[0-9]{2}-[0-9]{2}$" "$L" && grep -q "^Exit code: 0$" "$L" && grep -Eq "^End: [0-9]{2}-[A-Z][a-z]{2}-[0-9]{4}_" "$L" && grep -q "^Run time: " "$L"'
 ok "state: folder 0700, file 0600" '[ "$(mode "$S")" = 0700 ] && [ "$(mode "$L")" = 0600 ]'
 ok "state: holds every line shown on screen" '(while IFS= read -r l; do grep -Fqx -- "$l" "$L" || exit 1; done < "$T/out")'
 ok "DEBUG only in the state file without --verbose" '! grep -q "\[DEBUG\]" "$T/out" && grep -q "\[DEBUG\] \[firewall\]" "$L"'
@@ -284,7 +286,10 @@ b=; first=; n=0
 for f in $(cd "$SRC" && ls ./*.sh ubuntu/*.sh proxmox/*.sh); do
   c=$(awk '/^# Lines look like/ { x = 1 } x && !/^state_script=/ { print } /^state_end\(\)/ { e = 1 } e && /^}/ { exit }' "$SRC/$f"); [ -n "$c" ] || continue
   n=$((n+1)); first=${first:-$c}; [ "$c" = "$first" ] || b="$b $f"; done
-ok "state: the shared block is the same in all 18 scripts:$b" '[ -z "$b" ] && [ $n = 18 ]'
+# The question helpers, too, are copied into each script that needs them.
+for h in can_ask find_problem check check_given ask check_yes ask_yes check_number choose tick tick_start tick_restore tick_rows tick_flip tick_keys check_tick_numbers tick_numbers github_name check_github github_fetch github_read ask_github key_users login_users interfaces_list in_range is_ipv4 is_ipv6 is_range remove_old_rules update_block; do
+  [ "$(for f in "$SRC"/*.sh "$SRC"/*/*.sh; do awk -v h="$h() {" '$0 == h { e = 1 } e { print } e && /^}/ { exit }' "$f" | cksum; done | grep -v " 0$" | sort -u | wc -l)" -eq 1 ] || b="$b $h"; done
+ok "state: the shared block is the same in all 18 scripts, and so are the helpers:$b" '[ -z "$b" ] && [ $n = 18 ]'
 
 #@ base-system
 reset; fake apt-get 'echo "apt-get said $*"'; run base-system.sh --timezone Europe/London; L="$S/$(readlink "$S/base-system-latest.log")"; ok "state: command output copied" '[ $rc = 0 ] && grep -q "^apt-get said .* update$" "$T/out" && grep -q "^apt-get said .* update$" "$L" && grep -q "^apt-get said .* install -y " "$L"'
@@ -296,8 +301,8 @@ reset; run firewall.sh --interface nope; L="$S/$(readlink "$S/firewall-latest.lo
 reset; env -u SUDO_USER PATH="$TESTPATH" HOME="$T/root/home/me" dash "$T/scripts/git.sh" --name x >"$T/so" 2>"$T/se" </dev/null; ok "ERROR on stderr, the rest on stdout" 'grep -q "\[ERROR\] \[git\] Give your email" "$T/se" && ! grep -q "\[ERROR\]" "$T/so" && grep -q "\[INFO\] \[git\] State file" "$T/so" && ! grep -q "\[INFO\]" "$T/se"'
 
 #@ firewall
-reset; mkdir -p "$S"; for i in 0 1 2 3 4 5 6 7 8 9; do : > "$S/firewall-0${i}Jan2020_00-00-00.log"; touch -t 20200101000$i "$S/firewall-0${i}Jan2020_00-00-00.log"; done; touch -t 202001020000 "$S/firewall-00Jan2020_00-00-00.log"; run firewall.sh
-ok "state: 11th file leaves the 10 newest by time" '[ $rc = 0 ] && [ "$(logs "$S" firewall)" = 10 ] && [ ! -e "$S/firewall-01Jan2020_00-00-00.log" ] && [ -e "$S/firewall-00Jan2020_00-00-00.log" ] && [ -e "$S/firewall-09Jan2020_00-00-00.log" ]'
+reset; mkdir -p "$S"; for i in 0 1 2 3 4 5 6 7 8 9; do : > "$S/firewall-0${i}-Jan-2020_00-00-00.log"; touch -t 20200101000$i "$S/firewall-0${i}-Jan-2020_00-00-00.log"; done; touch -t 202001020000 "$S/firewall-00-Jan-2020_00-00-00.log"; run firewall.sh
+ok "state: 11th file leaves the 10 newest by time" '[ $rc = 0 ] && [ "$(logs "$S" firewall)" = 10 ] && [ ! -e "$S/firewall-01-Jan-2020_00-00-00.log" ] && [ -e "$S/firewall-00-Jan-2020_00-00-00.log" ] && [ -e "$S/firewall-09-Jan-2020_00-00-00.log" ]'
 
 #@ git
 reset; fake id 'case "$*" in -u) echo 1000;; -un) echo me;; *) :;; esac'; run git.sh --name 'A B' --email a@b.c; ok "state: user run goes to XDG_STATE_HOME" '[ $rc = 0 ] && [ "$(logs "$T/xdg/febkosq8-utils-scripts" git)" = 1 ] && [ ! -e "$S" ] && [ "$(mode "$T/xdg/febkosq8-utils-scripts")" = 0700 ]'
@@ -375,37 +380,60 @@ reset; fake visudo 'exit 1'; run create-user.sh --user new; ok "create user: bad
 reset; run create-user.sh --user root; ok "create user refuses root" '[ $rc = 1 ] && [ ! -s "$T/calls" ]'
 
 #@ harden-ssh
-reset; typed harden-ssh.sh '2222|me ubuntu'; ok "ask: harden" '[ $rc = 0 ] && grep -q "^AllowUsers me ubuntu$" "$C" && grep -q "^Port 2222" "$C"'
+reset; typed harden-ssh.sh $'99999|2222| \e[B '; ok "ask: harden, bad port asked again" 'grep -q "ERROR.*Not a valid port: 99999" "$T/out" && [ $rc = 0 ] && grep -q "^AllowUsers me ubuntu$" "$C" && grep -q "^Port 2222" "$C"'
 
 #@ create-user
 reset; mkdir -p "$T/root/home/new"; typed create-user.sh '||' --user new; ok "ask: create user, no is the default" '[ $rc = 0 ] && ! grep -q NOPASSWD "$T/root/etc/sudoers.d/90-new"'
 
 #@ firewall
-reset; touch "$T/flag.ts"; typed firewall.sh 'tailscale0|y'; ok "ask: firewall, typed" '[ $rc = 0 ] && ! grep -q "allow in on eth0 to" "$T/calls" && grep -q "route allow" "$T/calls"'
+reset; touch "$T/flag.ts"; typed firewall.sh ' |dawda|y'; ok "ask: firewall, unticked with keys" 'grep -q "ERROR.*y for yes" "$T/out" && [ $rc = 0 ] && ! grep -q "allow in on eth0 to" "$T/calls" && grep -q "route allow" "$T/calls"'
+
+#@ firewall
+reset; typed firewall.sh $'\x03'; ok "ask: Ctrl-C in a checkbox list puts the terminal back" '[ $rc = 1 ] && grep -q "^TTY SAME" "$T/out" && grep -qF "[?25h" "$T/out" && ! grep -q ufw "$T/calls"'
+reset; TERM=dumb typed firewall.sh '9|1 2|'; ok "ask: firewall, numbers on a simple terminal" '[ $rc = 0 ] && grep -q "ERROR.*numbers from 1 to 2" "$T/out" && ! grep -q "allow in on eth0" "$T/calls" && grep -q "allow in on eth1" "$T/calls"'
 
 #@ tailscale
 # A slow copy to the state file must not let a question overtake what was printed before it.
-reset; slowtee 0.3; typed tailscale.sh '10.0.0.0/24|y|y'; ok "ask: tailscale, slow copy" '[ $rc = 0 ] && grep -q "accept-routes=true" "$T/calls"'
+reset; slowtee 0.3; typed tailscale.sh '10.0.0.0/33|10.0.0.0/24,fd00::/129|10.0.0.0/24|y|y'; ok "ask: tailscale, slow copy" '[ $rc = 0 ] && [ "$(grep -Ec "ERROR.*range: (10.0.0.0/33|fd00::/129)\." "$T/out")" = 2 ] && grep -q "accept-routes=true" "$T/calls"'
 
 #@ shell-profile
 reset; typed shell-profile.sh 'y|y'; ok "ask: shell" '[ $rc = 0 ] && [ -s "$T/root/home/me/.zshrc" ] && grep -q "usermod -s" "$T/calls"'
 
 #@ git
-reset; typed git.sh 'A B|a@b.c||y'; ok "ask: git" '[ $rc = 0 ] && [ "$(HOME=$T/root/home/me git config --global user.name)" = "A B" ]'
+reset; typed git.sh '|A B|dwa|a@b.c|y'; ok "ask: git" '[ $rc = 0 ] && [ "$(HOME=$T/root/home/me git config --global user.name)" = "A B" ]'
 
 #@ ubuntu-container
-reset; pve; typed ubuntu-container.sh "|web||||||||||192.168.1.9/24|192.168.1.1|||me|$T/hostkey.pub||||firewall|2222||y|||||Alex|a@b.c|"; ok "ask: container" '[ $rc = 0 ] && grep -q "pct create 100 .*--hostname web .*ip=192.168.1.9/24,gw=192.168.1.1" "$T/calls" && grep -q "harden-ssh.sh --defaults --port 2222" "$T/calls" && grep -q docker.sh "$T/calls" && ! grep -q firewall.sh "$T/calls" && grep -q "git.sh --defaults --name Alex" "$T/calls" && grep -q "passwd me" "$T/calls"'
+reset; pve; typed ubuntu-container.sh "101||web|9|1|1||badinput|4|||2||192.168.1.9/24||192.168.1.1|dawda|||me|"$'\e[B ||'" |$T/hostkey.pub|||2222|"$'\e[B \e[B\e[B '"|Alex||a@b.c|"
+ok "ask: container, bad answers asked again" '[ $rc = 0 ] && [ "$(grep -Ec "\[ERROR\].*(101 is already|from 1 to 2, not: 9|cores: badinput|needs a gateway|not: dawda|needs an SSH key|needs an email)" "$T/out")" = 7 ]'
+ok "ask: container, numbers and ticks used" 'grep -q "pct create 100 local:vztmpl/ubuntu-24.04.*--hostname web .*--cores 4 .*--rootfs local:8 --net0 name=eth0,bridge=vmbr1,ip=192.168.1.9/24,gw=192.168.1.1 --unprivileged 1" "$T/calls" && [ "$(grep -Eo "setup/[a-z0-9/-]+\.sh" "$T/calls" | sed "s#.*/##" | tr "\n" " ")" = "base-system.sh create-user.sh git.sh harden-ssh.sh fail2ban.sh shell-profile.sh docker.sh node.sh login-messages.sh quiet-messages.sh auto-updates.sh " ] && grep -q "node.sh --defaults --pnpm$" "$T/calls" && grep -q "harden-ssh.sh --defaults --port 2222" "$T/calls" && grep -q "git.sh --defaults --name Alex" "$T/calls" && grep -q "passwd me" "$T/calls"'
+# The questions take a while, so a time taken after them would not match the state file's name.
+note_args > "$T/a1"; made=$(sed -n 's/^<div>Made \(.*\) by .*/\1/p' "$T/note" | tr ' :' '_-')
+ok "note: every answer is in the command, and the time is the state file's" '[ "$(paste -sd " " "$T/a1")" = "<--defaults> <--user> <me> <--hostname> <web> <--ubuntu> <24.04> <--template-storage> <local> <--storage> <local> <--disk> <8> <--cores> <4> <--memory> <2048> <--swap> <512> <--bridge> <vmbr1> <--ip> <192.168.1.9/24> <--gateway> <192.168.1.1> <--start-on-boot> <--ssh-key-file> <$T/hostkey.pub> <--timezone> <Europe/London> <--ssh-port> <2222> <--skip> <firewall> <--docker> <--node> <--pnpm> <--git-name> <Alex> <--git-email> <a@b.c>" ] && [ -f "$S/ubuntu-container-$made.log" ]'
+
+#@ ubuntu-container
+reset; pve; printf '%s\n' "$PUBKEY" > "$T/github"; run ubuntu-container.sh --defaults --user me --github-keys https://github.com/some-name/
+ok "container GitHub keys: passed on, read once, in the note" '[ $rc = 0 ] && [ "$(cut -d" " -f1,2 "$T/ctkeys")" = "$(echo "$PUBKEY" | cut -d" " -f1,2)" ] && [ "$(grep -c "^https://github.com/some-name.keys$" "$T/calls")" = 1 ] && grep -q "create-user.sh --defaults --user me --copy-keys-from root$" "$T/calls" && grep -q harden-ssh.sh "$T/calls" && grep -q -e "--github-keys some-name " "$T/note"'
+
+#@ create-user
+reset; mkdir -p "$T/root/home/new/.ssh"; ssh-keygen -q -t ed25519 -N '' -C x -f "$T/k2" <<< y >/dev/null; printf '%s\n\n# mine\n' "$PUBKEY" > "$K"
+{ cat "$T/k2.pub"; echo "$PUBKEY"; echo "command=\"x\" $PUBKEY"; echo 'ssh-ed25519 AAAAbad x'; } > "$T/github"
+printf '%s\n\n# mine\n# <--Febkosq8 GitHub keys - start-->\n%s github.com/some-name\n# <--Febkosq8 GitHub keys - end-->\n' "$PUBKEY" "$(cut -d" " -f1,2 "$T/k2.pub")" > "$T/want"
+run create-user.sh --user new --github-keys @some-name; cp "$K" "$T/k3"; run create-user.sh --user new --github-keys github.com/some-name.keys
+ok "GitHub keys: block, own lines kept, bad lines dropped, rerun the same" '[ $rc = 0 ] && cmp "$K" "$T/k3" && cmp "$K" "$T/want" && [ "$(mode "$K")" = 0600 ] && grep -q "Left out 2 lines" "$T/out" && grep -q "$(ssh-keygen -lf "$T/k2.pub" | cut -d" " -f2)" "$T/out"'
+echo '<html>junk</html>' > "$T/github"; run create-user.sh --user new --github-keys some-name; ok "GitHub keys: an answer that is not keys is refused" '[ $rc = 1 ] && grep -q "not keys" "$T/out" && cmp "$K" "$T/k3"'
+printf 404 > "$T/flag.http"; run create-user.sh --user new --github-keys some-name; ok "GitHub keys: no such account keeps the old keys" '[ $rc = 1 ] && grep -q "no account called some-name" "$T/out" && cmp "$K" "$T/k3"'
 
 #@ ubuntu-container
 reset; pve; mkdir "$T/k s"; cp "$T/hostkey.pub" "$T/k s/it's.pub"
-run ubuntu-container.sh --defaults --user me --ssh-key-file "$T/k s/it's.pub" --git-name "O'Neil \`B\` \$X 5%41" --git-email a@b.c --docker --pm2 --skip fail2ban --ssh-port 2222 --passwordless-sudo --state-dir "$T/c s"
-ok "note: script, result and details" '[ $rc = 0 ] && grep -q "still running" "$T/note-first" && grep -q "^\*\*The setup finished\.\*\*$" "$T/note" && grep -q "ubuntu-container.sh. 1\.0\.0$" "$T/note" && grep -q "(https://github.com/febkosq8/utils-scripts)$" "$T/note" && grep -Eq "^- Made: [0-9]{2}[A-Z][a-z]{2}[0-9]{4}$" "$T/note" && ! grep -q AAAA "$T/note" && grep -q "ssh -p 2222 me@10.0.0.5.*DHCP" "$T/note" && grep -q "^- Steps skipped: fail2ban$" "$T/note" && grep -q "^- Extras chosen: docker node pm2 git$" "$T/note" && grep -q "^- Steps done: base-system .*harden-ssh .*docker shell-profile git node$" "$T/note" && grep -q "^- Privileged: no$" "$T/note" && grep -q "^- Sudo without a password: yes$" "$T/note" && grep -q "pct enter 100" "$T/note" && grep -q "host: .. $T/c s/ubuntu-container-" "$T/note" && grep -q "container: .. /home/me/.local/state/" "$T/note"'
+run ubuntu-container.sh --defaults --user me --ssh-key-file "$T/k s/it's.pub" --git-name "O'Neil \`B\` \$X 5%41" --git-email a@b.c --docker --pm2 --skip fail2ban --ssh-port 2222 --passwordless-sudo --state-dir "$T/c <&s"
+note_rows
+ok "note: script, result and details" '[ $rc = 0 ] && grep -q "Setup is running</h4>" "$T/note-first" && grep -q "<td>not ready yet</td>" "$T/note-first" && grep -q "good\"></i> Setup finished</h4>" "$T/note" && grep -q "<a href=\"https://github.com/febkosq8/utils-scripts\">ubuntu-container.sh</a> 1\.1\.0</div>$" "$T/note" && ! grep -q AAAA "$T/note" && grep -qx "SSH: <code>ssh -p 2222 me@10.0.0.5</code> (from DHCP, can change)" "$T/rows" && grep -qx "Steps skipped: fail2ban" "$T/rows" && grep -qx "Extras: git, docker, node, pm2" "$T/rows" && grep -qx "Steps done: base-system, create-user, git, harden-ssh, firewall, shell-profile, docker, node, login-messages, quiet-messages, auto-updates" "$T/rows" && ! grep -q NOPASSWD "$T/calls" && grep -qx "Privileged: no" "$T/rows" && grep -qx "Sudo: no password needed" "$T/rows" && grep -q "pct enter 100" "$T/rows" && grep -q "^On the host: <samp>$T/c &lt;&amp;s/ubuntu-container-" "$T/rows" && grep -q "^In the container: .*<br><samp>/home/me/.local/state/" "$T/rows"'
 note_args > "$T/a1"
-ok "note: command has every option, no ID, no random host name" '[ "$(paste -sd " " "$T/a1")" = "<--defaults> <--user> <me> <--ubuntu> <24.04> <--template-storage> <local> <--storage> <local-lvm> <--disk> <8> <--cores> <2> <--memory> <2048> <--swap> <512> <--bridge> <vmbr0> <--ip> <dhcp> <--start-on-boot> <--ssh-key-file> <$T/k s/it'"'"'s.pub> <--passwordless-sudo> <--timezone> <Europe/London> <--ssh-port> <2222> <--skip> <fail2ban> <--docker> <--node> <--pm2> <--git-name> <O'"'"'Neil \`B\` \$X 5%41> <--git-email> <a@b.c> <--state-dir> <$T/c s>" ]'
+ok "note: command has every option, no ID, no random host name" '[ "$(paste -sd " " "$T/a1")" = "<--defaults> <--user> <me> <--ubuntu> <24.04> <--template-storage> <local> <--storage> <local-lvm> <--disk> <8> <--cores> <2> <--memory> <2048> <--swap> <512> <--bridge> <vmbr0> <--ip> <dhcp> <--start-on-boot> <--ssh-key-file> <$T/k s/it'"'"'s.pub> <--passwordless-sudo> <--timezone> <Europe/London> <--ssh-port> <2222> <--skip> <fail2ban> <--docker> <--node> <--pm2> <--git-name> <O'"'"'Neil \`B\` \$X 5%41> <--git-email> <a@b.c> <--state-dir> <$T/c <&s>" ]'
 
 #@ ubuntu-container
-reset; pve; touch "$T/flag.fail.firewall.sh"; run ubuntu-container.sh --defaults $P
-ok "container failed step stops, named in the note" '[ $rc = 1 ] && grep -q "pct destroy 100" "$T/out" && ! grep -q fail2ban.sh "$T/calls" && grep -q "did not finish. It stopped at: firewall\." "$T/note" && grep -q "^- Steps done: base-system create-user harden-ssh$" "$T/note" && grep -q "^- Steps skipped: none$" "$T/note"'
+reset; pve; touch "$T/flag.fail.firewall.sh"; run ubuntu-container.sh --defaults $P; note_rows
+ok "container failed step stops, named in the note" '[ $rc = 1 ] && grep -q "pct destroy 100" "$T/out" && ! grep -q fail2ban.sh "$T/calls" && grep -q "critical\"></i> Setup stopped at firewall</h4>" "$T/note" && grep -q "^SSH: .*(may not work yet)$" "$T/rows" && grep -qx "Steps done: base-system, create-user, harden-ssh" "$T/rows" && grep -qx "Steps skipped: none" "$T/rows"'
 
 #@ ubuntu-container
 reset; pve; touch "$T/flag.nonote"; run ubuntu-container.sh --defaults $P; ok "note: failed write only warns" '[ $rc = 0 ] && grep -q "\[WARN\].*Could not write the note of container 100" "$T/out" && grep -q "is ready at 10.0.0.5" "$T/out"'
@@ -426,4 +454,4 @@ ok "add-keys: three reruns change no byte, other keys kept" '[ $rc = 0 ] && cmp 
 #@ ubuntu-container
 # The slow copy checks that the summary is on the screen before the question about it. The delay
 # is long because the script checks a lot before the summary, and the copy must still be late by then.
-reset; pve; slowtee 3; typed ubuntu-container.sh "n" $P --id 100 --hostname a --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512 --swap 0 --bridge vmbr0 --vlan 1 --ip dhcp --privileged --start-on-boot --add-keys --passwordless-sudo --timezone Europe/London --skip shell-profile --ssh-port 22 --tailscale --docker --node --pnpm --pm2 --cloudflared --latest-git --git-name a --git-email a@b.c; ok "ask: container, only the confirm" '[ $rc = 1 ] && sed "/Create the container/q" "$T/out" | grep -q "^  Extras " && grep -q "Nothing was created" "$T/out" && ! grep -q "pct create" "$T/calls" && [ "$(grep -c "): $" "$T/out")" -le 1 ]'
+reset; pve; slowtee 3; typed ubuntu-container.sh "||n" $P --id 100 --hostname a --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512 --swap 0 --bridge vmbr0 --vlan 1 --ip dhcp --privileged --start-on-boot --add-keys --passwordless-sudo --timezone Europe/London --skip shell-profile --ssh-port 22 --tailscale --docker --node --pnpm --pm2 --cloudflared --latest-git --git-name a --git-email a@b.c; ok "ask: container, only the confirm" '[ $rc = 1 ] && sed "/Create the container/q" "$T/out" | grep -q "^  Extras " && grep -q "Nothing was created" "$T/out" && ! grep -q "pct create" "$T/calls" && [ "$(grep -c "): $" "$T/out")" -le 1 ]'

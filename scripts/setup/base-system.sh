@@ -4,7 +4,7 @@
 # Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/base-system.sh | sudo sh -s -- [--timezone AREA/CITY] [--defaults] [--verbose] [--state-dir DIR]
 set -eu
 
-version='1.0.0'
+version='1.1.0'
 title='Base system setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Updates the system, installs basic tools and turns on time sync.'
@@ -53,9 +53,9 @@ took() {
     if [ "$took_s" -ge 60 ]; then printf '%sm %ss' $((took_s / 60)) $((took_s % 60)); else printf '%ss' "$took_s"; fi
 }
 
-# Prints a time stamp such as 25Dec2026_01-15-30, with the month always in English.
+# Prints a time stamp such as 25-Dec-2026_01-15-30, with the month always in English.
 state_stamp() {
-    LC_ALL=C date +%d%b%Y_%H-%M-%S
+    LC_ALL=C date +%d-%b-%Y_%H-%M-%S
 }
 
 # Usage: state_start "$@". Answers --help, reads --state-dir, starts the state file and prints the title.
@@ -126,7 +126,7 @@ state_open() {
     ln -sfn "${state_file##*/}" "$state_dir/$state_script-latest.log" 2>/dev/null || :
     # Newest first by file time, as the names do not sort by date.
     # shellcheck disable=SC2010,SC2012 # The names are this script's own, with no odd characters.
-    ls -t "$state_dir" | grep -x "$state_script-[0-9]\{2\}[A-Z][a-z]\{2\}[0-9]\{4\}_[0-9]\{2\}-[0-9]\{2\}-[0-9]\{2\}\.log" | tail -n +11 |
+    ls -t "$state_dir" | grep -x "$state_script-[0-9]\{2\}-[A-Z][a-z]\{2\}-[0-9]\{4\}_[0-9]\{2\}-[0-9]\{2\}-[0-9]\{2\}\.log" | tail -n +11 |
         while IFS= read -r state_old; do rm -f "$state_dir/$state_old" 2>/dev/null || :; done
     state_copy
     trap state_end 0
@@ -193,14 +193,50 @@ can_ask() {
     [ "$defaults" -eq 0 ] && ( : </dev/tty ) 2>/dev/null
 }
 
-# Usage: ask QUESTION DEFAULT. The reply goes into $answer.
+# Usage: find_problem CHECK VALUE. CHECK is a function that prints what is wrong with VALUE, or nothing.
+# The text goes into $problem. Options and questions share the CHECK functions.
+find_problem() {
+    case $2 in
+        # Such as an arrow key, or a new line that would hide the rest from a check.
+        *[[:cntrl:]]*) problem="Use plain text only, without arrow keys or new lines." ;;
+        *) problem=$("$1" "$2") ;;
+    esac
+}
+
+# Usage: check CHECK VALUE. Stops the script when VALUE is wrong.
+check() {
+    find_problem "$1" "$2"
+    [ -z "$problem" ] || fail "$problem"
+}
+
+# Usage: check_given CHECK VALUE. The same, for an option that may have been left out.
+check_given() {
+    [ -z "$2" ] || check "$1" "$2"
+}
+
+# Usage: ask QUESTION DEFAULT CHECK. Asks again until CHECK finds nothing wrong. The reply goes into $answer.
 ask() {
-    answer=$2
-    can_ask || return 0
-    state_flush
-    printf '%s%s: ' "$1" "${2:+ [$2]}" >/dev/tty
-    IFS= read -r answer </dev/tty || answer=
-    [ -n "$answer" ] || answer=$2
+    if ! can_ask; then
+        answer=$2
+        check "$3" "$answer"
+        return 0
+    fi
+    while :; do
+        state_flush
+        printf '%s%s: ' "$1" "${2:+ [$2]}" >/dev/tty
+        read -r answer </dev/tty || fail "The terminal sent no more input."
+        answer=${answer:-$2}
+        find_problem "$3" "$answer"
+        [ -n "$problem" ] || break
+        say ERROR "$problem" >&2
+    done
+    debug "Answer to \"$1\": ${answer:-none}"
+}
+
+check_timezone() {
+    # Some systems leave their own current zone out of the list.
+    [ -z "$1" ] || [ "$1" = "$current" ] || timedatectl list-timezones | grep -Fxq -e "$1" ||
+        printf 'Not a time zone: %s. Use one such as Europe/London. List them with: timedatectl list-timezones\n' "$1"
 }
 
 main() {
@@ -218,14 +254,11 @@ main() {
     done
 
     [ "$(id -u)" -eq 0 ] || fail "Run this script as root (use sudo)."
+    current=$(timedatectl show --property=Timezone --value || true)
+    check_given check_timezone "$timezone"
     if [ -z "$timezone" ]; then
-        current=$(timedatectl show --property=Timezone --value)
-        ask "Time zone, such as Europe/London" "$current"
-        # Nothing to change. Some systems also leave their own current zone out of the list below.
+        ask "Time zone, such as Europe/London" "$current" check_timezone
         [ "$answer" = "$current" ] || timezone=$answer
-    fi
-    if [ -n "$timezone" ] && ! timedatectl list-timezones | grep -Fxq "$timezone"; then
-        fail "Unknown time zone: $timezone. List them with: timedatectl list-timezones"
     fi
 
     debug "Time zone: ${timezone:-unchanged}."

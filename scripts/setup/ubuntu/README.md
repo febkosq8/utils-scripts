@@ -2,7 +2,7 @@
 
 ## What does this script do?
 
-This folder has the setup steps that only work on Ubuntu. Run them after the general [Linux setup](../README.md) scripts. Each one stops without changes on any other system. They also take the [options every script takes](../README.md#options) and write [state files](../README.md#state-files).
+This folder has the setup steps that only work on Ubuntu. Run Latest Git before [Git](../README.md#git), and the other two after the general [Linux setup](../README.md) scripts. Each one stops without changes on any other system. They also take the [options every script takes](../README.md#options) and write [state files](../README.md#state-files).
 
 | Script | What it does |
 | --- | --- |

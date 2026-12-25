@@ -1,5 +1,10 @@
 # <--Febkosq8 .bashrc - start-->
 
+# Load time. The clock starts here and stops right before the first prompt, so blocks added later in this file count too.
+if [[ $- == *i* ]]; then
+  load_start=${EPOCHREALTIME//[^0-9]/}
+fi
+
 # Locale. Category overrides are cleared so a missing one does not break tools such as manpath.
 if locale -a 2>/dev/null | grep -qi '^en_US.utf-\?8$'; then
   export LANG="en_US.UTF-8"
@@ -39,6 +44,27 @@ alias fail2banreview='sudo journalctl -u fail2ban --since "24 hours ago" --no-pa
 alias ufwreview='sudo journalctl -k --since "24 hours ago" --no-pager | grep -Ei "ufw.*(block|deny|reject)" || echo "No UFW review entries found."'
 alias upgradereview='sudo journalctl -u unattended-upgrades --since "24 hours ago" --no-pager | grep -Ei "error|warning|failed" || echo "No unattended-upgrades review entries found."'
 
-echo ">>> .bashrc loaded"
+# Loaded message. Shown once, right before the first prompt, then it removes itself.
+if [[ $- == *i* ]]; then
+  show_load_time() {
+    local code=$? now=${EPOCHREALTIME//[^0-9]/} color=32 ms i
+    if [ -n "$load_start" ] && [ -n "$now" ]; then
+      ms=$(( (now - load_start) / 1000 ))
+      [ "$ms" -ge 500 ] && color=33
+      [ "$ms" -ge 1500 ] && color=31
+      printf '>>> .bashrc loaded in \033[1;%sm%s ms\033[0m\n' "$color" "$ms"
+    else
+      echo ">>> .bashrc loaded"
+    fi
+    PROMPT_COMMAND=${PROMPT_COMMAND//show_load_time; /}
+    for i in "${!PROMPT_COMMAND[@]}"; do
+      [ "$i" = 0 ] || PROMPT_COMMAND[i]=${PROMPT_COMMAND[i]//show_load_time; /}
+    done
+    unset load_start
+    unset -f show_load_time
+    return "$code"
+  }
+  PROMPT_COMMAND="show_load_time; $PROMPT_COMMAND"
+fi
 
 # <--Febkosq8 .bashrc - end-->

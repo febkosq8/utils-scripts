@@ -4,7 +4,7 @@
 # Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/remote-desktop.sh | sudo sh -s -- --user NAME --desktop xfce|gnome|kde --interface NAME [--defaults] [--verbose] [--state-dir DIR]
 set -eu
 
-version='1.0.0'
+version='1.1.0'
 title='Remote desktop setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs xRDP, so a Linux desktop can be opened with Remote Desktop, and allows it on one network interface only.'
@@ -53,9 +53,9 @@ took() {
     if [ "$took_s" -ge 60 ]; then printf '%sm %ss' $((took_s / 60)) $((took_s % 60)); else printf '%ss' "$took_s"; fi
 }
 
-# Prints a time stamp such as 25Dec2026_01-15-30, with the month always in English.
+# Prints a time stamp such as 25-Dec-2026_01-15-30, with the month always in English.
 state_stamp() {
-    LC_ALL=C date +%d%b%Y_%H-%M-%S
+    LC_ALL=C date +%d-%b-%Y_%H-%M-%S
 }
 
 # Usage: state_start "$@". Answers --help, reads --state-dir, starts the state file and prints the title.
@@ -126,7 +126,7 @@ state_open() {
     ln -sfn "${state_file##*/}" "$state_dir/$state_script-latest.log" 2>/dev/null || :
     # Newest first by file time, as the names do not sort by date.
     # shellcheck disable=SC2010,SC2012 # The names are this script's own, with no odd characters.
-    ls -t "$state_dir" | grep -x "$state_script-[0-9]\{2\}[A-Z][a-z]\{2\}[0-9]\{4\}_[0-9]\{2\}-[0-9]\{2\}-[0-9]\{2\}\.log" | tail -n +11 |
+    ls -t "$state_dir" | grep -x "$state_script-[0-9]\{2\}-[A-Z][a-z]\{2\}-[0-9]\{4\}_[0-9]\{2\}-[0-9]\{2\}-[0-9]\{2\}\.log" | tail -n +11 |
         while IFS= read -r state_old; do rm -f "$state_dir/$state_old" 2>/dev/null || :; done
     state_copy
     trap state_end 0
@@ -187,14 +187,113 @@ can_ask() {
     [ "$defaults" -eq 0 ] && ( : </dev/tty ) 2>/dev/null
 }
 
-# Usage: ask QUESTION DEFAULT. The reply goes into $answer.
+# Usage: find_problem CHECK VALUE. CHECK is a function that prints what is wrong with VALUE, or nothing.
+# The text goes into $problem. Options and questions share the CHECK functions.
+find_problem() {
+    case $2 in
+        # Such as an arrow key, or a new line that would hide the rest from a check.
+        *[[:cntrl:]]*) problem="Use plain text only, without arrow keys or new lines." ;;
+        *) problem=$("$1" "$2") ;;
+    esac
+}
+
+# Usage: check CHECK VALUE. Stops the script when VALUE is wrong.
+check() {
+    find_problem "$1" "$2"
+    [ -z "$problem" ] || fail "$problem"
+}
+
+# Usage: check_given CHECK VALUE. The same, for an option that may have been left out.
+check_given() {
+    [ -z "$2" ] || check "$1" "$2"
+}
+
+# Usage: ask QUESTION DEFAULT CHECK. Asks again until CHECK finds nothing wrong. The reply goes into $answer.
 ask() {
+    if ! can_ask; then
+        answer=$2
+        check "$3" "$answer"
+        return 0
+    fi
+    while :; do
+        state_flush
+        printf '%s%s: ' "$1" "${2:+ [$2]}" >/dev/tty
+        read -r answer </dev/tty || fail "The terminal sent no more input."
+        answer=${answer:-$2}
+        find_problem "$3" "$answer"
+        [ -n "$problem" ] || break
+        say ERROR "$problem" >&2
+    done
+    debug "Answer to \"$1\": ${answer:-none}"
+}
+
+check_number() {
+    case $1 in
+        ''|0*|*[!0-9]*|????*) ;;
+        *) [ "$1" -gt "$choose_count" ] || return 0 ;;
+    esac
+    printf 'Enter a number from 1 to %s, not: %s\n' "$choose_count" "${1:-nothing}"
+}
+
+# Usage: choose QUESTION DEFAULT ENTRIES. Shows a numbered list and takes a number. ENTRIES has one entry per line:
+# the value, then an optional text. The value goes into $answer. A default that is the only entry is used right away.
+choose() {
     answer=$2
     can_ask || return 0
-    state_flush
-    printf '%s%s: ' "$1" "${2:+ [$2]}" >/dev/tty
-    IFS= read -r answer </dev/tty || answer=
-    [ -n "$answer" ] || answer=$2
+    choose_count=$(printf '%s\n' "$3" | wc -l | tr -d ' ')
+    choose_default=$(printf '%s\n' "$3" | awk -v want="$2" '$1 "" == want { print NR; exit }')
+    if [ "$choose_count" -eq 1 ] && [ -n "$choose_default" ]; then
+        log "$1: $answer. There is no other choice."
+        return 0
+    fi
+    printf '%s\n' "$3" | awk -v at="$choose_default" '{ printf "%3d) %s%s\n", NR, $0, (NR == at ? " (default)" : "") }'
+    ask "$1. Number from 1 to $choose_count" "$choose_default" check_number
+    answer=$(printf '%s\n' "$3" | awk -v at="$answer" 'NR == at { print $1 }')
+    debug "Chosen: $answer"
+}
+
+# Lists the users that people log in with.
+login_users() {
+    getent passwd | awk -F: '$3 >= 1000 && $3 < 60000 { print $1 }'
+}
+
+# Lists the network interfaces and their addresses, without the ones of containers and virtual machines.
+interfaces_list() {
+    ip -br addr show | awk '{ sub(/@.*/, "", $1) } $1 != "lo" && $1 !~ /^(veth|fwbr|fwpr|fwln|tap[0-9]+i)/ { print }'
+}
+
+# Prints the program that starts this desktop, or nothing for a desktop this script does not know.
+desktop_session() {
+    case $1 in
+        xfce) echo xfce4-session ;;
+        gnome) echo gnome-session ;;
+        kde) echo startplasma-x11 ;;
+    esac
+}
+
+check_user() {
+    if [ -z "$1" ]; then
+        echo "Give the desktop user. The option is --user NAME."
+    elif ! id "$1" >/dev/null 2>&1; then
+        printf 'User %s does not exist.\n' "$1"
+    fi
+}
+
+check_desktop() {
+    session=$(desktop_session "$1")
+    if [ -z "$session" ]; then
+        echo "Give the desktop with --desktop xfce, --desktop gnome or --desktop kde."
+    elif ! command -v "$session" >/dev/null 2>&1; then
+        printf '%s was not found. Install the %s desktop first.\n' "$session" "$1"
+    fi
+}
+
+check_interface() {
+    if [ -z "$1" ]; then
+        echo "Give the network interface to allow with --interface NAME. List them with: ip -br link"
+    elif ! ip link show dev "$1" >/dev/null 2>&1; then
+        printf 'Network interface %s does not exist. List them with: ip -br link\n' "$1"
+    fi
 }
 
 # Usage: remove_old_rules PREFIX KEPT. Rules this script added before have a comment that starts with PREFIX.
@@ -241,30 +340,33 @@ main() {
     done
 
     [ "$(id -u)" -eq 0 ] || fail "Run this script as root (use sudo)."
+    check_given check_user "$user"
+    check_given check_desktop "$desktop"
+    check_given check_interface "$interface"
     if [ -z "$user" ]; then
-        ask "User who opens the desktop" ''
+        users=$(login_users)
+        [ -n "$users" ] || fail "There is no user to log in with. Run create-user.sh first."
+        choose "User who opens the desktop" '' "$users"
         user=$answer
+        check check_user "$user"
     fi
     if [ -z "$desktop" ]; then
-        ask "Desktop: xfce, gnome or kde" ''
+        installed=
+        for name in xfce gnome kde; do
+            ! command -v "$(desktop_session "$name")" >/dev/null 2>&1 || installed="$installed${installed:+
+}$name"
+        done
+        [ -n "$installed" ] || fail "No desktop was found. Install xfce, gnome or kde first."
+        choose "Desktop to open" '' "$installed"
         desktop=$answer
+        check check_desktop "$desktop"
     fi
     if [ -z "$interface" ]; then
-        ! can_ask || { state_flush; ip -br addr show >/dev/tty; }
-        ask "Network interface that may connect, such as tailscale0" ''
-        interface=${answer%%@*}
+        choose "Network interface that may connect. tailscale0 is the safest" '' "$(interfaces_list)"
+        interface=$answer
+        check check_interface "$interface"
     fi
-    [ -n "$user" ] || fail "Give the desktop user with --user NAME."
-    id "$user" >/dev/null 2>&1 || fail "User $user does not exist."
-    case $desktop in
-        xfce) session=xfce4-session ;;
-        gnome) session=gnome-session ;;
-        kde) session=startplasma-x11 ;;
-        *) fail "Give the desktop with --desktop xfce, --desktop gnome or --desktop kde." ;;
-    esac
-    command -v "$session" >/dev/null 2>&1 || fail "$session was not found. Install the $desktop desktop first."
-    [ -n "$interface" ] || fail "Give the network interface to allow with --interface NAME. List them with: ip -br link"
-    ip link show dev "$interface" >/dev/null 2>&1 || fail "Network interface $interface does not exist."
+    session=$(desktop_session "$desktop")
     debug "User: $user. Desktop: $desktop ($session). Interface: $interface."
 
     # xRDP listens on every interface, so only a firewall keeps other networks out.

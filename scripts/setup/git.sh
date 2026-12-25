@@ -4,7 +4,7 @@
 # Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh -s -- --name NAME --email EMAIL [--signing-key ID] [--github-ssh] [--defaults] [--verbose] [--state-dir DIR]
 set -eu
 
-version='1.0.0'
+version='1.1.0'
 title='Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Git if it is missing and sets the current user'\''s name, email and preferences.'
@@ -53,9 +53,9 @@ took() {
     if [ "$took_s" -ge 60 ]; then printf '%sm %ss' $((took_s / 60)) $((took_s % 60)); else printf '%ss' "$took_s"; fi
 }
 
-# Prints a time stamp such as 25Dec2026_01-15-30, with the month always in English.
+# Prints a time stamp such as 25-Dec-2026_01-15-30, with the month always in English.
 state_stamp() {
-    LC_ALL=C date +%d%b%Y_%H-%M-%S
+    LC_ALL=C date +%d-%b-%Y_%H-%M-%S
 }
 
 # Usage: state_start "$@". Answers --help, reads --state-dir, starts the state file and prints the title.
@@ -126,7 +126,7 @@ state_open() {
     ln -sfn "${state_file##*/}" "$state_dir/$state_script-latest.log" 2>/dev/null || :
     # Newest first by file time, as the names do not sort by date.
     # shellcheck disable=SC2010,SC2012 # The names are this script's own, with no odd characters.
-    ls -t "$state_dir" | grep -x "$state_script-[0-9]\{2\}[A-Z][a-z]\{2\}[0-9]\{4\}_[0-9]\{2\}-[0-9]\{2\}-[0-9]\{2\}\.log" | tail -n +11 |
+    ls -t "$state_dir" | grep -x "$state_script-[0-9]\{2\}-[A-Z][a-z]\{2\}-[0-9]\{4\}_[0-9]\{2\}-[0-9]\{2\}-[0-9]\{2\}\.log" | tail -n +11 |
         while IFS= read -r state_old; do rm -f "$state_dir/$state_old" 2>/dev/null || :; done
     state_copy
     trap state_end 0
@@ -203,23 +203,105 @@ can_ask() {
     [ "$defaults" -eq 0 ] && ( : </dev/tty ) 2>/dev/null
 }
 
-# Usage: ask QUESTION DEFAULT. The reply goes into $answer.
-ask() {
-    answer=$2
-    can_ask || return 0
-    state_flush
-    printf '%s%s: ' "$1" "${2:+ [$2]}" >/dev/tty
-    IFS= read -r answer </dev/tty || answer=
-    [ -n "$answer" ] || answer=$2
+# Usage: find_problem CHECK VALUE. CHECK is a function that prints what is wrong with VALUE, or nothing.
+# The text goes into $problem. Options and questions share the CHECK functions.
+find_problem() {
+    case $2 in
+        # Such as an arrow key, or a new line that would hide the rest from a check.
+        *[[:cntrl:]]*) problem="Use plain text only, without arrow keys or new lines." ;;
+        *) problem=$("$1" "$2") ;;
+    esac
 }
 
-# Usage: ask_yes QUESTION. The default answer is no.
-ask_yes() {
-    ask "$1 (y/N)" ''
-    case $answer in
-        [Yy]|[Yy][Ee][Ss]) return 0 ;;
-        *) return 1 ;;
+# Usage: check CHECK VALUE. Stops the script when VALUE is wrong.
+check() {
+    find_problem "$1" "$2"
+    [ -z "$problem" ] || fail "$problem"
+}
+
+# Usage: check_given CHECK VALUE. The same, for an option that may have been left out.
+check_given() {
+    [ -z "$2" ] || check "$1" "$2"
+}
+
+# Usage: ask QUESTION DEFAULT CHECK. Asks again until CHECK finds nothing wrong. The reply goes into $answer.
+ask() {
+    if ! can_ask; then
+        answer=$2
+        check "$3" "$answer"
+        return 0
+    fi
+    while :; do
+        state_flush
+        printf '%s%s: ' "$1" "${2:+ [$2]}" >/dev/tty
+        read -r answer </dev/tty || fail "The terminal sent no more input."
+        answer=${answer:-$2}
+        find_problem "$3" "$answer"
+        [ -n "$problem" ] || break
+        say ERROR "$problem" >&2
+    done
+    debug "Answer to \"$1\": ${answer:-none}"
+}
+
+check_yes() {
+    case $1 in
+        [Yy]|[Yy][Ee][Ss]|[Nn]|[Nn][Oo]) ;;
+        *) printf 'Answer y for yes or n for no, not: %s\n' "$1" ;;
     esac
+}
+
+# Usage: ask_yes QUESTION DEFAULT. DEFAULT is y or n. $answer becomes 1 for yes or 0 for no.
+ask_yes() {
+    ask "$1 (y/n)" "$2" check_yes
+    case $answer in [Yy]*) answer=1 ;; *) answer=0 ;; esac
+}
+
+check_number() {
+    case $1 in
+        ''|0*|*[!0-9]*|????*) ;;
+        *) [ "$1" -gt "$choose_count" ] || return 0 ;;
+    esac
+    printf 'Enter a number from 1 to %s, not: %s\n' "$choose_count" "${1:-nothing}"
+}
+
+# Usage: choose QUESTION DEFAULT ENTRIES. Shows a numbered list and takes a number. ENTRIES has one entry per line:
+# the value, then an optional text. The value goes into $answer. A default that is the only entry is used right away.
+choose() {
+    answer=$2
+    can_ask || return 0
+    choose_count=$(printf '%s\n' "$3" | wc -l | tr -d ' ')
+    choose_default=$(printf '%s\n' "$3" | awk -v want="$2" '$1 "" == want { print NR; exit }')
+    if [ "$choose_count" -eq 1 ] && [ -n "$choose_default" ]; then
+        log "$1: $answer. There is no other choice."
+        return 0
+    fi
+    printf '%s\n' "$3" | awk -v at="$choose_default" '{ printf "%3d) %s%s\n", NR, $0, (NR == at ? " (default)" : "") }'
+    ask "$1. Number from 1 to $choose_count" "$choose_default" check_number
+    answer=$(printf '%s\n' "$3" | awk -v at="$answer" 'NR == at { print $1 }')
+    debug "Chosen: $answer"
+}
+
+check_name() {
+    [ -n "$1" ] || echo "Give your name. The option is --name NAME."
+}
+
+check_email() {
+    if [ -z "$1" ]; then
+        echo "Give your email. The option is --email EMAIL."
+    elif ! printf '%s\n' "$1" | grep -Eq '^[^@[:space:]]+@[^@[:space:]]+$'; then
+        printf 'Not an email address: %s. Use one such as you@example.com.\n' "$1"
+    fi
+}
+
+check_signing_key() {
+    gpg --list-secret-keys "$1" >/dev/null 2>&1 ||
+        printf 'Signing key %s is not on this system. Import it first: gpg --import KEY_FILE\n' "$1"
+}
+
+# Lists the GPG keys that can sign: the ID, then the name.
+signing_keys() {
+    gpg --list-secret-keys --with-colons 2>/dev/null |
+        awk -F: '$1 == "sec" { id = $5 } $1 == "uid" && id != "" { print id, $10; id = "" }'
 }
 
 main() {
@@ -242,28 +324,16 @@ main() {
         esac
     done
     [ -z "${SUDO_USER:-}" ] || fail "Run this script without sudo, so it changes your own settings."
-    if [ -z "$name" ]; then
-        ask "Name for your commits" "$(git config --global user.name 2>/dev/null || true)"
-        name=$answer
-    fi
-    if [ -z "$email" ]; then
-        ask "Email for your commits" "$(git config --global user.email 2>/dev/null || true)"
-        email=$answer
-    fi
-    [ -n "$name" ] || fail "Give your name with --name NAME."
-    [ -n "$email" ] || fail "Give your email with --email EMAIL."
+    check_given check_name "$name"
+    check_given check_email "$email"
+    check_given check_signing_key "$signing_key"
+    [ -n "$name" ] || { ask "Name for your commits" "$(git config --global user.name 2>/dev/null || true)" check_name; name=$answer; }
+    [ -n "$email" ] || { ask "Email for your commits" "$(git config --global user.email 2>/dev/null || true)" check_email; email=$answer; }
     if [ -z "$signing_key" ]; then
-        ask "ID of the GPG key that signs your commits. Leave empty for none" ''
-        signing_key=$answer
+        choose "GPG key that signs your commits" none "$(echo none; signing_keys)"
+        [ "$answer" = none ] || signing_key=$answer
     fi
-    if [ -z "$github_ssh" ]; then
-        github_ssh=0
-        ! ask_yes "Use SSH for every GitHub address?" || github_ssh=1
-    fi
-    if [ -n "$signing_key" ]; then
-        gpg --list-secret-keys "$signing_key" >/dev/null 2>&1 ||
-            fail "Signing key $signing_key is not on this system. Import it first: gpg --import KEY_FILE"
-    fi
+    [ -n "$github_ssh" ] || { ask_yes "Use SSH for every GitHub address?" n; github_ssh=$answer; }
     debug "Name: $name. Email: $email. Signing key: ${signing_key:-none}. GitHub SSH: $github_ssh."
 
     command -v git >/dev/null 2>&1 || install_packages git
