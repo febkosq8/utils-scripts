@@ -1,0 +1,795 @@
+{
+  "$schema": "../../options.schema.json",
+  "schemaVersion": 1,
+  "folder": "scripts/setup",
+  "title": "Linux setup",
+  "readme": "https://github.com/febkosq8/utils-scripts/blob/main/scripts/setup/README.md",
+  "scripts": [
+    {
+      "id": "base-system",
+      "name": "Base system",
+      "description": "Updates every installed package, installs sudo, vim, ping, curl, wget and gnupg, and turns on time sync. Containers skip time sync, because their host does it.",
+      "path": "scripts/setup/base-system.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/base-system.sh",
+      "platforms": [
+        "Linux"
+      ],
+      "runAs": "root",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/base-system.sh | sudo sh",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/base-system.sh | sudo sh -s -- {args}",
+      "notes": [
+        "Works on systems that use systemd and apt, dnf or pacman.",
+        "If you are logged in as root and sudo is missing, leave the word sudo out."
+      ],
+      "options": [
+        {
+          "flag": "--timezone",
+          "type": "string",
+          "valueName": "AREA/CITY",
+          "group": "Setup",
+          "description": "The time zone. By default it stays the same.",
+          "default": "the current time zone",
+          "example": "Europe/London"
+        },
+        {
+          "flag": "--defaults",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Skips the questions and uses the default for everything left out.",
+          "default": false
+        },
+        {
+          "flag": "--verbose",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also shows DEBUG lines. They always go into the state file.",
+          "default": false
+        },
+        {
+          "flag": "--state-dir",
+          "type": "string",
+          "valueName": "DIR",
+          "group": "Run",
+          "description": "Writes the state file of this run to DIR.",
+          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "example": "/root/setup-logs"
+        }
+      ]
+    },
+    {
+      "id": "create-user",
+      "name": "Create user",
+      "description": "Creates the user, or updates it if it exists. The user can use sudo and read system logs. If sudo needs a password and the user has none, the script asks for one.",
+      "path": "scripts/setup/create-user.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh",
+      "platforms": [
+        "Linux"
+      ],
+      "runAs": "root",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh | sudo sh",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh | sudo sh -s -- {args}",
+      "notes": [
+        "The script does not delete the old default user.",
+        "First log in as the new user from another terminal and check that sudo works, then remove the old user with sudo userdel."
+      ],
+      "options": [
+        {
+          "flag": "--user",
+          "type": "string",
+          "valueName": "NAME",
+          "group": "Setup",
+          "description": "The user to create.",
+          "required": true,
+          "pattern": "^[a-z_][a-z0-9_-]{0,31}$"
+        },
+        {
+          "flag": "--copy-keys-from",
+          "type": "string",
+          "valueName": "USER",
+          "group": "Setup",
+          "description": "Also accept the SSH keys of this existing user.",
+          "default": "none"
+        },
+        {
+          "flag": "--add-keys",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "Also accept Febkosq8's keys, using the SSH key setup.",
+          "default": false
+        },
+        {
+          "flag": "--passwordless-sudo",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "sudo never asks for a password.",
+          "default": false,
+          "warning": "Any program this user runs can then become root."
+        },
+        {
+          "flag": "--defaults",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Skips the questions and uses the default for everything left out. Stops if --user is missing.",
+          "default": false
+        },
+        {
+          "flag": "--verbose",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also shows DEBUG lines. They always go into the state file.",
+          "default": false
+        },
+        {
+          "flag": "--state-dir",
+          "type": "string",
+          "valueName": "DIR",
+          "group": "Run",
+          "description": "Writes the state file of this run to DIR.",
+          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "example": "/root/setup-logs"
+        }
+      ]
+    },
+    {
+      "id": "tailscale",
+      "name": "Tailscale",
+      "description": "Installs Tailscale, prints a sign-in link and turns on automatic updates.",
+      "path": "scripts/setup/tailscale.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/tailscale.sh",
+      "platforms": [
+        "Linux"
+      ],
+      "runAs": "root",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/tailscale.sh | sudo sh",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/tailscale.sh | sudo sh -s -- {args}",
+      "notes": [
+        "Shared networks and exit nodes also need your approval in the Tailscale admin console.",
+        "A Proxmox container needs /dev/net/tun first: Resources > Add > Device Passthrough, then enter /dev/net/tun."
+      ],
+      "options": [
+        {
+          "flag": "--routes",
+          "type": "string",
+          "valueName": "RANGE,RANGE",
+          "group": "Network",
+          "description": "Shares these networks with your other Tailscale devices.",
+          "default": "none",
+          "pattern": "^[0-9A-Fa-f.:]+/[0-9]+(,[0-9A-Fa-f.:]+/[0-9]+)*$",
+          "example": "192.168.1.0/24"
+        },
+        {
+          "flag": "--exit-node",
+          "type": "boolean",
+          "group": "Network",
+          "description": "Lets your other devices send all their internet traffic through this one.",
+          "default": false
+        },
+        {
+          "flag": "--accept-routes",
+          "type": "boolean",
+          "group": "Network",
+          "description": "Uses networks that other devices share.",
+          "default": false
+        },
+        {
+          "flag": "--defaults",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Skips the questions and uses the default for everything left out.",
+          "default": false
+        },
+        {
+          "flag": "--verbose",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also shows DEBUG lines. They always go into the state file.",
+          "default": false
+        },
+        {
+          "flag": "--state-dir",
+          "type": "string",
+          "valueName": "DIR",
+          "group": "Run",
+          "description": "Writes the state file of this run to DIR.",
+          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "example": "/root/setup-logs"
+        }
+      ]
+    },
+    {
+      "id": "harden-ssh",
+      "name": "Harden SSH",
+      "description": "Moves SSH to your port, and turns off root logins and password logins. Only the users you name can log in.",
+      "path": "scripts/setup/harden-ssh.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh",
+      "platforms": [
+        "Linux"
+      ],
+      "runAs": "root",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh -s -- {args}",
+      "notes": [
+        "The script stops before changing anything if a user has no SSH key, or if a firewall on the system blocks the port.",
+        "If SSH does not come back on the new port, it puts the old settings back.",
+        "If your cloud provider has its own firewall, open the port there first. The script cannot see that one.",
+        "Keep your session open and test from a new terminal.",
+        "The settings are in /etc/ssh/sshd_config.d/00-harden-ssh.conf."
+      ],
+      "options": [
+        {
+          "flag": "--port",
+          "type": "number",
+          "valueName": "PORT",
+          "group": "SSH",
+          "description": "The SSH port.",
+          "required": true,
+          "min": 1,
+          "max": 65535
+        },
+        {
+          "flag": "--user",
+          "type": "string",
+          "valueName": "NAME",
+          "group": "SSH",
+          "description": "A user who may log in. Repeat it for more users.",
+          "required": true,
+          "repeatable": true,
+          "pattern": "^[a-z_][a-z0-9_-]*$"
+        },
+        {
+          "flag": "--defaults",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Skips the questions and uses the default for everything left out. Stops if --port or --user is missing.",
+          "default": false
+        },
+        {
+          "flag": "--verbose",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also shows DEBUG lines. They always go into the state file.",
+          "default": false
+        },
+        {
+          "flag": "--state-dir",
+          "type": "string",
+          "valueName": "DIR",
+          "group": "Run",
+          "description": "Writes the state file of this run to DIR.",
+          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "example": "/root/setup-logs"
+        }
+      ]
+    },
+    {
+      "id": "firewall",
+      "name": "Firewall",
+      "description": "Installs UFW, blocks incoming traffic and allows SSH. It reads the port from SSH itself, so run it after you change the port. By default it allows SSH on the main network interface, and on Tailscale if that is installed.",
+      "path": "scripts/setup/firewall.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/firewall.sh",
+      "platforms": [
+        "Linux"
+      ],
+      "runAs": "root",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/firewall.sh | sudo sh",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/firewall.sh | sudo sh -s -- {args}",
+      "notes": [
+        "Running it again replaces the rules it added before, so an old port or interface does not stay open. Other UFW rules stay.",
+        "Allow any other service you use, such as the Proxmox dashboard, before you run this.",
+        "UFW does not block ports that Docker containers publish."
+      ],
+      "options": [
+        {
+          "flag": "--interface",
+          "type": "string",
+          "valueName": "NAME",
+          "group": "Firewall",
+          "description": "Allow SSH on this interface instead. Repeat it for more.",
+          "default": "the main network interface, and tailscale0 if Tailscale is installed",
+          "repeatable": true,
+          "example": "eth0"
+        },
+        {
+          "flag": "--forward-tailscale",
+          "type": "boolean",
+          "group": "Firewall",
+          "description": "Lets Tailscale devices reach the main network. Needed for --routes and --exit-node.",
+          "default": false
+        },
+        {
+          "flag": "--defaults",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Skips the questions and uses the default for everything left out.",
+          "default": false
+        },
+        {
+          "flag": "--verbose",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also shows DEBUG lines. They always go into the state file.",
+          "default": false
+        },
+        {
+          "flag": "--state-dir",
+          "type": "string",
+          "valueName": "DIR",
+          "group": "Run",
+          "description": "Writes the state file of this run to DIR.",
+          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "example": "/root/setup-logs"
+        }
+      ]
+    },
+    {
+      "id": "fail2ban",
+      "name": "Fail2Ban",
+      "description": "Bans an address for one hour after three failed SSH logins in ten minutes. It reads the port from SSH, so run it again if you change the port.",
+      "path": "scripts/setup/fail2ban.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/fail2ban.sh",
+      "platforms": [
+        "Linux"
+      ],
+      "runAs": "root",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/fail2ban.sh | sudo sh",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/fail2ban.sh | sudo sh -s -- {args}",
+      "notes": [
+        "This computer and Tailscale devices are always ignored."
+      ],
+      "options": [
+        {
+          "flag": "--ignore",
+          "type": "string",
+          "valueName": "ADDRESS",
+          "group": "Fail2Ban",
+          "description": "Never ban this address or range. Repeat it for more.",
+          "default": "none",
+          "repeatable": true,
+          "pattern": "^[0-9A-Fa-f]*[.:][0-9A-Fa-f.:]*(/[0-9]{1,3})?$",
+          "example": "192.168.1.0/24"
+        },
+        {
+          "flag": "--defaults",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Skips the questions and uses the default for everything left out.",
+          "default": false
+        },
+        {
+          "flag": "--verbose",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also shows DEBUG lines. They always go into the state file.",
+          "default": false
+        },
+        {
+          "flag": "--state-dir",
+          "type": "string",
+          "valueName": "DIR",
+          "group": "Run",
+          "description": "Writes the state file of this run to DIR.",
+          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "example": "/root/setup-logs"
+        }
+      ]
+    },
+    {
+      "id": "login-messages",
+      "name": "Login messages",
+      "description": "Shows a warning banner before login, and a summary of the system and its recent alerts after login. If /etc/ssh/sshrc already has other content, a dated copy is kept next to it.",
+      "path": "scripts/setup/login-messages.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh",
+      "platforms": [
+        "Linux"
+      ],
+      "runAs": "root",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh | sudo sh",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh | sudo sh -s -- {args}",
+      "notes": [
+        "This script takes no options."
+      ],
+      "options": [
+        {
+          "flag": "--verbose",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also shows DEBUG lines. They always go into the state file.",
+          "default": false
+        },
+        {
+          "flag": "--state-dir",
+          "type": "string",
+          "valueName": "DIR",
+          "group": "Run",
+          "description": "Writes the state file of this run to DIR.",
+          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "example": "/root/setup-logs"
+        }
+      ]
+    },
+    {
+      "id": "shell-profile",
+      "name": "Shell profile",
+      "description": "Adds the Bash settings to ~/.bashrc: longer history, Vim as the editor, and short commands such as aup to update the system. They sit in a marked block, and running the script again replaces only that block.",
+      "path": "scripts/setup/shell-profile.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shell-profile.sh",
+      "platforms": [
+        "Linux"
+      ],
+      "runAs": "user",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shell-profile.sh | sh",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shell-profile.sh | sh -s -- {args}",
+      "notes": [
+        "Run it as your own user, without sudo."
+      ],
+      "options": [
+        {
+          "flag": "--zsh",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "Also installs zsh and adds the zsh settings to ~/.zshrc.",
+          "default": false
+        },
+        {
+          "flag": "--default-zsh",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "Does the same, and makes zsh your default shell.",
+          "default": false,
+          "implies": [
+            "--zsh"
+          ]
+        },
+        {
+          "flag": "--defaults",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Skips the questions and uses the default for everything you leave out.",
+          "default": false
+        },
+        {
+          "flag": "--verbose",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also shows DEBUG lines. They always go into the state file.",
+          "default": false
+        },
+        {
+          "flag": "--state-dir",
+          "type": "string",
+          "valueName": "DIR",
+          "group": "Run",
+          "description": "Writes the state file of this run to DIR.",
+          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "example": "/root/setup-logs"
+        }
+      ]
+    },
+    {
+      "id": "git",
+      "name": "Git",
+      "description": "Installs Git if it is missing, and sets your name and email.",
+      "path": "scripts/setup/git.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh",
+      "platforms": [
+        "Linux"
+      ],
+      "runAs": "user",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh -s -- {args}",
+      "notes": [
+        "Run it as your own user, without sudo."
+      ],
+      "options": [
+        {
+          "flag": "--name",
+          "type": "string",
+          "valueName": "NAME",
+          "group": "Setup",
+          "description": "The name on your commits.",
+          "required": true
+        },
+        {
+          "flag": "--email",
+          "type": "string",
+          "valueName": "EMAIL",
+          "group": "Setup",
+          "description": "The email on your commits.",
+          "required": true
+        },
+        {
+          "flag": "--signing-key",
+          "type": "string",
+          "valueName": "ID",
+          "group": "Setup",
+          "description": "Signs every commit with this GPG key. Import the key first with gpg --import KEY_FILE.",
+          "default": "none"
+        },
+        {
+          "flag": "--github-ssh",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "Uses SSH for every GitHub address, even ones that start with https://. This system then needs an SSH key that GitHub knows.",
+          "default": false
+        },
+        {
+          "flag": "--defaults",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Skips the questions and uses the default for everything you leave out. Stops if --name or --email is missing.",
+          "default": false
+        },
+        {
+          "flag": "--verbose",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also shows DEBUG lines. They always go into the state file.",
+          "default": false
+        },
+        {
+          "flag": "--state-dir",
+          "type": "string",
+          "valueName": "DIR",
+          "group": "Run",
+          "description": "Writes the state file of this run to DIR.",
+          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "example": "/root/setup-logs"
+        }
+      ]
+    },
+    {
+      "id": "docker",
+      "name": "Docker",
+      "description": "Installs and starts Docker.",
+      "path": "scripts/setup/docker.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/docker.sh",
+      "platforms": [
+        "Linux"
+      ],
+      "runAs": "root",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/docker.sh | sudo sh",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/docker.sh | sudo sh -s -- {args}",
+      "options": [
+        {
+          "flag": "--user",
+          "type": "string",
+          "valueName": "NAME",
+          "group": "Setup",
+          "description": "Lets this user run Docker without sudo.",
+          "default": "none",
+          "warning": "This gives them the same power as root."
+        },
+        {
+          "flag": "--defaults",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Skips the questions and uses the default for everything you leave out.",
+          "default": false
+        },
+        {
+          "flag": "--verbose",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also shows DEBUG lines. They always go into the state file.",
+          "default": false
+        },
+        {
+          "flag": "--state-dir",
+          "type": "string",
+          "valueName": "DIR",
+          "group": "Run",
+          "description": "Writes the state file of this run to DIR.",
+          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "example": "/root/setup-logs"
+        }
+      ]
+    },
+    {
+      "id": "nodejs",
+      "name": "Node.js",
+      "description": "Installs nvm and the newest long-term version of Node.js for your user. A marked block in ~/.bashrc, and in ~/.zshrc when zsh is installed, loads nvm. Running the script again replaces only that block.",
+      "path": "scripts/setup/node.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/node.sh",
+      "platforms": [
+        "Linux"
+      ],
+      "runAs": "user",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/node.sh | sh",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/node.sh | sh -s -- {args}",
+      "notes": [
+        "Run it as your own user, without sudo.",
+        "Run it after Shell Profile if you use zsh."
+      ],
+      "options": [
+        {
+          "flag": "--node-version",
+          "type": "string",
+          "valueName": "VERSION",
+          "group": "Setup",
+          "description": "Installs this Node.js version instead, such as 24.",
+          "default": "lts/* (the newest long-term version)",
+          "example": "24"
+        },
+        {
+          "flag": "--pnpm",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "Also installs pnpm.",
+          "default": false
+        },
+        {
+          "flag": "--pm2",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "Also installs PM2 and starts it at boot. Run pm2 save after you start your apps.",
+          "default": false
+        },
+        {
+          "flag": "--defaults",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Skips the questions and uses the default for everything you leave out.",
+          "default": false
+        },
+        {
+          "flag": "--verbose",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also shows DEBUG lines. They always go into the state file.",
+          "default": false
+        },
+        {
+          "flag": "--state-dir",
+          "type": "string",
+          "valueName": "DIR",
+          "group": "Run",
+          "description": "Writes the state file of this run to DIR.",
+          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "example": "/root/setup-logs"
+        }
+      ]
+    },
+    {
+      "id": "cloudflared",
+      "name": "Cloudflared",
+      "description": "Installs the program only. To sign in and make a tunnel, run cloudflared tunnel login.",
+      "path": "scripts/setup/cloudflared.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/cloudflared.sh",
+      "platforms": [
+        "Linux"
+      ],
+      "runAs": "root",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/cloudflared.sh | sudo sh",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/cloudflared.sh | sudo sh -s -- {args}",
+      "notes": [
+        "This script takes no options."
+      ],
+      "options": [
+        {
+          "flag": "--verbose",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also shows DEBUG lines. They always go into the state file.",
+          "default": false
+        },
+        {
+          "flag": "--state-dir",
+          "type": "string",
+          "valueName": "DIR",
+          "group": "Run",
+          "description": "Writes the state file of this run to DIR.",
+          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "example": "/root/setup-logs"
+        }
+      ]
+    },
+    {
+      "id": "vs-code",
+      "name": "VS Code",
+      "description": "Installs VS Code on apt and dnf systems. To open this computer from a browser, run code tunnel as your own user.",
+      "path": "scripts/setup/vscode.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode.sh",
+      "platforms": [
+        "Linux"
+      ],
+      "runAs": "root",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode.sh | sudo sh",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode.sh | sudo sh -s -- {args}",
+      "notes": [
+        "This script takes no options.",
+        "Works on apt and dnf systems only."
+      ],
+      "options": [
+        {
+          "flag": "--verbose",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also shows DEBUG lines. They always go into the state file.",
+          "default": false
+        },
+        {
+          "flag": "--state-dir",
+          "type": "string",
+          "valueName": "DIR",
+          "group": "Run",
+          "description": "Writes the state file of this run to DIR.",
+          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "example": "/root/setup-logs"
+        }
+      ]
+    },
+    {
+      "id": "remote-desktop",
+      "name": "Remote desktop",
+      "description": "Installs xRDP on apt and dnf systems, so you can open a new desktop session with Remote Desktop on port 3389. The desktop itself must already be installed. Running it again with another interface removes the old firewall rule.",
+      "path": "scripts/setup/remote-desktop.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/remote-desktop.sh",
+      "platforms": [
+        "Linux"
+      ],
+      "runAs": "root",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/remote-desktop.sh | sudo sh",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/remote-desktop.sh | sudo sh -s -- {args}",
+      "notes": [
+        "The desktop itself must already be installed.",
+        "The script stops if the firewall is off, because xRDP listens on every interface."
+      ],
+      "options": [
+        {
+          "flag": "--user",
+          "type": "string",
+          "valueName": "NAME",
+          "group": "Setup",
+          "description": "The user who opens the desktop.",
+          "required": true
+        },
+        {
+          "flag": "--desktop",
+          "type": "choice",
+          "valueName": "NAME",
+          "group": "Setup",
+          "description": "xfce, gnome or kde.",
+          "required": true,
+          "choices": [
+            "xfce",
+            "gnome",
+            "kde"
+          ]
+        },
+        {
+          "flag": "--interface",
+          "type": "string",
+          "valueName": "NAME",
+          "group": "Setup",
+          "description": "The only network interface that may connect. tailscale0 is the safest choice.",
+          "required": true,
+          "example": "tailscale0",
+          "warning": "Everyone on that network sees the login screen."
+        },
+        {
+          "flag": "--defaults",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Skips the questions and uses the default for everything you leave out. Stops if --user, --desktop or --interface is missing.",
+          "default": false
+        },
+        {
+          "flag": "--verbose",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also shows DEBUG lines. They always go into the state file.",
+          "default": false
+        },
+        {
+          "flag": "--state-dir",
+          "type": "string",
+          "valueName": "DIR",
+          "group": "Run",
+          "description": "Writes the state file of this run to DIR.",
+          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "example": "/root/setup-logs"
+        }
+      ]
+    }
+  ]
+}

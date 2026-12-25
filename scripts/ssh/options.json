@@ -1,0 +1,44 @@
+{
+  "$schema": "../../options.schema.json",
+  "schemaVersion": 1,
+  "folder": "scripts/ssh",
+  "title": "SSH Key Setup",
+  "readme": "https://github.com/febkosq8/utils-scripts/blob/main/scripts/ssh/README.md",
+  "scripts": [
+    {
+      "id": "linux",
+      "name": "Linux",
+      "description": "Adds Febkosq8's public SSH keys to the current user's OpenSSH authorized_keys file.",
+      "path": "scripts/ssh/add-keys.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh",
+      "platforms": ["Linux"],
+      "runAs": "user",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh | sh",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh | sh",
+      "notes": [
+        "Prerequisites: sh, awk, curl, and mktemp.",
+        "Existing unrelated entries are preserved, and keys already present are not added again.",
+        "Keys later removed from the repository are not removed."
+      ],
+      "options": []
+    },
+    {
+      "id": "windows",
+      "name": "Windows",
+      "description": "Adds Febkosq8's public SSH keys to the current user's OpenSSH authorized_keys file.",
+      "path": "scripts/ssh/add-keys.ps1",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.ps1",
+      "platforms": ["Windows"],
+      "runAs": "user",
+      "baseCommand": "irm \"https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.ps1\" | iex",
+      "commandTemplate": "irm \"https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.ps1\" | iex",
+      "notes": [
+        "Prerequisites: Windows PowerShell 5.1 or later and Windows OpenSSH.",
+        "It maintains a marked block in .ssh\\authorized_keys.",
+        "Administrator accounts may use a separate administrators_authorized_keys file; check the active sshd_config if the added keys are not used.",
+        "Keys later removed from the repository are not removed."
+      ],
+      "options": []
+    }
+  ]
+}

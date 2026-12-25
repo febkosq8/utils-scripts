@@ -12,6 +12,14 @@ A collection of utilities, scripts, and configuration files for setup, maintenan
 | --- | --- | --- |
 | [SSH key setup](./scripts/ssh/README.md) | Linux, Windows | Adds Febkosq8's public SSH keys to the current user's OpenSSH `authorized_keys` file. |
 
+### Setup
+
+| Task | Platforms | Description |
+| --- | --- | --- |
+| [Linux setup](./scripts/setup/README.md) | Linux | Sets up a Linux system step by step: updates, user, SSH, firewall, shell, and developer tools. |
+| [Ubuntu setup](./scripts/setup/ubuntu/README.md) | Ubuntu | Adds automatic updates, hides Ubuntu's messages, and installs the latest Git. |
+| [Proxmox setup](./scripts/setup/proxmox/README.md) | Proxmox | Creates an Ubuntu container and runs the Linux and Ubuntu setup inside it. |
+
 ## Using a script
 
 Before running a script, review its source and check its prerequisites. Use its documented command to download and run the current version from the repository's `main` branch. Each script's index entry links to its usage instructions.
@@ -22,3 +30,25 @@ Before running a script, review its source and check its prerequisites. Use its 
 2. Keep platform variants, shared files, and task documentation together in that category folder; use matching filenames with platform-specific extensions.
 3. Add usage notes and prerequisites to the task README, with a download-and-run command for the current `main` version.
 4. Add the task to the matching category in the Script index.
+
+## Tests
+
+The setup scripts have tests in `tests/`. They run copies of the scripts in a temp folder with fake system commands, so they change nothing on your machine. They work on macOS and Linux, and need `bash`, `dash`, `python3`, `ssh-keygen` and `sshd`.
+
+Run every case:
+
+```sh
+bash tests/run.sh
+```
+
+Run only the cases for one script, named without the `.sh`:
+
+```sh
+bash tests/run.sh firewall
+```
+
+GitHub Actions runs the same command on every push to `main` and on every pull request.
+
+## License
+
+[MIT](LICENSE).

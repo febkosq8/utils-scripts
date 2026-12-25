@@ -25,6 +25,14 @@ This repository is a public collection of utilities and scripts for setup, maint
 - Avoid unrelated changes and side effects outside the script's stated purpose.
 - Clean up temporary files created during execution.
 
+## Options files
+
+Each script folder has an `options.json` that follows `options.schema.json` at the repository root. A static website reads it to build the command for the options a user picks.
+
+- List every script in the folder and every option its argument parser accepts, except `-h`/`--help`.
+- Update it in the same change whenever a script's options, defaults, run command or README wording change.
+- Keep `baseCommand` and `commandTemplate` the same as the README's run command; `{args}` is where the chosen options go.
+
 ## README index
 
 Keep the category-based Script index in `README.md` accurate:
@@ -45,3 +53,4 @@ Before finishing a script change:
 2. Run the smallest relevant syntax check or test.
 3. Test documented usage with safe inputs.
 4. Update `README.md` if a script was added, renamed, or removed.
+5. Update the folder's `options.json` if an option, default or run command changed.

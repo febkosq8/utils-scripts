@@ -1,0 +1,37 @@
+# Checks the setup scripts on every push to main and on every pull request.
+#
+# The tests run copies of the real scripts in a temp folder with fake system commands, so
+# they change nothing on the runner. To run them on your own computer: bash tests/run.sh
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # dash runs the scripts the way "curl | sh" does, sshd and ssh-keygen are needed by the
+      # SSH cases, and zsh by the shell-profile ones. shellcheck is already on the runner.
+      - name: Install what the runner lacks
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dash zsh openssh-client openssh-server
+
+      # The setup scripts are POSIX sh, so they are checked as sh.
+      - name: ShellCheck
+        run: shellcheck -S warning -s sh $(find scripts -name '*.sh' | sort)
+
+      - name: Tests
+        if: ${{ !cancelled() }}
+        run: bash tests/run.sh

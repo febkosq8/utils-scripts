@@ -1,0 +1,349 @@
+{
+  "$schema": "../../../options.schema.json",
+  "schemaVersion": 1,
+  "folder": "scripts/setup/proxmox",
+  "title": "Proxmox setup",
+  "readme": "https://github.com/febkosq8/utils-scripts/blob/main/scripts/setup/proxmox/README.md",
+  "scripts": [
+    {
+      "id": "ubuntu-container",
+      "name": "Ubuntu container",
+      "description": "Creates an Ubuntu container, starts it, and runs the Linux and Ubuntu setup scripts inside it.",
+      "path": "scripts/setup/proxmox/ubuntu-container.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh",
+      "platforms": [
+        "Proxmox"
+      ],
+      "runAs": "root",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh -s -- {args}",
+      "notes": [
+        "Run it as root on the Proxmox host.",
+        "Before creating anything, it shows every setting and asks you to confirm.",
+        "It never changes a container that already exists."
+      ],
+      "options": [
+        {
+          "flag": "--id",
+          "type": "number",
+          "valueName": "ID",
+          "group": "Container",
+          "description": "The container ID.",
+          "default": "the next free ID",
+          "min": 100
+        },
+        {
+          "flag": "--hostname",
+          "type": "string",
+          "valueName": "NAME",
+          "group": "Container",
+          "description": "The host name.",
+          "default": "ubuntu- and 4 random letters or digits, new each run",
+          "pattern": "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$",
+          "example": "ubuntu-k3f9"
+        },
+        {
+          "flag": "--ubuntu",
+          "type": "string",
+          "valueName": "VERSION",
+          "group": "Container",
+          "description": "The Ubuntu version.",
+          "default": "the newest LTS version Proxmox offers",
+          "pattern": "^[0-9]+\\.[0-9]+$",
+          "example": "24.04"
+        },
+        {
+          "flag": "--template-storage",
+          "type": "string",
+          "valueName": "NAME",
+          "group": "Container",
+          "description": "Where the template is kept.",
+          "default": "local"
+        },
+        {
+          "flag": "--storage",
+          "type": "string",
+          "valueName": "NAME",
+          "group": "Container",
+          "description": "Where the disk is kept.",
+          "default": "local-lvm"
+        },
+        {
+          "flag": "--disk",
+          "type": "number",
+          "valueName": "GB",
+          "group": "Container",
+          "description": "The disk size in GB.",
+          "default": 8,
+          "min": 1
+        },
+        {
+          "flag": "--cores",
+          "type": "number",
+          "valueName": "N",
+          "group": "Container",
+          "description": "CPU cores.",
+          "default": 2,
+          "min": 1
+        },
+        {
+          "flag": "--memory",
+          "type": "number",
+          "valueName": "MB",
+          "group": "Container",
+          "description": "Memory in MB.",
+          "default": 2048,
+          "min": 1
+        },
+        {
+          "flag": "--swap",
+          "type": "number",
+          "valueName": "MB",
+          "group": "Container",
+          "description": "Swap in MB. 0 for none.",
+          "default": 512,
+          "min": 0
+        },
+        {
+          "flag": "--bridge",
+          "type": "string",
+          "valueName": "NAME",
+          "group": "Container",
+          "description": "The network bridge.",
+          "default": "vmbr0"
+        },
+        {
+          "flag": "--vlan",
+          "type": "number",
+          "valueName": "TAG",
+          "group": "Container",
+          "description": "The VLAN tag.",
+          "default": "none",
+          "min": 1,
+          "max": 4094
+        },
+        {
+          "flag": "--ip",
+          "type": "string",
+          "valueName": "dhcp|ADDRESS/BITS",
+          "group": "Container",
+          "description": "The address: dhcp, or a fixed address such as 192.168.1.50/24.",
+          "default": "dhcp",
+          "example": "192.168.1.50/24"
+        },
+        {
+          "flag": "--gateway",
+          "type": "string",
+          "valueName": "ADDRESS",
+          "group": "Container",
+          "description": "The gateway. Required with a fixed address.",
+          "requires": [
+            "--ip"
+          ],
+          "example": "192.168.1.1"
+        },
+        {
+          "flag": "--privileged",
+          "type": "boolean",
+          "group": "Container",
+          "description": "Makes a privileged container.",
+          "default": false,
+          "warning": "Root inside the container is then root on the host."
+        },
+        {
+          "flag": "--start-on-boot",
+          "type": "boolean",
+          "group": "Container",
+          "description": "Starts the container when Proxmox starts. This is already the default; the flag only skips the question.",
+          "default": true,
+          "conflicts": [
+            "--no-start-on-boot"
+          ]
+        },
+        {
+          "flag": "--no-start-on-boot",
+          "type": "boolean",
+          "group": "Container",
+          "description": "Leaves the container off until you start it.",
+          "default": false,
+          "conflicts": [
+            "--start-on-boot"
+          ]
+        },
+        {
+          "flag": "--user",
+          "type": "string",
+          "valueName": "NAME",
+          "group": "Setup",
+          "description": "The user to create inside the container.",
+          "required": true,
+          "pattern": "^[a-z_][a-z0-9_-]{0,31}$"
+        },
+        {
+          "flag": "--ssh-key-file",
+          "type": "string",
+          "valueName": "FILE",
+          "group": "Setup",
+          "description": "A file on the host with SSH public keys. Root and the user both get them.",
+          "example": "/root/your-keys.pub"
+        },
+        {
+          "flag": "--add-keys",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "Also gives the user Febkosq8's SSH keys.",
+          "default": false
+        },
+        {
+          "flag": "--passwordless-sudo",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "sudo never asks the user for a password.",
+          "default": false,
+          "warning": "Any program the user runs can then become root."
+        },
+        {
+          "flag": "--timezone",
+          "type": "string",
+          "valueName": "AREA/CITY",
+          "group": "Setup",
+          "description": "The time zone.",
+          "default": "the same as the host",
+          "example": "Europe/London"
+        },
+        {
+          "flag": "--ssh-port",
+          "type": "number",
+          "valueName": "PORT",
+          "group": "Setup",
+          "description": "The SSH port.",
+          "default": 22,
+          "min": 1,
+          "max": 65535
+        },
+        {
+          "flag": "--skip",
+          "type": "choice",
+          "valueName": "STEP",
+          "group": "Setup",
+          "description": "Skips a step. Repeat it for more.",
+          "repeatable": true,
+          "choices": [
+            "harden-ssh",
+            "firewall",
+            "fail2ban",
+            "login-messages",
+            "auto-updates",
+            "quiet-messages",
+            "shell-profile"
+          ]
+        },
+        {
+          "flag": "--tailscale",
+          "type": "boolean",
+          "group": "Extras",
+          "description": "Installs Tailscale and gives the container /dev/net/tun. Needs Proxmox 8.1 or newer. The script waits while you open the sign-in link.",
+          "default": false
+        },
+        {
+          "flag": "--docker",
+          "type": "boolean",
+          "group": "Extras",
+          "description": "Installs Docker. In an unprivileged container this also turns on keyctl.",
+          "default": false
+        },
+        {
+          "flag": "--node",
+          "type": "boolean",
+          "group": "Extras",
+          "description": "Installs Node.js for the user.",
+          "default": false
+        },
+        {
+          "flag": "--pnpm",
+          "type": "boolean",
+          "group": "Extras",
+          "description": "Also installs pnpm.",
+          "default": false,
+          "implies": [
+            "--node"
+          ]
+        },
+        {
+          "flag": "--pm2",
+          "type": "boolean",
+          "group": "Extras",
+          "description": "Also installs PM2 and starts it at boot.",
+          "default": false,
+          "implies": [
+            "--node"
+          ]
+        },
+        {
+          "flag": "--cloudflared",
+          "type": "boolean",
+          "group": "Extras",
+          "description": "Installs Cloudflared.",
+          "default": false
+        },
+        {
+          "flag": "--latest-git",
+          "type": "boolean",
+          "group": "Extras",
+          "description": "Installs the newest Git from the Git team.",
+          "default": false
+        },
+        {
+          "flag": "--zsh",
+          "type": "boolean",
+          "group": "Extras",
+          "description": "Installs zsh and makes it the user's default shell.",
+          "default": false
+        },
+        {
+          "flag": "--git-name",
+          "type": "string",
+          "valueName": "NAME",
+          "group": "Extras",
+          "description": "The name on the user's commits. Git is set up only when you give this.",
+          "requires": [
+            "--git-email"
+          ]
+        },
+        {
+          "flag": "--git-email",
+          "type": "string",
+          "valueName": "EMAIL",
+          "group": "Extras",
+          "description": "The email on the user's commits.",
+          "requires": [
+            "--git-name"
+          ]
+        },
+        {
+          "flag": "--defaults",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Asks no questions and uses the default for everything left out. Stops if --user is missing.",
+          "default": false
+        },
+        {
+          "flag": "--verbose",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also shows DEBUG lines. They always go into the state file.",
+          "default": false
+        },
+        {
+          "flag": "--state-dir",
+          "type": "string",
+          "valueName": "DIR",
+          "group": "Run",
+          "description": "Writes the state files to DIR, on the host and, for the steps that run as root, inside the container. The new user's steps use that user's default folder.",
+          "default": "/var/log/febkosq8-utils-scripts as root, or ~/.local/state/febkosq8-utils-scripts",
+          "example": "/root/setup-logs"
+        }
+      ]
+    }
+  ]
+}
