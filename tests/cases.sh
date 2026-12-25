@@ -115,7 +115,9 @@ PYTHON=$(command -v python3)
 # Usage: at LINE. The line number of the first call that is exactly LINE.
 at() { grep -nxF -- "$1" "$T/calls" | head -1 | cut -d: -f1; }
 run() { s=$1; shift; env -u SUDO_USER PATH="$TESTPATH" HOME="$T/root/home/me" XDG_STATE_HOME="$T/xdg" dash "$T/scripts/$s" "$@" >"$T/out" 2>&1 </dev/null; rc=$?; }
-# Same, but inside a real terminal, with one typed answer per question.
+# Usage: slowtee SECONDS. Makes the copy to the state file start late, as on a busy computer.
+slowtee() { fake tee "$SLEEP $1;exec $STORE/tools/tee \"\$@\""; }
+# Same as run, but inside a real terminal, with one typed answer per question. It fails if a question comes before the start block.
 typed() { s=$1; a=$2; shift 2; env -u SUDO_USER PATH="$TESTPATH" HOME="$T/root/home/me" XDG_STATE_HOME="$T/xdg" "$PYTHON" "$TESTS_LIB/ptyrun.py" "$T/scripts/$s" "$T/out" "$a" "$@"; rc=$?; }
 
 C="$T/root/etc/ssh/sshd_config.d/00-harden-ssh.conf"
@@ -551,6 +553,10 @@ reset; typed base-system.sh 'Europe/London'; ok "ask: base" '[ $rc = 0 ] && grep
 reset; typed tailscale.sh '10.0.0.0/24|y|y'; ok "ask: tailscale" '[ $rc = 0 ] && grep -q "advertise-routes=10.0.0.0/24" "$T/calls" && grep -q "exit-node=true" "$T/calls" && grep -q "accept-routes=true" "$T/calls"'
 
 #@ tailscale
+# A slow copy to the state file must not let a question overtake what was printed before it.
+reset; slowtee 0.3; typed tailscale.sh '10.0.0.0/24|y|y'; ok "ask: tailscale, slow copy" '[ $rc = 0 ] && grep -q "accept-routes=true" "$T/calls"'
+
+#@ tailscale
 reset; typed tailscale.sh '' --defaults; ok "defaults: tailscale" '[ $rc = 0 ] && ! grep -Eq "advertise|accept-routes" "$T/calls"'
 
 #@ auto-updates
@@ -579,4 +585,6 @@ reset; pve; typed ubuntu-container.sh "|web||||||||||192.168.1.9/24|192.168.1.1|
 reset; pve; typed ubuntu-container.sh "" --defaults $P; ok "defaults: container asks nothing" '[ $rc = 0 ] && ! grep -q "Container ID \[" "$T/out"'
 
 #@ ubuntu-container
-reset; pve; typed ubuntu-container.sh "n" $P --id 100 --hostname a --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512 --swap 0 --bridge vmbr0 --vlan 1 --ip dhcp --privileged --start-on-boot --add-keys --passwordless-sudo --timezone Europe/London --skip shell-profile --ssh-port 22 --tailscale --docker --node --pnpm --pm2 --cloudflared --latest-git --git-name a --git-email a@b.c; ok "ask: container, only the confirm" '[ $rc = 1 ] && grep -q "Nothing was created" "$T/out" && ! grep -q "pct create" "$T/calls" && [ "$(grep -c "): $" "$T/out")" -le 1 ]'
+# The slow copy checks that the summary is on the screen before the question about it. The delay
+# is long because the script checks a lot before the summary, and the copy must still be late by then.
+reset; pve; slowtee 3; typed ubuntu-container.sh "n" $P --id 100 --hostname a --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512 --swap 0 --bridge vmbr0 --vlan 1 --ip dhcp --privileged --start-on-boot --add-keys --passwordless-sudo --timezone Europe/London --skip shell-profile --ssh-port 22 --tailscale --docker --node --pnpm --pm2 --cloudflared --latest-git --git-name a --git-email a@b.c; ok "ask: container, only the confirm" '[ $rc = 1 ] && sed "/Create the container/q" "$T/out" | grep -q "^  Extras " && grep -q "Nothing was created" "$T/out" && ! grep -q "pct create" "$T/calls" && [ "$(grep -c "): $" "$T/out")" -le 1 ]'

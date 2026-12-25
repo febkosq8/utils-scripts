@@ -74,9 +74,11 @@ state_start() {
         state_prev=$state_arg
     done
     [ "$state_prev" != --state-dir ] || fail "--state-dir needs a folder."
+    state_copying=0
     state_open "$@"
     state_info
     printf '%-10s : %s\n' 'State file' "${state_file:-none}"
+    state_flush
 }
 
 # Prints the name, title, description, version and repository of this script.
@@ -126,15 +128,41 @@ state_open() {
     # shellcheck disable=SC2010,SC2012 # The names are this script's own, with no odd characters.
     ls -t "$state_dir" | grep -x "$state_script-[0-9]\{2\}[A-Z][a-z]\{2\}[0-9]\{4\}_[0-9]\{2\}-[0-9]\{2\}-[0-9]\{2\}\.log" | tail -n +11 |
         while IFS= read -r state_old; do rm -f "$state_dir/$state_old" 2>/dev/null || :; done
+    state_copy
+    trap state_end 0
+    trap 'exit 1' HUP INT TERM
+}
+
+# Copies all output from now on to the state file, through the two pipes in $state_tmp.
+state_copy() {
     # Two copies, so errors still reach the screen on stderr.
     (trap '' HUP INT TERM && exec tee -a "$state_file") <"$state_tmp/out" &
     state_tee_out=$!
     (trap '' HUP INT TERM && exec tee -a "$state_file" >&2) <"$state_tmp/err" &
     state_tee_err=$!
     exec 3>&1 4>&2 >"$state_tmp/out" 2>"$state_tmp/err"
+    state_copying=1
     rm -rf "$state_tmp"
-    trap state_end 0
-    trap 'exit 1' HUP INT TERM
+}
+
+# Stops copying, once everything printed so far is on the screen and in the state file.
+state_stop() {
+    [ "$state_copying" -eq 1 ] || return 0
+    state_copying=0
+    exec 1>&3 2>&4 3>&- 4>&-
+    wait "$state_tee_out" "$state_tee_err" || :
+}
+
+# Waits until everything printed so far is on the screen. Call it before anything that writes to /dev/tty,
+# as that skips the pipes and would show up first.
+state_flush() {
+    [ "$state_copying" -eq 1 ] || return 0
+    state_stop
+    if state_tmp=$(mktemp -d) && mkfifo "$state_tmp/out" "$state_tmp/err"; then
+        state_copy
+    else
+        warn "Cannot make a temporary folder. The rest of the output is not in the state file."
+    fi
 }
 
 # Usage: state_end [EXIT_CODE]. Runs on exit: prints the run time and closes the state file.
@@ -146,8 +174,7 @@ state_end() {
         state_line=$(say ERROR "Failed after $(took "$state_t0"), exit code $state_rc.")
     fi
     if [ -n "$state_file" ]; then
-        exec 1>&3 2>&4 3>&- 4>&-
-        wait "$state_tee_out" "$state_tee_err" || :
+        state_stop
         say INFO "State file: $state_file" | tee -a "$state_file"
         printf '%s\n\nExit code: %s\nEnd: %s\nRun time: %s\n' "$state_line" "$state_rc" \
             "$(state_stamp)" "$(took "$state_t0")" >>"$state_file"
@@ -164,6 +191,7 @@ can_ask() {
 ask() {
     answer=$2
     can_ask || return 0
+    state_flush
     printf '%s%s: ' "$1" "${2:+ [$2]}" >/dev/tty
     IFS= read -r answer </dev/tty || answer=
     [ -n "$answer" ] || answer=$2
@@ -222,7 +250,7 @@ main() {
         desktop=$answer
     fi
     if [ -z "$interface" ]; then
-        ! can_ask || ip -br addr show >/dev/tty
+        ! can_ask || { state_flush; ip -br addr show >/dev/tty; }
         ask "Network interface that may connect, such as tailscale0" ''
         interface=${answer%%@*}
     fi

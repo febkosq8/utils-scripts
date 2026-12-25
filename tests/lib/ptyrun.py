@@ -16,8 +16,13 @@ while time.time() < end:
     if not data:
         break
     buf += data
-    # A question ends with ": " and no new line.
-    if buf[seen:].endswith(b": ") and b"[" not in buf[seen:].split(b"\n")[-1][:1] and answers:
+    # A question ends with ": " and no new line. A half-read line of the start block ends with " : ".
+    last = buf[seen:].split(b"\n")[-1]
+    if last.endswith(b": ") and not last.endswith(b" : ") and not last.startswith(b"[") and answers:
+        if b"\nState file : " not in buf:
+            os.kill(pid, 9)
+            buf += b"\nQUESTION BEFORE THE START BLOCK\n"
+            break
         seen = len(buf)
         os.write(fd, answers.pop(0).encode() + b"\n")
 else:
