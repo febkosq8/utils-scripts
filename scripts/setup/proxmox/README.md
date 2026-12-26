@@ -58,6 +58,8 @@ Add `--defaults` to skip the questions and use the default for everything you le
 
 The script also writes a note on the container's Summary page in Proxmox, with its host name as the title, the important details and a command to make another one like it, without a fixed address. While the setup runs, or if it stopped, the note says so.
 
+At the start it reads from GitHub if the newest commit of these scripts passed its tests, and if they failed it asks if you want to go on, or stops when it cannot ask.
+
 A run has 7 stages, and the last row of the terminal shows the stage, the step and the time.
 
 The script never changes a container that already exists. If the setup stops halfway, the container is kept, and the last lines show the command that removes it. Keep the window open until the run ends, as closing it stops the setup.
@@ -151,6 +153,7 @@ Each run writes a state file on the host, and each step writes its own inside th
 | `--git-add-private-gpg-key <pathToPrivateGpgKey>` | Copies the private GPG key in this file from the host to the user's keyring, and signs every commit with it. The host needs GnuPG. Includes `--git`. | `<none>` |
 | `--git-use-github-ssh` | Git uses SSH for every GitHub address. The user then needs an SSH key that GitHub knows, for example from `--add-private-ssh-key`. Needs `--git`. | On with `--git` and `--add-private-ssh-key`, or else off |
 | `--no-git-use-github-ssh` | Git uses each GitHub address as it is. | Off |
+| `--ignore-failed-tests` | Goes on without a question when the tests of the newest commit failed or were cancelled. The warning still shows. | Off |
 | `--defaults` | Skips the questions and uses the defaults. | Off |
 | `-h`, `--help` | Shows the script name, version and options, then stops. | Off |
 

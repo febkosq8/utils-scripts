@@ -2,7 +2,7 @@
 # Questions, lists to choose from, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.11.0
+# Version: 1.11.1
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
@@ -358,7 +358,7 @@ ask_line() {
             *) find_problem_busy "$3" "$answer" ;;
         esac
         [ -n "$problem" ] || break
-        say ERROR "$problem" >&2
+        error "$problem"
     done
 }
 
@@ -412,7 +412,7 @@ size_line() {
         [ "$size_unit" = MB ] || ! in_range "$size_typed" 0 999999999 || answer=$((size_typed * 1024))
         find_problem "$3" "$answer"
         [ -n "$problem" ] || break
-        say ERROR "$problem" >&2
+        error "$problem"
     done
     [ "$size_unit" = MB ] || [ -z "$size_typed" ] || log "${1%% *}: '$size_typed GB' ('$answer' MB)"
 }
@@ -790,7 +790,7 @@ tick() {
         can_ask || fail "$problem"
         tick_ask=1
         back_live
-        say ERROR "$problem" >&2
+        error "$problem"
     done
     ! can_ask || back_keep "$answer|$tick_offered"
     ! can_ask || debug "Ticked, on or edit for \"$1\": ${answer:-$none_text}"

@@ -2,7 +2,7 @@
 # Reads SSH keys and names from GitHub, the web and this machine. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.9.0
+# Version: 1.9.1
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Usage: github_name VALUE. Prints the account name in a name or github.com address, or nothing if it is neither.
@@ -95,7 +95,7 @@ Other	-"
         github_default=
         github_profile_once "$(github_name "$answer")"
         if [ -n "$problem" ]; then
-            say ERROR "$problem" >&2
+            error "$problem"
             # An answer that did not work is not one to go back to.
             back_done=$back_mark
             continue
@@ -284,7 +284,7 @@ ask_keys() {
         [ -n "$answer" ] || return 0
         "$1" "$answer"
         if [ -n "$problem" ]; then
-            say ERROR "$problem" >&2
+            error "$problem"
             back_done=$back_mark
             continue
         fi
@@ -533,7 +533,7 @@ file	Another file	-"
         done
         private_keys_check "$private_keys"
         [ -n "$problem" ] || return 0
-        say ERROR "$problem" >&2
+        error "$problem"
     done
 }
 

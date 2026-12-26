@@ -39,6 +39,9 @@ fake() { rm -f "$BIN/$1" "$BIN/$1.fake"; printf '%s\n' "$2" > "$BIN/$1.fake"; ln
 # /usr/bin on TESTPATH: a case that removes a fake, such as apt-get, would run the real one on Linux.
 TOOLS='awk basename bash cat chmod cmp cp cut dash date dd dirname env find git grep gzip head ln ls mkdir mkfifo mktemp mv od paste readlink rm sed sh sha256sum sleep sort ssh-keygen stty tail tar tee touch tr true uname wc zsh'
 
+# Usage: runs_answer STATUS CONCLUSION [COMMIT]. What GitHub says about the newest test run. CONCLUSION is JSON, so with its quotes.
+runs_answer() { printf '{\n "total_count": 2, "workflow_runs": [ {\n "id": 123, "name": "Tests", "node_id": "x", "head_sha": "%s", "display_title": "a, \\"status\\": \\"queued\\", b",\n "status": "%s", "conclusion": %s, "actor": { "login": "a", "id": 9, "status": "queued" } } ] }\n' "${3-abc1234567890123456789012345678901234567}" "$1" "$2"; }
+
 # Builds $STORE. tests/run.sh calls this once, before the parts, with STORE_INIT set.
 store_build() {
     mkdir -p "$STORE/tools"
@@ -50,6 +53,8 @@ store_build() {
     ssh-keygen -q -t ed25519 -N '' -f "$STORE/hostkey"
     printf '#!/bin/bash\n. "$0.fake"\n' > "$STORE/fake"; chmod +x "$STORE/fake"
     BIN=$STORE/bin
+    # The newest test run passed, unless a case has another answer in flag.runs.
+    runs_answer completed '"success"' > "$STORE/runs"
     fake id 'case "$*" in -u) echo 0;; -un) echo me;; "-gn "*) echo grp;; *) [ "$1" != nobody2 ];; esac'
     fake getent 'if [ "$*" = passwd ]; then for u in root me ubuntu; do echo "$u:x:1000:1000::$TD/root/home/$u:/bin/sh"; done; elif [ "$1" = passwd ]; then echo "$2:x:1:1::$TD/root/home/$2:/bin/sh"; else echo "${2:-sudo}:x:9:"; fi'
     fake sshd "exec $SSHD"' "$@" -f "$TD/root/etc/ssh/sshd_config"'
@@ -70,7 +75,7 @@ store_build() {
     fake systemd-detect-virt 'exit 1'
     # The shared files come from this part's copies. With flag.nofile.NAME the download fails, and with
     # flag.cut.NAME only the first lines arrive, as many as the flag says.
-    fake curl 'o=; while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift 2;; http*) u=$1; shift;; *) shift;; esac; done; f='"$SRC"'/${u##*/}; [ -f "$f" ] || f=/dev/null; case $u in https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shared/*) f=${u##*/}; if [ -f "$TD/flag.nofile.$f" ]; then echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; elif [ -f "$TD/flag.cut.$f" ]; then head -n "$(cat "$TD/flag.cut.$f")" "$TD/scripts/shared/$f" > "$o"; else cat "$TD/scripts/shared/$f" > "$o"; fi;; */ssh/add-keys.sh) echo x > "$o";; */ssh/ssh-keys.pub) cat "$TD/keys" > "$o";; https://github.com/*.keys) echo "$u" >> "$TD/calls"; cat "$TD/github" > "$o"; cat "$TD/flag.http" 2>/dev/null || printf 200;; https://api.github.com/*) echo "$u" >> "$TD/calls"; if [ "${u##*/}" = octocatt ]; then printf 404; elif [ -f "$TD/flag.profile.${u##*/}" ]; then cat "$TD/flag.profile.${u##*/}" > "$o"; printf 200; elif [ -f "$TD/flag.profile" ]; then cat "$TD/flag.profile" > "$o"; printf 200; else printf 403; fi;; https://keys.example/*) echo "$u" >> "$TD/calls"; cat "$TD/web" > "$o"; printf 200;; *) cat "$f" > "$o";; esac'
+    fake curl 'o=; while [ $# -gt 0 ]; do case $1 in -o) o=$2; shift 2;; http*) u=$1; shift;; *) shift;; esac; done; f='"$SRC"'/${u##*/}; [ -f "$f" ] || f=/dev/null; case $u in https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shared/*) f=${u##*/}; if [ -f "$TD/flag.nofile.$f" ]; then echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; elif [ -f "$TD/flag.cut.$f" ]; then head -n "$(cat "$TD/flag.cut.$f")" "$TD/scripts/shared/$f" > "$o"; else cat "$TD/scripts/shared/$f" > "$o"; fi;; */ssh/add-keys.sh) echo x > "$o";; */ssh/ssh-keys.pub) cat "$TD/keys" > "$o";; https://github.com/*.keys) echo "$u" >> "$TD/calls"; cat "$TD/github" > "$o"; cat "$TD/flag.http" 2>/dev/null || printf 200;; https://api.github.com/repos/*) f="$TD/flag.runs"; [ -f "$f" ] || f="$STORE/runs"; cat "$f" > "$o"; cat "$TD/flag.runs.http" 2>/dev/null || printf 200;; https://api.github.com/*) echo "$u" >> "$TD/calls"; if [ "${u##*/}" = octocatt ]; then printf 404; elif [ -f "$TD/flag.profile.${u##*/}" ]; then cat "$TD/flag.profile.${u##*/}" > "$o"; printf 200; elif [ -f "$TD/flag.profile" ]; then cat "$TD/flag.profile" > "$o"; printf 200; else printf 403; fi;; https://keys.example/*) echo "$u" >> "$TD/calls"; cat "$TD/web" > "$o"; printf 200;; *) cat "$f" > "$o";; esac'
     # BSD sed needs an empty suffix after -i; GNU sed takes "-i" on its own, so it needs no fake.
     [ "$bsd" = 1 ] && fake sed 'if [ "$1" = -i ]; then shift; exec '"$SED"' -i "" "$@"; else exec '"$SED"' "$@"; fi'
     # Not tailscale: firewall.sh looks for that command, so a case that needs it makes its own.
@@ -150,6 +155,8 @@ run() { s=$1; shift; aside; started "$s" "$@"; PATH="$TESTPATH" HOME="$T/root/ho
 aside() { [ -z "$ran" ] || for f in "$S/${s%.sh}"-[0-9]*.log; do [ ! -f "$f" ] || mv "$f" "$S/run$ran-${f##*/}"; done; ran=$((ran+1)); }
 # Usage: slowtee SECONDS. Makes the copy to the state file start late, as on a busy computer.
 slowtee() { fake tee "$SLEEP $1;exec $STORE/tools/tee \"\$@\""; }
+# Usage: slowline PATTERN. Makes only the copy of these lines late, so a line that takes another way to the state file can overtake them.
+slowline() { fake tee "while IFS= read -r l; do case \$l in $1) $SLEEP 0.5;; esac; printf '%s\n' \"\$l\"; done | $STORE/tools/tee \"\$@\""; }
 # Same as run, but inside a real terminal, with one typed answer per question. It fails if a question comes before the start block.
 # There is no color, unless NO_COLOR= is in front of it.
 typed() { s=$1; a=$2; shift 2; started "$s" "$@"; PATH="$TESTPATH" HOME="$T/root/home/me" XDG_STATE_HOME="$T/xdg" NO_COLOR="${NO_COLOR-1}" "$PYTHON" "$TESTS_LIB/ptyrun.py" "$T/scripts/$s" "$T/out" "$a" "$@"; rc=$?; }
@@ -606,8 +613,12 @@ expect "exit code 0, all 7 stages in order, with a count of only the steps that 
 
 #@ ubuntu-container
 # The status line, in a terminal of 40 rows and 100 columns. $T/out is what scrolls: the output without the status line.
+# A real step takes seconds. The fake Firewall step ends at once, on a busy computer before its status line is drawn, so it lasts until
+# the loop of the status line has drawn it and sleeps. The first of the two sleeps can be a late one of the loop before.
 b=; for f in done failed; do
-    reset; pve; fake sleep 'echo x >> "$TD/naps"; exec '"$SLEEP"' 0.25'; : > "$T/naps"; [ $f = done ] || touch "$T/flag.fail.firewall.sh"
+    reset; pve; fake sleep 'echo x >> "$TD/naps"; exec '"$SLEEP"' 0.25'; : > "$T/naps"
+    fake pct 'case "$*" in "exec "*"/firewall.sh "*) naps=$(wc -l < "$TD/naps"); tries=0; while [ "$(wc -l < "$TD/naps")" -lt $((naps+2)) ] && [ $tries -lt 200 ]; do tries=$((tries+1)); '"$SLEEP"' 0.05; done;; esac; . "$STORE/bin-pve/pct.fake"'
+    [ $f = done ] || touch "$T/flag.fail.firewall.sh"
     typed ubuntu-container.sh '' --defaults $P; n=$(wc -l < "$T/naps"); L=$(newest "$S" ubuntu-container); E=$(printf '\033')
     [ "$rc" = "$([ $f = done ] && echo 0 || echo 1)" ] || b="$b $f: exit code $rc,"
     grep -Eq "$E\\[40;1H$E\\[2K Stage 5 of 7: Network and security \\([0-9]+s\\) \\| Step 2 of 3: Firewall \\| Total [0-9]+s${E}8" "$T/out.raw" && grep -Eq "$E\\[2K Stage 1 of 7: Checks \\([0-9]+s\\) \\| Total" "$T/out.raw" || b="$b $f: no status line,"
@@ -623,6 +634,30 @@ b=; for f in done failed; do
     "$SLEEP" 0.6; [ "$(wc -l < "$T/naps")" = "$n" ] || b="$b $f: loop left,"
 done
 expect "after a good and a failed run: the status line was on the last row from stage 1 on, the scrolled text has the results but no stage or step line, one empty line comes before each stage and after each step, the checks and a failed step, and never two, the state file has all lines and no escape codes, the whole screen scrolls again, and no loop is left"; ok "container status line:$b" '[ -z "$b" ]'
+
+#@ ubuntu-container
+# Errors and debug lines take other ways to the state file. They must not overtake the command before an error, or the empty line after it.
+reset; pve; slowline "*firewall.sh*|''"; touch "$T/flag.fail.firewall.sh"; run ubuntu-container.sh --defaults $P; b=
+for i in "$T/out" "$(newest "$S" ubuntu-container)"; do awk '/\[RUN\].*firewall\.sh/ { run = 1 } error && NR == error + 1 { good = run_first && $0 == "" } /\[ERROR\].*Firewall. failed/ { error = NR; run_first = run } END { exit !good }' "$i" || b="$b ${i##*/},"; done
+expect "exit code 1, and on the screen and in the state file the error of the failed step comes after its command, with an empty line right behind it, also when the copies of the command and of empty lines are slow"; ok "container: an error stays behind the lines before it:$b" '[ $rc = 1 ] && [ -z "$b" ]'
+
+#@ ubuntu-container
+# The newest test run on GitHub. Usage: tests_say NAME CODE LINE [ROW]. LINE is on the screen, and ROW in the summary, or no row at all.
+reset; pve; b=; tests_say() { [ $rc = "$2" ] && grep -q "$3" "$T/out" && if [ -n "${4-}" ]; then grep -q "^  Script tests  *$4$" "$T/out"; else ! grep -q "^  Script tests" "$T/out"; fi || b="$b $1,"; }
+run ubuntu-container.sh --defaults $P; tests_say passed 0 "\[SUCCESS\].*The tests passed for the newest commit on main, 'abc1234'\.$"
+runs_answer in_progress null > "$T/flag.runs"; run ubuntu-container.sh --defaults $P; tests_say running 0 "\[WARN\].*still running for the newest commit on main, 'abc1234'\.$" "still running for commit 'abc1234'"
+runs_answer completed '"failure"' '\u001b[31mbad' > "$T/flag.runs"; run ubuntu-container.sh --defaults $P; tests_say "odd commit" 0 "\[INFO\].*It is not known if" "not known"; ! grep -q "31mbad" "$T/out" "$(newest "$S" ubuntu-container)" || b="$b outside text,"
+rm "$T/flag.runs"; printf 403 > "$T/flag.runs.http"; run ubuntu-container.sh --defaults $P; tests_say "no answer" 0 "\[INFO\].*It is not known if" "not known"; rm "$T/flag.runs.http"
+expect "exit code 0 each time. A passed run gives a success line and no row in the summary. One that still runs gives a warning, and no answer or one with an odd commit an info line, each with a row in the summary. Text from outside is not shown"; ok "container: newest test run, passed, running and not known:$b" '[ -z "$b" ]'
+
+#@ ubuntu-container
+reset; pve; b=; tests_say() { [ $rc = "$2" ] && grep -q "$3" "$T/out" || b="$b $1,"; }; link="\[WARN\].*The tests failed for the newest commit on main, 'abc1234'\. Details: https://github.com/febkosq8/utils-scripts/actions/runs/123$"
+runs_answer completed '"failure"' > "$T/flag.runs"
+run ubuntu-container.sh --defaults $P; tests_say "no option" 1 "\[ERROR\].*add --ignore-failed-tests\.$"; ! grep -q "pct create" "$T/calls" || b="$b created,"
+run ubuntu-container.sh --defaults $P --ignore-failed-tests; tests_say "option" 0 "$link"; grep -q "^  Script tests  *failed for commit 'abc1234'$" "$T/out" && grep -q "pct create" "$T/calls" && ! grep -q "ignore-failed" "$T/note" || b="$b option result,"
+: > "$T/calls"; typed ubuntu-container.sh '' $P; tr -d '\r' < "$T/out" > "$T/a1"; mv "$T/a1" "$T/out"; tests_say "Enter is no" 1 "$link"; grep -q "\[WARN\] \[core\] You stopped this after .*Nothing was created\.$" "$T/out" && ! grep -q "ERROR\|Stage 2" "$T/out" && ! grep -q "pct create" "$T/calls" || b="$b no result,"
+runs_answer completed '"cancelled"' > "$T/flag.runs"; typed ubuntu-container.sh $'y|\x03' $P; tests_say "yes" 130 "Continue anyway, although the tests were cancelled for commit 'abc1234'? (y/N): "; grep -q "Tick the scripts\|Scripts to run\|Container ID" "$T/out" || b="$b yes goes on,"
+expect "a failed run gives a warning with its web address. Without questions the script then stops with exit code 1 before anything is made and names the option, and with the option it goes on, with a row in the summary and without the option in the note. Enter at the question is a no, which ends the run without an error, and yes goes on to the first question, here for a cancelled run"; ok "container: newest test run failed:$b" '[ -z "$b" ]'
 
 #@ ubuntu-container
 # What is on by default, and the option that turns each one off. The host has one address on the bridge and one on its default route.
@@ -1359,7 +1394,7 @@ expect "exit code 130, no process of the script, and the old terminal settings";
 #@ ubuntu-container
 # A size in MB or GB. \t is Tab and \x7f is Backspace. The $ after a Tab goes back to the second question.
 reset; cat > "$T/scripts/size.sh" <<'EOF'
-state_flush() { :; }; state_end() { :; }; debug() { :; }; log() { echo "$*"; }; say() { echo "$1 $2"; }; defaults=0; . "$TD/scripts/shared/questions.sh"
+state_flush() { :; }; state_end() { :; }; debug() { :; }; log() { echo "$*"; }; error() { echo "ERROR $*"; }; defaults=0; . "$TD/scripts/shared/questions.sh"
 size_check() { in_range "$1" 16 99999 || echo "not $size_typed $size_unit"; }
 sizes() { for i in 1:2048 2:1536 3:1024; do ask_size "Size${i%:*} of it in MB" "${i#*:}" size_check; [ -z "$back" ] || return 0; eval "size${i%:*}=\$answer"; done; }
 printf '\nState file : none\n'; back_run sizes ''; echo "got $size1 $size2 $size3"

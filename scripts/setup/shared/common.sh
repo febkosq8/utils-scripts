@@ -2,7 +2,7 @@
 # Log lines, errors, run time and the state file. Also two helpers that keep files and firewall rules clean.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.10.0
+# Version: 1.11.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Lines look like [25-Dec-2026 17:05:04 UTC] [LEVEL] [script] message, with [core] for the shared parts. The loader block in
@@ -14,6 +14,8 @@
 # In a sentence, each part that is filled in has single quotes. The value of a "Label: value" line has none.
 state_file=
 state_owner=
+# 1 while the output is copied to the state file.
+state_copying=0
 # A script with stages keeps here where it is, such as "stage 1 of 7 (Checks)", for the last line of a run that stops.
 state_where=
 # What a run that the user stops leaves behind, as a sentence for that line. Empty when there is nothing to say.
@@ -86,13 +88,16 @@ say() {
 # Prints an empty line between two parts, on the screen and in the state file, but not where the last line is empty already.
 gap() {
     [ -z "$say_off" ] || return 0
-    # Errors take another way to the screen.
-    [ "$line_before" != ERROR ] || state_flush
     if [ "$line_before" = empty_line ]; then
         [ -n "$file_gap" ] || [ -z "$state_file" ] || { state_flush; state_add ''; }
-    elif [ -n "$file_gap" ] && [ "$state_copying" -eq 1 ]; then
+    elif [ "$state_copying" -eq 1 ]; then
+        # Not through the pipe, as a debug line goes to the state file by itself and could overtake it. That keeps each part of the
+        # file apart from the next. A closed terminal takes no more text.
+        # shortcut: within a part, a debug line can still come before a line that was printed just before it. Waiting in debug
+        # too would be slow, so do that only if it makes a log hard to read.
         state_stop
-        printf '\n'
+        printf '\n' || :
+        [ -n "$file_gap" ] || state_add ''
         state_resume
     else
         printf '\n'
@@ -167,16 +172,33 @@ service_state() {
     debug "Service '$1' $2 this: at boot $(quoted "$service_boot"), now $(quoted "$service_runs")."
 }
 
+# Usage: error_as TAG TEXT. Errors go to stderr, which has a pipe of its own, so this waits for the lines before it. Then the error
+# goes to the screen and the state file without a pipe, so it also shows when the copy is broken. Never call it in $(), in a pipe or
+# with its output sent elsewhere: the wait needs this shell.
+error_as() {
+    error_text=$(say_as "$1" ERROR "$2")
+    error_copying=$state_copying
+    state_stop
+    printf '%s\n' "$error_text" >&2 || :
+    [ -z "$state_file" ] || state_add "$error_text"
+    line_before=ERROR file_gap=
+    [ "$error_copying" -eq 0 ] || state_resume
+}
+
+# For an error that does not end the script.
+error() {
+    [ -n "$say_off" ] || error_as "$state_script" "$*"
+}
+
 fail() {
     say_off=
-    say ERROR "$*" >&2
+    error_as "$state_script" "$*"
     exit 1
 }
 
 # The same for a problem in these shared parts.
 core_fail() {
-    line_before=ERROR file_gap=
-    say_as core ERROR "$*" >&2
+    error_as core "$*"
     exit 1
 }
 
@@ -287,7 +309,6 @@ state_start() {
     done
     [ "$state_prev" != --state-dir ] || core_fail "--state-dir needs a folder."
     [ "$state_off" -eq 0 ] || [ -z "$state_given_dir" ] || core_fail "--no-state-file and --state-dir cannot be used together. Choose one."
-    state_copying=0
     [ "$state_off" -eq 1 ] || state_open "$@"
     # Also without a state file, as state_end prints the run time.
     trap state_end 0
@@ -551,20 +572,14 @@ machine_passed() {
 
 machine_failed() {
     machine_bad=$((machine_bad + 1)) machine_ok=0
-    # Errors take another way to the screen, so this keeps the lines in order.
-    state_flush
-    say ERROR "Check failed: $*" >&2
-    state_flush
+    error "Check failed: $*"
     debug "Check '$machine_count' finished in '$(took "$machine_t0")'."
 }
 
 machine_end() {
     machine_s=s
     [ "$machine_count" -gt 1 ] || machine_s=
-    if [ "$machine_bad" -gt 0 ]; then
-        state_flush
-        fail "'$machine_bad' of '$machine_count' check$machine_s failed. Nothing was changed."
-    fi
+    [ "$machine_bad" -eq 0 ] || fail "'$machine_bad' of '$machine_count' check$machine_s failed. Nothing was changed."
     if [ "$machine_count" -gt 1 ]; then success "All '$machine_count' checks passed."; else success "The only check passed."; fi
     part_gap
 }

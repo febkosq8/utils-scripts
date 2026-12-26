@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.15.0'
+version='1.16.0'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
@@ -28,7 +28,7 @@ usage='ubuntu-container.sh --user <userName> [--id <containerId>] [--hostname <h
   [--docker] [--docker-without-sudo|--no-docker-without-sudo] [--node] [--node-version <nodeVersion>] [--pnpm|--no-pnpm] [--pm2]
   [--cloudflared] [--zsh|--no-zsh]
   [--git] [--git-name <gitName>] [--git-email <gitEmail>] [--git-add-private-gpg-key <pathToPrivateGpgKey>]
-  [--git-use-github-ssh|--no-git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
+  [--git-use-github-ssh|--no-git-use-github-ssh] [--ignore-failed-tests] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
   --ip uses /24 when the bits are left out.
   --gateway can be left out when another container or this host already uses a gateway in the same network.
   --add-febkosq8-public-ssh-keys lets Febkosq8 log in as the user, with the SSH keys Febkosq8 owns.'
@@ -816,7 +816,7 @@ EOF
         fi
         [ -n "$problem" ] || return 0
         gpg_id='' gpg_file=''
-        say ERROR "$problem" >&2
+        error "$problem"
         # An answer that did not work is not one to go back to.
         back_done=$back_mark
     done
@@ -2329,10 +2329,65 @@ cleanup() {
     fi
 }
 
+# Says if the newest test run of the main branch on GitHub passed. Only a failed one asks if the setup goes on. $tests_shown is the
+# text for the summary, or empty when the tests passed. GitHub can still give out an older copy of a script for some minutes, so
+# this is about the newest commit and not about this copy.
+tests_check() {
+    tests_dir=$(mktemp -d)
+    : >"$tests_dir/answer"
+    set -- curl -q -s -g --proto '=https' --connect-timeout 3 --max-time 5 --max-filesize 131072 -o "$tests_dir/answer" -w '%{http_code}' \
+        "https://api.github.com/repos/${repo#https://github.com/}/actions/runs?branch=main&event=push&per_page=1"
+    show_read "$@"
+    busy_start 'Looking at the newest test run on GitHub...'
+    code=$(ulimit -f 256; "$@" 2>/dev/null) || code="curl error $?"
+    busy_stop
+    # profile_field reads $profile, and takes the last field with a name. The fields of the run itself come before those of its actor.
+    tests_answer=$(LC_ALL=C tr -d '\000-\037\177' <"$tests_dir/answer")
+    rm -rf "$tests_dir"
+    profile=${tests_answer%%'"node_id"'*}
+    tests_run=$(profile_field id)
+    profile=${tests_answer%%'"actor"'*}
+    tests_commit=$(profile_field head_sha)
+    # Only these words count, and only a commit and a number that look right, as the answer is text from outside.
+    case $code:$(profile_field status):$(profile_field conclusion) in
+        200:completed:success) tests_result=passed ;;
+        200:completed:failure|200:completed:timed_out|200:completed:startup_failure) tests_result=failed ;;
+        200:completed:cancelled) tests_result='were cancelled' ;;
+        200:queued:*|200:in_progress:*|200:waiting:*|200:pending:*|200:requested:*) tests_result=running ;;
+        *) tests_result=unknown ;;
+    esac
+    case $tests_run in ''|*[!0-9]*) tests_result=unknown ;; esac
+    case $tests_commit in *[!0-9a-f]*) tests_result=unknown ;; esac
+    [ "${#tests_commit}" -eq 40 ] || tests_result=unknown
+    if [ "$tests_result" = unknown ]; then
+        debug "GitHub answered with '$code', and the answer has no test run that can be used."
+        log "It is not known if the newest commit on main passed its tests, as GitHub gave no usable answer."
+        tests_shown='not known'
+        return 0
+    fi
+    tests_commit=$(printf '%.7s' "$tests_commit")
+    debug "GitHub answered with '$code'. Test run '$tests_run' of commit '$tests_commit' counts as '$tests_result'."
+    tests_url="$repo/actions/runs/$tests_run"
+    case $tests_result in
+        passed) tests_shown=''; success "The tests passed for the newest commit on main, '$tests_commit'."; return 0 ;;
+        running) tests_shown="still running for commit '$tests_commit'"; warn "The tests are still running for the newest commit on main, '$tests_commit'."; return 0 ;;
+    esac
+    tests_shown="${tests_result#were } for commit '$tests_commit'"
+    warn "The tests ${tests_result} for the newest commit on main, '$tests_commit'. Details: $tests_url"
+    if [ "$ignore_tests" -eq 1 ]; then
+        log "The setup goes on because of --ignore-failed-tests."
+    elif can_ask; then
+        ask_yes "Continue anyway, although the tests $tests_result for commit '$tests_commit'?" n
+        [ "$answer" -eq 1 ] || { state_no=1; exit 1; }
+    else
+        fail "The tests $tests_result for the newest commit on main, '$tests_commit'. Nothing was created. To go on anyway, add --ignore-failed-tests."
+    fi
+}
+
 main() {
     load_shared common.sh questions.sh keys.sh gpg.sh
     start_masked "$@"
-    defaults=0
+    defaults=0 ignore_tests=0
     id='' hostname='' ubuntu='' template_storage='' storage='' disk='' cores='' memory='' swap=''
     bridge='' vlan='' ip='' gateway='' privileged='' onboot=''
     user='' key_file='' github_user='' add_github=0 github='' github_keys='' url_from='' url='' url_keys='' add_febkosq8_ssh_keys='' private_keys='' passwordless='' timezone='' ssh_port='' allow_root='' allow_password='' skip=''
@@ -2411,6 +2466,7 @@ main() {
             --zsh) zsh=1; shift ;;
             --no-passwordless-sudo|--no-docker-without-sudo|--no-pnpm|--no-zsh|--no-git-use-github-ssh) turned_off="$turned_off $1"; shift ;;
             --no-fail2ban-never-ban-host) never_ban_host_on=0; shift ;;
+            --ignore-failed-tests) ignore_tests=1; shift ;;
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
@@ -2418,7 +2474,7 @@ main() {
             *)
                 # The unknown option can then be a line of the key.
                 [ "$mask_on" -eq 0 ] || fail "The value of --add-private-ssh-key or --git-add-private-gpg-key is not a file."
-                usage >&2; fail "Unknown option: '$1'" ;;
+                state_flush; usage >&2; fail "Unknown option: '$1'" ;;
         esac
     done
 
@@ -2493,6 +2549,7 @@ main() {
         fi
     fi
     machine_end
+    tests_check
 
     # A long-term version has an even year and .04.
     lts_versions=$(printf '%s\n' "$versions" | awk -F. '$1 % 2 == 0 && $2 == "04"')
@@ -2746,7 +2803,7 @@ ask_questions() {
                             # The account is known already, so only its keys need a yes.
                             github_fetch "$github_user"
                             if [ -n "$problem" ]; then
-                                say ERROR "$problem" >&2
+                                error "$problem"
                             else
                                 ask_keys_add
                                 [ "$answer" -eq 1 ] || github='' github_keys=''
@@ -2760,7 +2817,7 @@ ask_questions() {
             # Ticked, but then left empty.
             find_problem check_sources ''
             [ -n "$problem" ] || break
-            say ERROR "$problem" >&2
+            error "$problem"
         done
     else
         debug "No list of key sources, as options settled each one."
@@ -2863,6 +2920,7 @@ ask_questions() {
     given_rows summary_row
     summary_row 'Skipped steps' "$(note_list "$skip")"
     summary_row Extras "$(note_list "$extras")"
+    [ -z "$tests_shown" ] || summary_row 'Script tests' "$tests_shown"
     line_before='' file_gap=''
     if can_ask; then
         ask_yes "Create the container?" y

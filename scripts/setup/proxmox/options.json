@@ -678,6 +678,13 @@
           ]
         },
         {
+          "flag": "--ignore-failed-tests",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Goes on without a question when the tests of the newest commit failed or were cancelled. The warning still shows.",
+          "default": false
+        },
+        {
           "flag": "--defaults",
           "type": "boolean",
           "group": "Run",
