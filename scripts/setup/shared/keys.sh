@@ -2,7 +2,7 @@
 # Reads SSH keys and names from GitHub, the web and this machine. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.4.0
+# Version: 1.5.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Usage: github_name VALUE. Prints the account name in a name or github.com address, or nothing if it is neither.
@@ -60,20 +60,35 @@ github_profile() {
     esac
 }
 
-# Asks if a GitHub profile fills in the name and email for Git, and which one, until it can be read or the answer is empty. The
-# account goes into $github_user. This adds no SSH keys.
+# The same, but a script with a way back reads each account only once.
+github_profile_once() {
+    once 'login account_id profile_name profile_email github_email github_email_from problem' github_profile "$1"
+}
+
+# Asks if a GitHub profile fills in the name and email for Git, and which one, until one is read and agreed to or the answer is
+# empty. The account goes into $github_user. This adds no SSH keys.
 ask_github_profile() {
     ask_yes "Import from your GitHub profile?" n
     [ "$answer" -eq 1 ] || return 0
     while :; do
+        back_mark=$back_done
         ask "GitHub username" '' check_github
         [ -n "$answer" ] || return 0
-        github_profile "$(github_name "$answer")"
-        [ -n "$problem" ] || break
-        say ERROR "$problem" >&2
+        github_profile_once "$(github_name "$answer")"
+        if [ -n "$problem" ]; then
+            say ERROR "$problem" >&2
+            # An answer that did not work is not one to go back to.
+            back_done=$back_mark
+            continue
+        fi
+        success "Found '$login': '$profile_name', '$profile_email'"
+        ask_about=$login
+        ask_yes "Use this profile?" y
+        [ "$answer" -eq 0 ] || break
+        # Nothing of a refused profile may stay.
+        profile_name='' profile_email='' github_email=''
     done
     github_user=$login
-    success "Found '$login': '$profile_name', '$profile_email'"
 }
 
 # Usage: profile_field NAME. Prints a field of the GitHub answer in $profile, or nothing when it is null or missing.
@@ -107,9 +122,10 @@ github_fetch() {
     find_problem check_github "$1"
     [ -n "$1" ] && [ -z "$problem" ] || return 0
     name=$(github_name "$1")
-    keys_fetch "https://github.com/$name.keys" "github.com/$name"
+    keys_fetch_once "https://github.com/$name.keys" "github.com/$name"
     [ "$curl_rc:$code" != 0:404 ] || problem="GitHub has no account called '$name'."
     [ -n "$fetched" ] || return 0
+    keys_show
     github=$name github_keys=$fetched
 }
 
@@ -119,12 +135,26 @@ url_fetch() {
     url='' url_shown='' url_keys=''
     find_problem check_url "$1"
     [ -n "$1" ] && [ -z "$problem" ] || return 0
-    keys_fetch "$1" "$1" -L --max-redirs 5 --proto-redir '=https'
+    keys_fetch_once "$1" "$1" -L --max-redirs 5 --proto-redir '=https'
     [ -n "$fetched" ] || return 0
+    keys_show
     url=$1 url_shown=${1%%\?*} url_keys=$fetched
 }
 
-# Usage: keys_fetch ADDRESS NAME [CURL_OPTION...]. Downloads public SSH keys and prints their fingerprints.
+# The same as keys_fetch, but a script with a way back reads each address only once.
+keys_fetch_once() {
+    once 'fetched fetched_count fetch_prints fetch_bad fetch_site fetch_shown code curl_rc problem' keys_fetch "$@"
+}
+
+# Prints the fingerprints of the keys that keys_fetch read.
+keys_show() {
+    [ -z "$say_off" ] || return 0
+    [ "$fetch_bad" -eq 0 ] || warn "Left out '$fetch_bad' lines from '$fetch_site' that are not plain SSH keys."
+    log "SSH keys from '$fetch_shown'. Whoever holds one of them can log in:"
+    printf '%s' "$fetch_prints"
+}
+
+# Usage: keys_fetch ADDRESS NAME [CURL_OPTION...]. Downloads public SSH keys, for keys_show.
 # NAME is shown to the user, without a part after ?, and becomes the comment of each key. The keys go into $fetched and their number into
 # $fetched_count. If it fails, $fetched stays empty and $problem says why.
 keys_fetch() {
@@ -204,9 +234,6 @@ keys_read() {
     fi
     fetched=$(cat "$fetch_dir/keys")
     fetched_count=$(wc -l <"$fetch_dir/keys" | tr -d ' ')
-    [ "$fetch_bad" -eq 0 ] || warn "Left out '$fetch_bad' lines from '$fetch_site' that are not plain SSH keys."
-    log "SSH keys from '$fetch_shown'. Whoever holds one of them can log in:"
-    printf '%s' "$fetch_prints"
 }
 
 # Usage: ask_keys FETCH QUESTION CHECK. FETCH is github_fetch or url_fetch. Asks until the keys are read and agreed to.
@@ -215,13 +242,16 @@ ask_keys() {
     while :; do
         # Without a value, this forgets the keys that were read but not agreed to.
         "$1" ''
+        back_mark=$back_done
         ask "$2. Leave empty for none" '' "$3"
         [ -n "$answer" ] || return 0
         "$1" "$answer"
         if [ -n "$problem" ]; then
             say ERROR "$problem" >&2
+            back_done=$back_mark
             continue
         fi
+        ask_about=$answer
         if [ "$fetched_count" -eq 1 ]; then ask_yes "Add this key?" n; else ask_yes "Add these '$fetched_count' keys?" n; fi
         [ "$answer" -eq 0 ] || return 0
     done
@@ -418,8 +448,11 @@ private_keys_find() {
 ask_private_keys() {
     ask_yes "Copy private SSH keys from $this_machine to '$1'?" n
     [ "$answer" -eq 1 ] || return 0
-    log "Looking for private SSH keys of the users on $this_machine."
-    keys_found=$(private_keys_find)
+    # With a way back, this can come again.
+    if [ -z "${keys_found+set}" ]; then
+        log "Looking for private SSH keys of the users on $this_machine."
+        keys_found=$(private_keys_find)
+    fi
     [ -n "$keys_found" ] || log "Found no private SSH key to choose from."
     while :; do
         private_keys=

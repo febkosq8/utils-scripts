@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.1'
+version='1.6.0'
 title='SSH hardening'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Moves SSH to a chosen port and lets only chosen users log in, by default only with a key. Undoes itself if SSH does not come back.'
@@ -270,8 +270,15 @@ main() {
             ask "SSH port to use${port_now:+. Enter keeps the one it uses now}" "$port_now" check_port
             port=$answer
         fi
+    else
+        from_flag "SSH port" --ssh-port "$port"
     fi
-    [ -n "$allow_password" ] || { ask_yes "Allow logins with a password? Anyone who can reach the port can then try passwords" n; allow_password=$answer; }
+    if [ -n "$allow_password" ]; then
+        from_flag "Logins with a password" --ssh-allow-password-login yes
+    else
+        ask_yes "Allow logins with a password? Anyone who can reach the port can then try passwords" n
+        allow_password=$answer
+    fi
     if [ -z "$allow_root" ]; then
         # Without a way for root to log in, only a no is possible.
         allow_root=1
@@ -283,8 +290,9 @@ main() {
         elif can_ask; then
             log "Root login stays off. $problem"
         fi
-    elif [ "$allow_root" -eq 1 ]; then
+    else
         check check_users root
+        from_flag "Root login" --ssh-allow-root-login yes
     fi
     if [ -z "$users" ]; then
         ticked=
@@ -314,6 +322,8 @@ main() {
             tick "Users who may log in. Only users with $with are listed" "$ticked" "$table_body" check_users "$table_head"
         fi
         users=" $answer"
+    else
+        from_flag "Users who may log in" --user "${users# }"
     fi
     case "$allow_root$users " in 0*|*' root '*) ;; *) users=" root$users" ;; esac
     # The defaults of the next questions are what an earlier run set.
@@ -323,12 +333,27 @@ main() {
         ! grep -q '^DisableForwarding yes' "$config_file" || block_now=y
         ! grep -q '^X11Forwarding yes' "$config_file" || x11_now=y
     fi
-    [ -n "$max_tries" ] || { ask "Login tries per connection, from 1 to 10. Each key your SSH program offers counts as one" "${tries_now:-3}" check_tries; max_tries=$answer; }
+    if [ -n "$max_tries" ]; then
+        from_flag "Login tries per connection" --ssh-max-login-tries "$max_tries"
+    else
+        ask "Login tries per connection, from 1 to 10. Each key your SSH program offers counts as one" "${tries_now:-3}" check_tries
+        max_tries=$answer
+    fi
     # The two cannot go together, so a yes to one answers the other.
-    [ -z "$allow_x11" ] || block_forwarding=0
-    [ -n "$block_forwarding" ] || { ask_yes "Block forwarding, such as tunnels? With yes, VS Code Remote and ProxyJump through this server stop working" "$block_now"; block_forwarding=$answer; }
-    [ "$block_forwarding" -eq 0 ] || allow_x11=0
-    [ -n "$allow_x11" ] || { ask_yes "Allow X11 forwarding, to show programs of this server on your own screen?" "$x11_now"; allow_x11=$answer; }
+    if [ -n "$allow_x11" ]; then
+        block_forwarding=0
+        from_flag "Block forwarding" --ssh-allow-x11-forwarding no
+        from_flag "X11 forwarding" --ssh-allow-x11-forwarding yes
+    elif [ -n "$block_forwarding" ]; then
+        allow_x11=0
+        from_flag "Block forwarding" --ssh-block-forwarding yes
+        from_flag "X11 forwarding" --ssh-block-forwarding no
+    else
+        ask_yes "Block forwarding, such as tunnels? With yes, VS Code Remote and ProxyJump through this server stop working" "$block_now"
+        block_forwarding=$answer
+        [ "$block_forwarding" -eq 0 ] || allow_x11=0
+        [ -n "$allow_x11" ] || { ask_yes "Allow X11 forwarding, to show programs of this server on your own screen?" "$x11_now"; allow_x11=$answer; }
+    fi
     disable_forwarding=no x11_forwarding=no
     [ "$block_forwarding" -eq 0 ] || disable_forwarding=yes
     [ "$allow_x11" -eq 0 ] || x11_forwarding=yes

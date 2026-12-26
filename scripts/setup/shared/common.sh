@@ -2,7 +2,7 @@
 # Log lines, errors, run time and the state file. Also two helpers that keep files and firewall rules clean.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.5.0
+# Version: 1.6.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Lines look like [25-Dec-2026 17:05:04 UTC] [LEVEL] [script] message, with [core] for the shared parts. The loader block in
@@ -57,7 +57,13 @@ say_as() {
     printf '%s[%s]%s %s[%s]%s [%s] %s\n' "$color_dim" "$(utc_time)" "$color_off" "$say_color" "$2" "$color_off" "$1" "$3"
 }
 
+# $line_before is the level of the last line, or empty_line. question_gap in questions.sh reads it.
+line_before=
+# With a value here, log lines are left out: questions.sh then goes over questions that have their answer already.
+say_off=
 say() {
+    [ -z "$say_off" ] || return 0
+    line_before=$1
     say_as "$state_script" "$1" "$2"
 }
 
@@ -74,6 +80,7 @@ warn() {
 }
 
 debug() {
+    [ -z "$say_off" ] || return 0
     if [ "$verbose" -eq 1 ]; then
         say DEBUG "$*"
     elif [ -n "$state_file" ]; then
@@ -82,6 +89,7 @@ debug() {
 }
 
 fail() {
+    say_off=
     say ERROR "$*" >&2
     exit 1
 }

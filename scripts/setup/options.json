@@ -901,9 +901,9 @@
           "type": "string",
           "valueName": "<nodeVersion>",
           "group": "Setup",
-          "description": "Installs this Node.js version instead, such as 24.",
+          "description": "Installs this Node.js version instead, such as 26.",
           "default": "lts/* (the newest long-term version)",
-          "example": "24"
+          "example": "26"
         },
         {
           "flag": "--node-skip-global-packages",

@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.1'
+version='1.7.0'
 title='Remote desktop setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs xRDP, so a Linux desktop can be opened with Remote Desktop, and allows it on one network interface only.'
@@ -174,11 +174,15 @@ main() {
         choose "User who opens the desktop" "$(only_one "$users")" "$table_body" "$table_head"
         user=$answer
         check check_user "$user"
+    else
+        from_flag "User who opens the desktop" --user "$user"
     fi
     if [ -z "$desktop" ]; then
         choose "Desktop to open" "$(only_one "$installed")" "$installed" 'Desktop'
         desktop=$answer
         check check_desktop "$desktop"
+    else
+        from_flag "Desktop to open" --remote-desktop-session "$desktop"
     fi
     if [ -z "$interface" ]; then
         # The one of an earlier run is the default. Without that it is always asked, as this opens a port.
@@ -187,6 +191,8 @@ main() {
         choose "Network interface to open Remote Desktop on. tailscale0 is the safest" "$interface" "$table_body" "$table_head"
         interface=$answer
         check check_interface "$interface"
+    else
+        from_flag "Network interface to open Remote Desktop on" --remote-desktop-interface "$interface"
     fi
     session=$(desktop_session "$desktop")
     debug "User: $user. Desktop: $desktop ($session). Interface: $interface."

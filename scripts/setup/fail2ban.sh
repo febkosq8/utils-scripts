@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.1'
+version='1.7.0'
 title='Fail2ban setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Fail2Ban and bans addresses with too many failed SSH logins. By default for one hour, after three in ten minutes.'
@@ -138,9 +138,21 @@ main() {
     if [ -z "$extra" ]; then
         ask_kept "Addresses to never ban, next to this computer and Tailscale devices, separated by spaces" "$never_now" check_addresses
         extra=$answer
+    else
+        from_flag "Addresses to never ban" --fail2ban-never-ban "${extra# }"
     fi
-    [ -n "$failed_logins" ] || { ask "Failed logins before a ban" "${failed_now:-3}" check_failed_logins; failed_logins=$answer; }
-    [ -n "$duration" ] || { ask "Ban time, such as 30m, 1h or 7d" "${ban_now:-1h}" check_duration; duration=$answer; }
+    if [ -n "$failed_logins" ]; then
+        from_flag "Failed logins before a ban" --fail2ban-ban-after-failed-logins "$failed_logins"
+    else
+        ask "Failed logins before a ban" "${failed_now:-3}" check_failed_logins
+        failed_logins=$answer
+    fi
+    if [ -n "$duration" ]; then
+        from_flag "Ban time" --fail2ban-ban-duration "$duration"
+    else
+        ask "Ban time, such as 30m, 1h or 7d" "${ban_now:-1h}" check_duration
+        duration=$answer
+    fi
     for address in $extra; do ignore="$ignore $address"; done
 
     run mkdir -p /run/sshd

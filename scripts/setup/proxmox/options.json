@@ -53,9 +53,9 @@
           "valueName": "<ubuntuVersion>",
           "group": "Container",
           "description": "The Ubuntu version.",
-          "default": "the newest LTS version Proxmox offers",
+          "default": "The newest LTS that Proxmox offers",
           "pattern": "^[0-9]+\\.[0-9]+$",
-          "example": "24.04"
+          "example": "26.04"
         },
         {
           "flag": "--template-storage",
@@ -553,7 +553,7 @@
           "group": "Extras",
           "description": "The Node.js version. Needs --node, --pnpm or --pm2.",
           "default": "the newest long-term version",
-          "example": "24"
+          "example": "26"
         },
         {
           "flag": "--pnpm",

@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.0'
+version='1.8.0'
 title='Automatic updates setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on daily automatic updates at 03:00, server time. The system restarts 20 minutes after the update, only when an update needs it.'
@@ -259,19 +259,27 @@ main() {
                 *) when_now=$by_clock at_now=$time_now ;;
             esac
         done
-        ask_yes "Restart by itself, only when an update needs it? Apps then stop for a short time" "$restart_now"
+        ask_yes "Restart if an update needs it, at a time you choose next? Apps then stop for a short time" "$restart_now"
         if [ "$answer" -eq 0 ]; then
             reboot=false
         else
-            choose "When to restart" "$when_now" "$(printf '%s\t%s\n' "$by_minutes" "$by_minutes" "$by_clock" "$by_clock")" 'When'
+            choose "When to restart if an update needs it" "$when_now" "$(printf '%s\t%s\n' "$by_minutes" "$by_minutes" "$by_clock" "$by_clock")" 'When'
             if [ "$answer" = "$by_clock" ]; then
-                ask "Time of the restart, in '$(date +%Z)' time" "$at_now" check_time
+                ask "Time to restart if an update needs it, in '$(date +%Z)' time" "$at_now" check_time
                 reboot_at=$answer
             else
-                ask "Minutes after the update has finished" "$after_now" check_minutes
+                ask "Minutes to wait after the update, from 1 to 1440" "$after_now" check_minutes
                 reboot_after=$answer
             fi
         fi
+    elif [ -n "$reboot_at" ]; then
+        from_flag "Restart if an update needs it" --auto-updates-reboot-at yes
+        from_flag "Time to restart" --auto-updates-reboot-at "$reboot_at"
+    elif [ -n "$reboot_after" ]; then
+        from_flag "Restart if an update needs it" --auto-updates-reboot-after yes
+        from_flag "Minutes to wait after the update" --auto-updates-reboot-after "$reboot_after"
+    else
+        from_flag "Restart if an update needs it" --auto-updates-no-reboot no
     fi
     if [ "$reboot" != false ]; then
         reboot=true

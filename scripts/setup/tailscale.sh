@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.1'
+version='1.6.0'
 title='Tailscale setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Tailscale, signs in and turns on automatic updates. It can also share networks or act as an exit node.'
@@ -136,6 +136,7 @@ main() {
     check_given check_routes "$routes"
     # What this device shares and uses already. This script never turns that off, so it is not asked again.
     routes_now=
+    exit_given=$exit_node accept_given=$accept_routes
     if can_ask && command -v tailscale >/dev/null 2>&1; then
         prefs=$(tailscale debug prefs 2>/dev/null | tr -d ' \t\n') || prefs=
         routes_now=$(printf '%s\n' "$prefs" | sed -n 's/.*"AdvertiseRoutes":\[\([^]]*\)\].*/\1/p' | tr -d '"' | tr , '\n')
@@ -158,9 +159,21 @@ main() {
         if [ -n "$routes_now" ]; then routes_empty='Enter keeps the ones it shares now'; else routes_empty='Leave empty for none'; fi
         ask "Networks to share with your other Tailscale devices, separated by commas. $routes_empty" "$routes_now" check_routes
         routes=$answer
+    else
+        from_flag "Networks to share" --tailscale-routes "$routes"
     fi
-    [ -n "$exit_node" ] || { ask_yes "Offer this device as an exit node? Your other devices can then go online through it" n; exit_node=$answer; }
-    [ -n "$accept_routes" ] || { ask_yes "Use the networks that your other devices share? This device can then reach them" n; accept_routes=$answer; }
+    if [ -n "$exit_given" ]; then
+        from_flag "Offer this device as an exit node" --tailscale-exit-node yes
+    elif [ -z "$exit_node" ]; then
+        ask_yes "Offer this device as an exit node? Your other devices can then go online through it" n
+        exit_node=$answer
+    fi
+    if [ -n "$accept_given" ]; then
+        from_flag "Use the networks of your other devices" --tailscale-accept-routes yes
+    elif [ -z "$accept_routes" ]; then
+        ask_yes "Use the networks that your other devices share? This device can then reach them" n
+        accept_routes=$answer
+    fi
     debug "Routes: ${routes:-none}. Exit node: $exit_node. Accept routes: $accept_routes."
 
     work_dir=$(mktemp -d)

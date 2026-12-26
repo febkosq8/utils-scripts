@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.2'
+version='1.6.0'
 title='User setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates a sudo user and gives it SSH keys. An existing user is kept and updated.'
@@ -289,9 +289,15 @@ main() {
         fi
         ask "User to create or update" '' check_user
         user=$answer
+    else
+        from_flag "User to create or update" --user "$user"
     fi
 
-    [ "$add_github" -eq 0 ] || [ -n "$github" ] || ask_keys github_fetch "GitHub name or address" check_github
+    if [ -n "$github" ]; then
+        from_flag "GitHub account" --github-user "$github"
+    elif [ "$add_github" -eq 1 ]; then
+        ask_keys github_fetch "GitHub name or address" check_github
+    fi
 
     # Where the user's SSH keys come from, without what an option already set.
     with_keys=$(key_users)
@@ -303,14 +309,31 @@ main() {
     copy_only=$(only_one "$with_keys")
     sources=
     tab=$(printf '\t')
-    [ -n "$copy_from" ] || [ -z "$with_keys" ] || sources="user${tab}Lets in whoever logs in as ${copy_only:-another user of this system}
+    if [ -n "$copy_from" ]; then
+        from_flag "Copy the SSH keys of" --add-user-public-ssh-keys "$copy_from"
+    elif [ -n "$with_keys" ]; then
+        sources="user${tab}Lets in whoever logs in as ${copy_only:-another user of this system}
 "
-    [ "$add_github" -eq 1 ] || sources="${sources}github${tab}All keys of a GitHub profile. Handy if it is yours
+    fi
+    if [ "$add_github" -eq 1 ]; then
+        from_flag "Add the SSH keys of the GitHub account" --add-github-user-public-ssh-keys yes
+    else
+        sources="${sources}github${tab}All keys of a GitHub profile. Handy if it is yours
 "
-    [ -n "$url" ] || sources="${sources}url${tab}Keys from a web page. Its owner decides who gets in
+    fi
+    if [ -n "$url" ]; then
+        # Without the address, as it can hold a token.
+        from_flag "SSH keys from a web page" --add-url-public-ssh-keys
+    else
+        sources="${sources}url${tab}Keys from a web page. Its owner decides who gets in
 "
-    [ -n "$add_febkosq8_ssh_keys" ] || sources="${sources}febkosq8${tab}Lets Febkosq8 log in. Only for Febkosq8's own servers
+    fi
+    if [ -n "$add_febkosq8_ssh_keys" ]; then
+        from_flag "Let Febkosq8 log in" --add-febkosq8-public-ssh-keys yes
+    else
+        sources="${sources}febkosq8${tab}Lets Febkosq8 log in. Only for Febkosq8's own servers
 "
+    fi
     add_febkosq8_ssh_keys=${add_febkosq8_ssh_keys:-0}
     if [ -n "$sources" ]; then
         table_rows 'Source|What it adds' "${sources%?}"
@@ -327,12 +350,21 @@ main() {
             esac
         done
     fi
-    [ -n "$private_keys" ] || ask_private_keys "$user"
-    # The safe answer stays the default, so this says when the other one is set now.
-    if [ -z "$passwordless" ] && can_ask && grep -qs NOPASSWD "/etc/sudoers.d/90-$user"; then
-        log "User '$user' can use sudo without a password now. With no, sudo asks for it again."
+    if [ -n "$private_keys" ]; then
+        from_flag "Private SSH keys to copy" --add-private-ssh-key "$(printf '%s\n' "$private_keys" | paste -sd ' ' -)"
+    else
+        ask_private_keys "$user"
     fi
-    [ -n "$passwordless" ] || { ask_yes "Let '$user' use sudo without a password?" n; passwordless=$answer; }
+    if [ -n "$passwordless" ]; then
+        from_flag "Sudo without a password" --passwordless-sudo yes
+    else
+        # The safe answer stays the default, so this says when the other one is set now.
+        if can_ask && grep -qs NOPASSWD "/etc/sudoers.d/90-$user"; then
+            log "User '$user' can use sudo without a password now. With no, sudo asks for it again."
+        fi
+        ask_yes "Let '$user' use sudo without a password?" n
+        passwordless=$answer
+    fi
 
     debug "User: $user. Copy keys from: ${copy_from:-none}. GitHub: ${github:-none}. Address: ${url_shown:-none}. Febkosq8's keys: $add_febkosq8_ssh_keys. Private keys: $(printf '%s\n' "${private_keys:-none}" | paste -sd ' ' -). Passwordless sudo: $passwordless."
 

@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.1'
+version='1.5.0'
 title='Base system setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Updates the system, installs basic tools and turns on time sync.'
@@ -127,6 +127,8 @@ main() {
     if [ -z "$timezone" ]; then
         ask "Time zone, such as Europe/London" "$current" check_timezone
         [ "$answer" = "$current" ] || timezone=$answer
+    else
+        from_flag "Time zone" --timezone "$timezone"
     fi
 
     debug "Time zone: ${timezone:-unchanged}."

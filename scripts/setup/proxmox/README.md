@@ -45,6 +45,7 @@ Creates an Ubuntu container, starts it, and runs the [Linux setup](../README.md)
 
 > [!TIP]
 > - The script asks about each option you leave out. Enter picks the default. It does not ask what has only one answer, or where to keep a template that is already downloaded.
+> - Type `$` to go back to the question before. In a list, just press it.
 > - First you tick the scripts to run. Then each of them that has something to set shows one table, such as "SSH settings (1 of 3)". There `[Space]` switches a row and `[Enter]` accepts the table.
 > - The box of a setting says `on` or `off`. For a value, such as the SSH port, it says `keep` to use the value shown, or `edit` to be asked for another one right after the table.
 > - If you choose two settings that exclude each other, the safer one wins. Blocked SSH forwarding turns X11 forwarding off, and a fixed restart time replaces the minutes after the update.
@@ -66,7 +67,7 @@ The script never changes a container that already exists. If the setup stops hal
 | --- | --- | --- |
 | `--id <containerId>` | The container ID. | Next free ID |
 | `--hostname <hostName>` | The host name. | `ubuntu-` and 8 random letters or digits, such as `ubuntu-k3f9x2ab` |
-| `--ubuntu <ubuntuVersion>` | The Ubuntu version, such as `24.04`. | Newest LTS that Proxmox offers |
+| `--ubuntu <ubuntuVersion>` | The Ubuntu version, such as `26.04`. | The newest LTS that Proxmox offers |
 | `--template-storage <templateStorageName>` | Where the template is kept. | One that has the template already, or else any that can hold it. Of several, `local` or else the first |
 | `--storage <diskStorageName>` | Where the disk is kept. | `local-lvm`, or else the first one that can hold disks |
 | `--disk <sizeInGb>` | The disk size. | `15` GB |
@@ -136,7 +137,7 @@ Each run writes a state file on the host, and each step writes its own inside th
 | `--docker-without-sudo` | The user can run Docker without `sudo`. Needs `--docker`. | On with `--docker` |
 | `--no-docker-without-sudo` | The user needs `sudo` to run Docker. | Off |
 | `--node` | Installs Node.js for the user. | Off |
-| `--node-version <nodeVersion>` | The Node.js version, such as `24`. Needs `--node`, `--pnpm` or `--pm2`. | Newest LTS |
+| `--node-version <nodeVersion>` | The Node.js version, such as `26`. Needs `--node`, `--pnpm` or `--pm2`. | Newest LTS |
 | `--pnpm` | Also installs pnpm. Includes `--node`. | On with `--node` or `--pm2` |
 | `--no-pnpm` | Installs Node.js without pnpm. | Off |
 | `--pm2` | Also installs PM2 and starts it at boot. Includes `--node`. | Off |

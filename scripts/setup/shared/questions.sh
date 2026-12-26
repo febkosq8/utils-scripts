@@ -2,7 +2,7 @@
 # Questions, lists to choose from, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.6.0
+# Version: 1.7.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
@@ -42,18 +42,191 @@ paste_drop() (
     while [ "$(dd bs=1024 count=1 </dev/tty | wc -c)" -gt 0 ]; do :; done
 ) 2>/dev/null
 
+# Usage: from_flag LABEL FLAG [VALUE]. Says that a question is left out, as an option has the answer. It says nothing when
+# this run asks nothing. Never give it a key, a password or a web address with a query.
+from_flag() {
+    ! can_ask || log "$1: ${3:+'$3', }from $2. Not asked."
+}
+
+# Usage: question_text QUESTION. Prints it with the arrow in front that tells a question from a log line.
+question_text() {
+    printf '%s==>%s %s%s%s\n' "$color_bold$color_cyan" "$color_off" "$color_bold" "$1" "$color_off"
+}
+
+# Prints the empty line before a question or a list, on the screen only. There is none right after an error, so that the error
+# stays next to the question that is asked again, or when the last line is empty already.
+question_gap() {
+    state_flush
+    case ${line_before:-} in ERROR|empty_line) ;; *) printf '\n' >/dev/tty ;; esac
+    line_before=empty_line
+}
+
+# The way back: with $ the user goes back to the question before. A script that wants this asks all its questions in one
+# function and starts that with back_run. sh cannot jump out of nested functions, so going back ends that function early and
+# starts it again from the same values. The answers that stay are then given again, without a word on the screen.
+# They are only in these variables, never in a file. Each line has the question, a tab and the answer.
+back_key=         # 1 when this is on.
+back=             # 1 from the $ until the questions start again. Every question then returns at once, with an empty answer.
+back_done=        # The questions answered so far.
+back_next=        # The ones that still get the same answer again. $say_off is set for as long as that takes.
+back_later=       # The ones after the point that the user went back to. Their answers become the defaults.
+back_hook=        # A function of the script, called when all answers that stay were given again.
+ask_about=        # What the next question is about, when its text does not say so. An earlier yes then never counts for another thing.
+once_count=0
+back_tab=$(printf '\t')
+back_nl='
+'
+
+# Usage: back_run QUESTIONS NAMES. Runs the function QUESTIONS, with a way back. NAMES are the variables that it starts from and
+# changes. When $back is set after a question, QUESTIONS returns before it does slow work or prints something itself.
+back_run() {
+    ! can_ask || { back_key=1; log 'Type $ to go back to the question before. In a list, just press it.'; }
+    for back_name in $2; do eval "back_was_$back_name=\${$back_name-}"; done
+    while :; do
+        back=
+        "$1"
+        [ -n "$back" ] || break
+        for back_name in $2; do eval "$back_name=\$back_was_$back_name"; done
+        back_line=${back_done%"$back_nl"}
+        back_line=${back_line##*"$back_nl"}$back_nl
+        back_next=${back_done%"$back_line"}
+        back_later=$back_line$back_later
+        back_done=
+    done
+    back_key='' back_done='' back_later=''
+}
+
+# Goes back, or says that there is nothing before this question. Then $back stays empty.
+back_go() {
+    if [ -z "$back_done" ]; then
+        log "This is the first question, so there is none before it."
+    else
+        debug "Back to the question before this one."
+        back=1 say_off=1
+    fi
+}
+
+# Sets $back_value to the answer that the question $back_name gets again. Returns 1 when it is another question, or there is none.
+back_replay() {
+    case $back_next in "$back_name$back_tab"*) ;; *) return 1 ;; esac
+    back_value=${back_next%%"$back_nl"*}
+    back_value=${back_value#*"$back_tab"}
+}
+
+# Call it before a question is shown. An answer that was not used again is only a default from here on.
+back_live() {
+    [ -n "$say_off" ] || return 0
+    say_off=
+    back_later=$back_next$back_later
+    back_next=
+    [ -z "$back_hook" ] || "$back_hook"
+}
+
+# Sets $back_value to the answer that the question $back_name had before the user went back. Returns 1 when there is none.
+back_earlier() {
+    back_rest=$back_later
+    while [ -n "$back_rest" ]; do
+        back_line=${back_rest%%"$back_nl"*}
+        back_rest=${back_rest#*"$back_nl"}
+        case $back_line in "$back_name$back_tab"*) back_value=${back_line#*"$back_tab"}; return 0 ;; esac
+    done
+    return 1
+}
+
+# Usage: back_keep ANSWER. Keeps the answer to the question $back_name.
+back_keep() {
+    [ -n "$back_key" ] || return 0
+    back_done=$back_done$back_name$back_tab$1$back_nl
+    if [ -n "$say_off" ]; then
+        back_next=${back_next#*"$back_nl"}
+    elif back_earlier; then
+        back_later=${back_later%"$back_line$back_nl$back_rest"}$back_rest
+    fi
+}
+
+# Usage: once NAMES COMMAND ARGS... Runs a command that reads something slow and sets the variables NAMES, with $problem as one of
+# them. With a way back, the same command then only sets them again. After a problem it runs again, but not for a kept answer.
+once() {
+    [ -n "$back_key" ] || { shift; "$@"; return 0; }
+    once_names=$1 once_at=1 once_text='' once_problem=''
+    shift
+    while [ "$once_at" -le "$once_count" ]; do
+        eval "once_text=\$once_text_$once_at once_problem=\$once_problem_$once_at"
+        if [ "$once_text" = "$*" ]; then
+            [ -z "$once_problem" ] || [ -n "$say_off" ] || break
+            for once_name in $once_names; do eval "$once_name=\$once_${once_name}_$once_at"; done
+            return 0
+        fi
+        once_at=$((once_at + 1))
+    done
+    "$@"
+    [ "$once_at" -le "$once_count" ] || once_count=$once_at
+    eval "once_text_$once_at=\$*"
+    for once_name in $once_names; do eval "once_${once_name}_$once_at=\${$once_name-}"; done
+}
+
 # Usage: ask QUESTION DEFAULT CHECK. Asks again until CHECK finds nothing wrong. The reply goes into $answer.
 ask() {
+    [ -z "$back" ] || { answer=; return 0; }
     if ! can_ask; then
         answer=$2
         check "$3" "$answer"
         return 0
     fi
+    back_name="ask: $1${ask_about:+ $ask_about}"
+    ask_about=
+    if back_replay; then
+        find_problem "$3" "$back_value"
+        if [ -z "$problem" ]; then
+            answer=$back_value
+            back_keep "$answer"
+            return 0
+        fi
+    fi
+    back_live
+    ask_default=$2 ask_none=
+    if back_earlier && [ -n "$back_value" ]; then
+        find_problem "$3" "$back_value"
+        if [ -z "$problem" ]; then
+            ask_default=$back_value
+            # Enter keeps that answer. Where an empty one is fine too, that then needs a word.
+            [ -n "$2" ] || find_problem "$3" ''
+            [ -n "$2$problem" ] || ask_none=1
+        fi
+    fi
+    if [ -n "$ask_none" ]; then
+        kept_check=$3
+        ask_line "${1%. Leave empty for none}. Enter keeps it, none clears it" "$ask_default" check_kept
+        [ "$answer" != none ] || answer=
+    else
+        ask_line "$1" "$ask_default" "$3"
+    fi
+    [ -z "$back" ] || return 0
+    back_keep "$answer"
+    debug "Answer to \"$1\": ${answer:-none}"
+}
+
+# Usage: ask_line QUESTION DEFAULT CHECK. The part of ask that reads the answer.
+ask_line() {
+    ask_shown=${2:+ [$2]}
+    # An earlier web address. The part after ? can be a token.
+    case $2 in https://*\?*) ask_shown=" [${2%%\?*}?...]" ;; esac
+    # The capital letter is the default.
+    case $3:$2 in
+        check_yes:[Yy]*) ask_shown=; set -- "$1 (Y/n)" "$2" "$3" ;;
+        check_yes:*) ask_shown=; set -- "$1 (y/N)" "$2" "$3" ;;
+    esac
     while :; do
-        state_flush
-        # A question from ask_yes already shows its default, as the capital letter.
-        if [ "$3" = check_yes ]; then printf '%s: ' "$1"; else printf '%s%s: ' "$1" "${2:+ [$2]}"; fi >/dev/tty
+        question_gap
+        printf '%s%s: ' "$(question_text "$1")" "$ask_shown" >/dev/tty
         read -r answer </dev/tty || fail "The terminal sent no more input."
+        line_before=
+        if [ "$back_key$answer" = '1$' ]; then
+            answer=
+            back_go
+            [ -z "$back" ] || return 0
+            continue
+        fi
         answer=${answer:-$2}
         case $answer in
             *-----BEGIN*)
@@ -64,7 +237,6 @@ ask() {
         [ -n "$problem" ] || break
         say ERROR "$problem" >&2
     done
-    debug "Answer to \"$1\": ${answer:-none}"
 }
 
 check_yes() {
@@ -76,7 +248,7 @@ check_yes() {
 
 # Usage: ask_yes QUESTION DEFAULT. DEFAULT is y or n, and shown as a capital. $answer becomes 1 for yes or 0 for no.
 ask_yes() {
-    case $2 in y) ask "$1 (Y/n)" y check_yes ;; *) ask "$1 (y/N)" n check_yes ;; esac
+    ask "$1" "$2" check_yes
     case $answer in [Yy]*) answer=1 ;; *) answer=0 ;; esac
 }
 
@@ -111,8 +283,10 @@ check_number() {
 
 # Usage: choose QUESTION DEFAULT ENTRIES [HEADER]. Shows a list where one entry can be chosen. ENTRIES has one entry per
 # line: the value, then an optional text. The value goes into $answer. With a tab behind the value, the row shows only the
-# text behind the tab. HEADER is a line above the rows. A default that is the only entry is used right away.
+# text behind the tab. HEADER is a line above the rows. A default that is the only entry is used right away. The log line
+# has only the first sentence of QUESTION.
 choose() {
+    [ -z "$back" ] || { answer=; return 0; }
     answer=$2
     can_ask || return 0
     choose_values=$(printf '%s\n' "$3" | awk '{ if (!sub(/\t.*/, "")) $0 = $1; print }')
@@ -120,25 +294,48 @@ choose() {
     list_head=${4-}
     tick_count=$(printf '%s\n' "$3" | wc -l | tr -d ' ')
     tick_side=5
-    choose_default=$(printf '%s\n' "$choose_values" | awk -v want="$2" '$0 "" == want { print NR; exit }')
+    choose_default=$(choose_row "$2")
     if [ "$tick_count" -eq 1 ] && [ -n "$choose_default" ]; then
-        log "$1: $answer. There is no other choice."
+        log "${1%%. *}: $answer. There is no other choice."
         return 0
     fi
-    state_flush
-    if tick_start 1; then
-        tick_at=${choose_default:-1}
-        tick_keys "$1" choose_rows
-        answer=$tick_at
-    else
-        tick_at=0
-        tick_side=6
-        tick_look
-        choose_rows
-        ask "$1. Number from 1 to '$tick_count'" "$choose_default" check_number
+    back_name="choose: $1"
+    if back_replay && [ -n "$(choose_row "$back_value")" ]; then
+        answer=$back_value
+        back_keep "$answer"
+        return 0
     fi
+    back_live
+    if back_earlier; then
+        choose_earlier=$(choose_row "$back_value")
+        choose_default=${choose_earlier:-$choose_default}
+    fi
+    while :; do
+        question_gap
+        tick_back=
+        if tick_start "$1" choose_rows; then
+            tick_at=${choose_default:-1}
+            tick_keys "$1" choose_rows
+            answer=$tick_at
+        else
+            tick_at=0
+            tick_side=6
+            tick_look
+            choose_rows
+            ask_line "$1. Number from 1 to '$tick_count'" "$choose_default" check_number
+        fi
+        [ -z "$back" ] || { answer=; return 0; }
+        [ -n "$tick_back" ] || break
+    done
     answer=$(printf '%s\n' "$choose_values" | awk -v at="$answer" 'NR == at')
-    log "$1: $answer"
+    back_keep "$answer"
+    # With "other", the script asks for the value next.
+    [ "$answer" = other ] || log "${1%%. *}: $answer"
+}
+
+# Usage: choose_row VALUE. Prints the number of the row with this value, or nothing.
+choose_row() {
+    printf '%s\n' "$choose_values" | awk -v want="$1" '$0 "" == want { print NR; exit }'
 }
 
 # Prints the rows of choose: numbered when tick_at is 0, or else with a pointer at row tick_at. The default has a mark behind
@@ -298,6 +495,7 @@ table_fit() {
 # The ticked values go into $answer. EDITS, also an empty one, makes it a table of settings. It has the values of the rows that show
 # a setting such as a port. Their box says edit when ticked, and else keep. The box of every other row says on or off.
 tick() {
+    [ -z "$back" ] || { answer=; return 0; }
     tick_on=" $2 "
     tick_settings=${7+1}
     tick_edits=" ${7-} "
@@ -308,15 +506,42 @@ tick() {
     tick_side=$((9 + ${tick_settings:+3}+0))
     choose_default=
     tick_entries=$3
+    tick_ask=
+    if can_ask; then
+        # Without a count such as (1 of 5), as that can change. The kept answer has all rows too: with other rows it is another
+        # question, and a new row then starts with its own default.
+        back_name="tick: ${1%% (*}"
+        tick_offered=$(printf '%s\n' "$tick_values" | tr '\n' ' ')
+        if back_replay && [ "${back_value#*|}" = "$tick_offered" ]; then
+            tick_on=" ${back_value%%|*} "
+        else
+            tick_ask=1
+            back_live
+            if back_earlier; then
+                tick_on=' '
+                for tick_name in $tick_values; do
+                    # Ticked before, or only shown before, or new.
+                    case " ${back_value%%|*} : ${back_value#*|}: $2 " in
+                        *" $tick_name "*:*:*) tick_on="$tick_on$tick_name " ;;
+                        *:*" $tick_name "*:*) ;;
+                        *" $tick_name "*) tick_on="$tick_on$tick_name " ;;
+                    esac
+                done
+            fi
+        fi
+    fi
     while :; do
-        if can_ask; then
-            state_flush
-            if tick_start 2; then
+        if [ -n "$tick_ask" ]; then
+            question_gap
+            tick_back=
+            if tick_start "$1" tick_rows; then
                 tick_at=1
                 tick_keys "$1" tick_rows
             else
                 tick_numbers "$1"
             fi
+            [ -z "$back" ] || { answer=; return 0; }
+            [ -z "$tick_back" ] || continue
         fi
         answer=
         for tick_name in $tick_values; do
@@ -325,8 +550,11 @@ tick() {
         find_problem "$4" "$answer"
         [ -n "$problem" ] || break
         can_ask || fail "$problem"
+        tick_ask=1
+        back_live
         say ERROR "$problem" >&2
     done
+    ! can_ask || back_keep "$answer|$tick_offered"
     ! can_ask || debug "Ticked, on or edit for \"$1\": ${answer:-none}"
 }
 
@@ -340,15 +568,15 @@ tick_look() {
     tick_max=0
 }
 
-# Usage: tick_start HELP_LINES. Lets the script read single keys. Returns 1 when this terminal cannot do that, or is too
-# small for the list with its question and HELP_LINES lines of help. A status line on the last row, as in
+# Usage: tick_start QUESTION ROWS. Lets the script read single keys. Returns 1 when this terminal cannot do that, or is too
+# small for the list with its question and its help lines. ROWS is as in tick_keys. A status line on the last row, as in
 # proxmox/ubuntu-container.sh, takes a row too.
 tick_start() {
     case ${TERM:-dumb} in dumb|unknown) return 1 ;; esac
     tick_tty=$(stty -g </dev/tty 2>/dev/null) || return 1
     tick_look
-    # The rows that are not for the table: the one of the cursor too.
-    tick_other=$((2 + $1 + ${status_pid:+1}+0))
+    # The rows that are not for the table: the empty line, the question, which can wrap, the help lines and the one of the cursor.
+    tick_other=$(((${#1} + 3) / tick_width + 3 + $(tick_help "$2" | wc -l) + ${status_pid:+1}+0))
     [ "${tick_size% *}" -eq 0 ] || [ "$(table_fit "${choose_default:-0}" | wc -l)" -le $((${tick_size% *} - tick_other)) ] || return 1
     [ "${tick_size#* }" -eq 0 ] || [ "${tick_size#* }" -gt 26 ] || return 1
     # The signals end the script through this too, as set in state_start.
@@ -419,22 +647,29 @@ tick_all() {
     tick_on=" $(printf '%s ' $tick_values)"
 }
 
+# Usage: tick_help ROWS. Prints the help lines below the rows, cut to the width so that they never wrap.
+tick_help() {
+    help_back=
+    [ -z "$back_key" ] || help_back='   [$] Back'
+    if [ "$1" = choose_rows ]; then
+        set -- "[Up/Down] Move   [Enter] Accept$help_back"
+    elif [ -z "$tick_settings" ]; then
+        set -- "[Up/Down] Move   [Space] Select   [Enter] Accept$help_back" '[A] Select all   [C] Clear all selection'
+    else
+        set -- "[Up/Down] Move   [Space] Switch   [Enter] Accept$help_back"
+        [ "$tick_edits" = '  ' ] || set -- 'keep uses the value shown. edit asks for another one.' "$1"
+    fi
+    for tick_text in "$@"; do printf '%s%.*s%s\n' "$color_dim" "$tick_width" "$tick_text" "$color_off"; done
+}
+
 # Usage: tick_keys QUESTION ROWS. Call it after tick_start. Reads keys until Enter, and then puts the terminal back. ROWS is
-# the function that prints the rows: tick_rows, or choose_rows for a list where row tick_at is the answer.
+# the function that prints the rows: tick_rows, or choose_rows for a list where row tick_at is the answer. With a way back, $ ends
+# it too, and sets $tick_back.
 tick_keys() {
     tick_esc=$(printf '\033') tick_cr=$(printf '\r') tick_eot=$(printf '\004')
     tick_seq=
     choose_typed=
-    printf '%s\n' "$1" >/dev/tty
-    if [ "$2" = tick_rows ] && [ -n "$tick_settings" ]; then
-        printf '%.*s\n' "$tick_width" '[Up/Down] Move   [Space] Switch   [Enter] Accept'
-        [ "$tick_edits" = '  ' ] || printf '%.*s\n' "$tick_width" 'keep uses the value shown. edit asks for another one.'
-    elif [ "$2" = tick_rows ]; then
-        printf '%.*s\n' "$tick_width" '[Up/Down] Move   [Space] Select   [Enter] Accept' \
-            "$tick_width" '[A] Select all   [C] Clear all selection'
-    else
-        printf '%.*s\n' "$tick_width" '[Up/Down] Move   [Enter] Accept'
-    fi >/dev/tty
+    question_text "$1" >/dev/tty
     tick_up=
     while :; do
         # The window can have another size now, and the table then another number of lines.
@@ -448,7 +683,7 @@ tick_keys() {
             tick_up=$(printf '\033[%sA\r\033[%sM' "$tick_lines" "$tick_lines")
         fi
         # In one go, as a status line can be drawn at the same time.
-        tick_screen=$("$2")
+        tick_screen=$("$2"; tick_help "$2")
         printf '%s%s\n' "$tick_up" "$tick_screen" >/dev/tty
         tick_up=1
         tick_drawn=$tick_width
@@ -468,7 +703,13 @@ tick_keys() {
                 tick_rows:[Cc]) [ -n "$tick_settings" ] || tick_on=' ' ;;
                 choose_rows:[0-9]) choose_jump "$tick_seq" ;;
                 *:"$tick_cr"|*:'
-') tick_restore; trap state_end 0; return 0 ;;
+') tick_restore; trap state_end 0; line_before=; return 0 ;;
+                *:'$')
+                    [ -n "$back_key" ] || { tick_seq=; continue; }
+                    tick_restore; trap state_end 0; line_before=
+                    tick_back=1
+                    back_go
+                    return 0 ;;
                 *:"$tick_eot") fail "The terminal sent no more input." ;;
                 *) tick_seq=; continue ;;
             esac
@@ -501,11 +742,13 @@ check_tick_numbers() {
 tick_numbers() {
     tick_at=0
     tick_look
-    tick_help='Numbers to tick or untick, or all or none. Enter accepts'
-    [ -z "$tick_settings" ] || tick_help='Numbers of the rows to switch. Enter accepts'
+    tick_how='Numbers to tick or untick, or all or none. Enter accepts'
+    [ -z "$tick_settings" ] || tick_how='Numbers of the rows to switch. Enter accepts'
     while :; do
+        question_gap
         tick_rows
-        ask "$1. $tick_help" '' check_tick_numbers
+        ask_line "$1. $tick_how" '' check_tick_numbers
+        [ -z "$back" ] || return 0
         case $answer in
             '') return 0 ;;
             [Aa]*) tick_all ;;
@@ -577,7 +820,7 @@ check_time() {
 
 check_version() {
     printf '%s\n' "$1" | grep -Eq '^(lts/(\*|[a-z]+)|node|v?[0-9]+(\.[0-9]+){0,2})$' ||
-        printf "Not a Node.js version: '%s'. Use a number such as 24, or lts/* for the newest long-term version.\n" "$1"
+        printf "Not a Node.js version: '%s'. Use a number such as 26, or lts/* for the newest long-term version.\n" "$1"
 }
 
 home_of() {

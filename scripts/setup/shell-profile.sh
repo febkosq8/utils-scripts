@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.1'
+version='1.5.0'
 title='Shell profile setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Adds Febkosq8'\''s shell settings to a marked block in the current user'\''s .bashrc, and to .zshrc when asked.'
@@ -121,6 +121,10 @@ main() {
         ! can_ask || ! grep -qs '^# <--Febkosq8 \.zshrc - start-->' "$HOME/.zshrc" || zsh_now=y
         ask_yes "Also set up zsh? It is a shell like Bash that suggests commands as you type" "$zsh_now"
         zsh=$answer
+    elif [ -n "$default_zsh" ]; then
+        from_flag "Set up zsh" --default-zsh yes
+    else
+        from_flag "Set up zsh" --zsh yes
     fi
     if [ -z "$default_zsh" ]; then
         default_zsh=0
@@ -132,6 +136,8 @@ main() {
             ask_yes "Make zsh your default shell? A new login then starts zsh by itself" n
             default_zsh=$answer
         fi
+    else
+        from_flag "Make zsh your default shell" --default-zsh yes
     fi
 
     debug "Set up zsh: $zsh. Make zsh default: $default_zsh."

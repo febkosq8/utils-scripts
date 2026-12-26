@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.1'
+version='1.5.2'
 title='Node.js setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs nvm and Node.js for the current user, and pnpm or PM2 when asked. A marked block in .bashrc and .zshrc loads them.'
@@ -267,23 +267,31 @@ main() {
 
     check_given check_version "$node_version"
     if [ -z "$node_version" ]; then
-        # nvm keeps the version that was asked for in an earlier run here, such as 24 or lts/*.
+        # nvm keeps the version that was asked for in an earlier run here, such as 26 or lts/*.
         version_now=
         ! can_ask || version_now=$(head -n 1 "$HOME/.nvm/alias/default" 2>/dev/null) || :
         [ -z "$(check_version "$version_now")" ] || version_now=
-        ask "Node.js version, such as 24. lts/* is the newest long-term version" "${version_now:-lts/*}" check_version
+        ask "Node.js version, such as 26. lts/* is the newest long-term version" "${version_now:-lts/*}" check_version
         node_version=$answer
+    else
+        from_flag "Node.js version" --node-version "$node_version"
     fi
 
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
 
     export NVM_DIR="$HOME/.nvm"
-    if [ "$bring" -eq 1 ] && [ -s "$NVM_DIR/nvm.sh" ]; then
+    # Without an earlier nvm, there is nothing to bring along and no question.
+    if [ ! -s "$NVM_DIR/nvm.sh" ]; then
+        :
+    elif [ "$bring" -eq 0 ]; then
+        from_flag "Bring your global packages along" --node-skip-global-packages no
+    else
         find_packages
         [ -z "$packages" ] || ask_packages
     fi
     ! systemctl is-enabled --quiet "pm2-$(id -un)" 2>/dev/null || pm2_boot=1
+    pnpm_given=$pnpm pm2_given=$pm2
     # A package that comes along needs no question of its own.
     if can_ask && [ "$bring" -eq 1 ]; then
         if [ -z "$pnpm" ] && brings pnpm; then
@@ -295,8 +303,18 @@ main() {
             log "PM2 is one of your global packages and starts at boot, so it is updated too."
         fi
     fi
-    [ -n "$pnpm" ] || { ask_yes "Also install pnpm? It installs Node.js packages, faster than npm" n; pnpm=$answer; }
-    [ -n "$pm2" ] || { ask_yes "Also install PM2 and start it at boot? It keeps Node.js apps running" n; pm2=$answer; }
+    if [ -n "$pnpm_given" ]; then
+        from_flag "Install pnpm" --pnpm yes
+    elif [ -z "$pnpm" ]; then
+        ask_yes "Also install pnpm? It installs Node.js packages, faster than npm" n
+        pnpm=$answer
+    fi
+    if [ -n "$pm2_given" ]; then
+        from_flag "Install PM2 and start it at boot" --pm2 yes
+    elif [ -z "$pm2" ]; then
+        ask_yes "Also install PM2 and start it at boot? It keeps Node.js apps running" n
+        pm2=$answer
+    fi
     debug "Node.js version: $node_version. pnpm: $pnpm. PM2: $pm2. Bring global packages: $bring."
 
     # PM2 needs sudo at the very end, so its password is asked for now, with the other questions.

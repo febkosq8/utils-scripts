@@ -504,7 +504,7 @@ Each Node.js version has its own global npm packages. So the script shows the on
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--node-version <nodeVersion>` | Installs this Node.js version instead, such as `24`. | Newest LTS |
+| `--node-version <nodeVersion>` | Installs this Node.js version instead, such as `26`. | Newest LTS |
 | `--node-skip-global-packages` | Does not bring your global packages along or update them. | Off |
 | `--pnpm` | Also installs pnpm. | Off |
 | `--pm2` | Also installs PM2 and starts it at boot. Run `pm2 save` after you start your apps. | Off |

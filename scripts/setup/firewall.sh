@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.1'
+version='1.7.0'
 title='Firewall setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on UFW. It blocks incoming traffic, except SSH and the ports you open, on the chosen network interfaces.'
@@ -216,6 +216,8 @@ $(printf 'tailscale0\tNot connected\t-')"
             tick "Network interfaces to allow SSH on" "$suggested" "$table_body" check_interfaces "$table_head"
             interfaces=$answer
         fi
+    else
+        from_flag "Network interfaces to allow SSH on" --firewall-interface "${interfaces# }"
     fi
     # What an earlier run opened is the default of the questions, so Enter closes nothing by surprise.
     rules_now=
@@ -224,6 +226,8 @@ $(printf 'tailscale0\tNot connected\t-')"
         open_now=$(printf '%s\n' "$rules_now" | sed -n "s/.* comment '${ufw_mark}Extra port \([^ ]*\) over .*/\1/p" | sed 's#/tcp$##' | awk '!seen[$0]++' | paste -sd , -)
         ask_kept "Ports to open next to SSH, separated by commas, such as 80,443 or 51820/udp" "$open_now" check_more_ports
         open_ports=$answer
+    else
+        from_flag "Ports to open next to SSH" --firewall-allow-ports "$open_ports"
     fi
     if [ -z "$forward" ]; then
         forward=0
@@ -234,6 +238,8 @@ $(printf 'tailscale0\tNot connected\t-')"
             ask_yes "Let your Tailscale devices reach the main network through this device? Shared networks and an exit node need it" "$forward_now"
             forward=$answer
         fi
+    else
+        from_flag "Let Tailscale devices reach the main network" --firewall-forward-tailscale yes
     fi
     debug "Interfaces: ${interfaces# }. Open ports: ${open_ports:-none}. Forward Tailscale: $forward."
 

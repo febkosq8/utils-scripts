@@ -1,6 +1,6 @@
 """Pipes a script into dash inside a real terminal, as curl | sh does, and types one answer per question.
 Usage: ptyrun.py SCRIPT OUTPUT_FILE ANSWERS_SEPARATED_BY_| [OPTIONS...]
-A checkbox list is a question too: its answer is the raw keys, and Enter is added as for the others.
+A checkbox list is a question too: its answer is the raw keys, and Enter is added as for the others, but not after a $.
 A \\1 in an answer is a pause of over a second.
 The output ends with TTY SAME when the terminal has the settings it had before the script. It has no status line in it, as that
 comes at any moment. OUTPUT_FILE.raw has everything."""
@@ -33,13 +33,17 @@ while time.time() < end:
     new = status.sub(b"", buf[seen:])
     last = new.split(b"\n")[-1]
     asked = last.endswith(b": ") and not last.endswith(b" : ") and not last.startswith(b"[")
-    if (asked or b"[Enter] Accept\r\n" in new) and answers:
+    # A list has its title, and then its keys below the rows. A redraw has no title, so it is not a new question.
+    if (asked or re.search(rb"==>.*\n.*\[Enter\] Accept", new, re.S)) and answers:
         if b"\nState file : " not in buf:
             os.kill(pid, 9)
             buf += b"\nQUESTION BEFORE THE START BLOCK\n"
             break
         seen = len(buf)
-        for number, part in enumerate((answers.pop(0) + "\n").split("\1")):
+        answer = answers.pop(0)
+        # In a list with arrow keys, $ goes back at once. An Enter would then answer the question before.
+        answer += "" if answer.endswith("$") and not asked else "\n"
+        for number, part in enumerate(answer.split("\1")):
             time.sleep(1.3 if number else 0)
             os.write(fd, part.encode())
 else:

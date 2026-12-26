@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.1'
+version='1.5.0'
 title='Docker setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Docker, starts it, and can let a user run it without sudo.'
@@ -108,6 +108,8 @@ main() {
         table_rows 'User|ID|Home' "$(echo none; login_users | grep -vxF -e "$(printf '%s\n' "$members" | tr , '\n')" | user_rows)"
         choose "User who may run Docker without sudo. This gives them root power" none "$table_body" "$table_head"
         [ "$answer" = none ] || user=$answer
+    else
+        from_flag "User who may run Docker without sudo" --user "$user"
     fi
     debug "User for Docker: ${user:-none}."
 
