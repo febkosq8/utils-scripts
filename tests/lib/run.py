@@ -28,9 +28,11 @@ ROOT = os.path.dirname(TESTS)
 SRC = os.path.join(ROOT, "scripts", "setup")
 MARKER = "# ---- cases ----"
 MAC = sys.platform == "darwin"
-# Seconds one script may run, before its part counts as stuck. The container script with all its questions takes about 65 on a busy
-# Mac. A bit more than ptyrun.py waits, so a question that never comes shows the output of that case.
-RUN_TIMEOUT = 130
+# Seconds one script may run, before its part counts as stuck. The container script with every step takes over 130 on a busy Mac.
+# ptyrun.py gives up long before that when nothing new comes, so a question that never comes shows the output of that case.
+RUN_TIMEOUT = 300
+# The copies to the state file: without color, and with it.
+TEE = re.compile(r"\btee (-a |/dev/fd/)")
 GITHUB = "GITHUB_ACTIONS" in os.environ
 
 # The areas of the tests. Each is a job in .github/workflows/tests.yml, with the title below as its name,
@@ -70,7 +72,14 @@ unmet() {
 }
 ok() {
     if eval "$2"; then pass=$((pass+1)); printf 'pass %s\n' "$1" > "$REC"; return; fi
-    bad=$((bad+1)); { printf 'Not met: %s\nOutput:\n' "$(unmet "$2")"; cat "$T/out"; } > "$REC.$bad" 2>&1
+    # GitHub shows only the start of this without a login, so what ptyrun.py says at the end of the output comes first.
+    bad=$((bad+1))
+    {
+        printf 'Not met: %s\n' "$(unmet "$2")"
+        grep -a -e '^TTY CHANGED' -e '^TIMEOUT' "$T/out"
+        echo Output:
+        cat "$T/out"
+    } > "$REC.$bad" 2>&1
     printf 'fail %s\n' "$1" > "$REC"
 }
 """
@@ -248,7 +257,7 @@ def work(head, queue, env, rec, again):
     that tee, and the script that waits for it, then wait forever. Plain pipes do not have this fault.
     """
     cases, stopped = run_part(head, queue, env, rec)
-    if stopped and MAC and stopped[2] and stopped[2][2] not in again and "tee -a " in stopped[1].partition("\n\n")[0]:
+    if stopped and MAC and stopped[2] and stopped[2][2] not in again and TEE.search(stopped[1].partition("\n\n")[0]):
         again.add(stopped[2][2])
         log("WARN", f"{stopped[0]}. A tee waits for a pipe that macOS did not close, so this block runs again.")
         print("\n".join("    | " + l for l in clean(stopped[1])))
@@ -280,6 +289,7 @@ def run_part(head, queue, env, rec):
     with open(rec + ".sh", "w") as f:
         f.write("\n".join(head + body) + "\n")
     cases, block, bad, buf, finished, still, script_run, looked, before, same, expected = [], None, 0, b"", False, "", "", 0, None, 0, ""
+    last_tee_pids, looks_with_same_tees = None, 0
     with open(rec + ".log", "wb") as out:
         p = subprocess.Popen(["bash", rec + ".sh"], stdout=out, stderr=out, stdin=subprocess.DEVNULL, env=env)
         last = heard = time.time()
@@ -296,10 +306,16 @@ def run_part(head, queue, env, rec):
                     looked = now
                     text, pids = running(p.pid)
                     same = same + 1 if pids == before else 0
-                    if same >= 3 and text.splitlines()[-1].find("tee -a ") >= 0:
+                    # A status line starts a new program every second, so the programs then never stay the same. The same tees for
+                    # half a minute count too, but not while a dd waits for an answer.
+                    program_lines = text.splitlines()
+                    tee_pids = {line.split()[0] for line in program_lines if TEE.search(line)}
+                    asking = " dd bs=" in text
+                    looks_with_same_tees = looks_with_same_tees + 1 if tee_pids and tee_pids == last_tee_pids and not asking else 0
+                    if same >= 3 and TEE.search(program_lines[-1]) or looks_with_same_tees >= 7:
                         still = text
                         break
-                    before = pids
+                    before, last_tee_pids = pids, tee_pids
                 if now - heard > RUN_TIMEOUT:
                     still = running(p.pid)[0]
                     break

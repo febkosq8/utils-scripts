@@ -167,6 +167,8 @@ B="$T/root/home/me/.bashrc"
 S="$T/root/home/root/.local/state/febkosq8-utils-scripts"
 NAMEPAT='[0-9]{2}-[A-Z][a-z]{2}-[0-9]{4}_[0-9]{2}-[0-9]{2}-[0-9]{2}_UTC\.log'
 TIMEPAT='[0-9]{2}-[A-Z][a-z]{2}-[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} UTC'
+# How a script prints the time that something took, for grep -E. On a slow computer that is over a minute.
+time_spent='([0-9]+m )?[0-9]+s'
 # Usage: version_of FILE. A script has its version in a variable, a shared file in a comment.
 version_of() { sed -n "s/^version='\(.*\)'$/\1/p; s/^# Version: //p" "$T/scripts/$1"; }
 newest() { ls -t "$1/$2"-[0-9]*.log 2>/dev/null | head -1; }  # Usage: newest DIR SCRIPT. The last state file of this script.
@@ -606,9 +608,9 @@ grep -q 'FEBKOSQ8_STEP=1 sh "$f"' "$T/scripts/ubuntu-container.sh" || b="$b not 
 expect "a script that runs by itself warns to keep the session open, and one that the Proxmox script runs in a new container does not"; ok "warnings for a logged-in user only in a run alone:$b" '[ -z "$b" ]'
 
 #@ ubuntu-container
-reset; pve; run ubuntu-container.sh --defaults $P --no-passwordless-sudo --skip firewall --skip shell-profile; b=; grep -Eo "^=== Stage .* ===   Total time: [0-9]+s$|Step [0-9] of [0-9]: [^.]*\. Total time: [0-9]+s\.$|This stage has nothing to run\.$|There is nothing to ask in this run\.$" "$T/out" | sed "s/^=== Stage \(.*\) ===.*/\1/; s/Step \(.*\)\. Total time.*/\1/" | paste -sd "|" - > "$T/a1"
+reset; pve; run ubuntu-container.sh --defaults $P --no-passwordless-sudo --skip firewall --skip shell-profile; b=; grep -Eo "^=== Stage .* ===   Total time: $time_spent$|Step [0-9] of [0-9]: [^.]*\. Total time: $time_spent\.$|This stage has nothing to run\.$|There is nothing to ask in this run\.$" "$T/out" | sed "s/^=== Stage \(.*\) ===.*/\1/; s/Step \(.*\)\. Total time.*/\1/" | paste -sd "|" - > "$T/a1"
 echo "1 of 7: Checks|2 of 7: Questions|There is nothing to ask in this run.|3 of 7: Create the container|1 of 5: Template|2 of 5: Container 100|3 of 5: Container start|4 of 5: Network|5 of 5: Curl install|4 of 7: System and user|1 of 2: Base-system|2 of 2: Create-user|5 of 7: Network and security|1 of 2: Harden-ssh|2 of 2: Fail2ban|6 of 7: Tools|This stage has nothing to run.|7 of 7: Finish|1 of 5: Login-messages|2 of 5: Quiet-messages|3 of 5: Auto-updates|4 of 5: Full-update|5 of 5: To-do script" > "$T/want"
-[ $rc = 0 ] && diff "$T/want" "$T/a1" >> "$T/out" || b="$b stages,"; [ "$(grep -Ec "Stage [1-7] of 7: .* \([0-9]+s\) finished\. Total time: [0-9]+s\.$" "$T/out")" = 6 ] || b="$b ends,"; [ "$(grep -B12 "is ready at" "$T/out" | grep -Ec "^  ([1-7] [A-Z][a-z ]*|Total) +[0-9]+s$")" = 8 ] || b="$b table,"
+[ $rc = 0 ] && diff "$T/want" "$T/a1" >> "$T/out" || b="$b stages,"; [ "$(grep -Ec "Stage [1-7] of 7: .* \($time_spent\) finished\. Total time: $time_spent\.$" "$T/out")" = 6 ] || b="$b ends,"; [ "$(grep -B12 "is ready at" "$T/out" | grep -Ec "^  ([1-7] [A-Z][a-z ]*|Total) +$time_spent$")" = 8 ] || b="$b table,"
 expect "exit code 0, all 7 stages in order, with a count of only the steps that run when two are skipped, a line for a stage without steps or questions, an end line for the 6 other stages, and a table with 7 times and the total before the ready block, with only the command for the note and the line about state files between them"; ok "container stages:$b" '[ -z "$b" ]'
 
 #@ ubuntu-container
@@ -621,7 +623,7 @@ b=; for f in done failed; do
     [ $f = done ] || touch "$T/flag.fail.firewall.sh"
     typed ubuntu-container.sh '' --defaults $P; n=$(wc -l < "$T/naps"); L=$(newest "$S" ubuntu-container); E=$(printf '\033')
     [ "$rc" = "$([ $f = done ] && echo 0 || echo 1)" ] || b="$b $f: exit code $rc,"
-    grep -Eq "$E\\[40;1H$E\\[2K Stage 5 of 7: Network and security \\([0-9]+s\\) \\| Step 2 of 3: Firewall \\| Total [0-9]+s${E}8" "$T/out.raw" && grep -Eq "$E\\[2K Stage 1 of 7: Checks \\([0-9]+s\\) \\| Total" "$T/out.raw" || b="$b $f: no status line,"
+    grep -Eq "$E\\[40;1H$E\\[2K Stage 5 of 7: Network and security \\($time_spent\\) \\| Step 2 of 3: Firewall \\| Total $time_spent${E}8" "$T/out.raw" && grep -Eq "$E\\[2K Stage 1 of 7: Checks \\($time_spent\\) \\| Total" "$T/out.raw" || b="$b $f: no status line,"
     ! grep -Eq "=== Stage|Step [0-9] of|Stage [0-9] of 7: .*(finished|\\|)" "$T/out" || b="$b $f: stage lines on the screen,"
     grep -q "'Firewall' failed after '\|'Firewall' finished in '" "$T/out" || b="$b $f: no result,"
     # Each stage that started has an empty line before it, on the screen and in the state file. There are never two in a row. So has
@@ -675,7 +677,7 @@ expect "exit code 0 for the three good runs. By default these are on: sudo witho
 #@ ubuntu-container
 # The \1 is a pause, so the status line is drawn while the question waits. Each \2 in $T/a1 is one drawing on the last row.
 reset; pve; E=$(printf '\033'); typed ubuntu-container.sh $'|we\1b|\1\e[B\e[A\1|||||||y||30||||||\1 \1 |\x03' $P --no-passwordless-sudo; L=$(newest "$S" ubuntu-container)
-sed "s/${E}7$E\\[40;1H$E\\[2K Stage 2 of 7: Questions ([0-9]*s) | Total [0-9m ]*s${E}8/$(printf '\002')/g" "$T/out.raw" | tr -d '\r' > "$T/a1"; D=$(printf '\002')
+sed "s/${E}7$E\\[40;1H$E\\[2K Stage 2 of 7: Questions ([0-9m ]*s) | Total [0-9m ]*s${E}8/$(printf '\002')/g" "$T/out.raw" | tr -d '\r' > "$T/a1"; D=$(printf '\002')
 expect "exit code 130, the status line is drawn while a plain question, a list and a checkbox list wait, the answer with a pause in it arrives whole, the lists are redrawn right, and in the end the whole screen scrolls again and the terminal has its old settings. No other guest has a VLAN, so no is the default there, and after a yes the tag is typed and cannot be empty"; ok "ask: container, status line below the questions" '[ $rc = 130 ] && grep -q "==> Use a VLAN for the container? (y/N): " "$T/a1" && grep -q "ERROR.*Give a VLAN tag from 1 to 4094\." "$L" && grep -q "INFO.*VLAN of the container: 30$" "$L" &&grep -Eq "^${D}*==> Host name .*: ${D}*we${D}+b" "$T/a1" && grep -q "Answer to \"Host name\": web (default: ubuntu-[a-z0-9]*)$" "$L" && sed -n "/Ubuntu version of the container$/,/Ubuntu version of the container: /p" "$T/a1" | grep -q "^$D" && sed -n "/Public SSH keys that/,\$p" "$T/a1" | grep -q "^$D" && [ "$(grep -c "$E\[[0-9]*A" "$T/a1")" -ge 4 ] && ! grep -q "$E\[J" "$T/out" && [ "$(tr "\033" "\n" < "$T/out.raw" | grep -E "^\[([0-9]+;[0-9]+)?r" | tail -1 | cut -c1-2)" = "[r" ] && grep -q "TTY SAME" "$T/out" && grep -q "You stopped this with Ctrl-C" "$L"'
 
 #@ ubuntu-container
@@ -1404,10 +1406,18 @@ expect "exit code 0 twice. Tab switches between MB and GB, keeps the digits and 
 
 #@ ubuntu-container
 # Root and password logins go on, then $ leads back from the last question to the first one, and all of it is answered again.
+# "stty size" writes the settings back a bit later here, as the stty of Ubuntu 26.04 does. The status line must not undo a question's.
 R="--id 100 --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512 --swap 0 --vlan 1 --ip dhcp --privileged --start-on-boot --timezone Europe/London --skip shell-profile --skip firewall --skip fail2ban --skip auto-updates"
 answers() { note_args; sed -E 's#/[^ ]*/keys$#KEYS#' "$T/calls"; awk '/^  Container ID /{s=""} /^  [A-Z]/{s=s $0 "\n"} /^==> Create the container/{p=s} END{printf "%s",p}' "$T/a1"; }
 for i in direct back; do
     reset; pve; printf '{"login":"octocat","id":583231,"name":"The Octocat","email":"o@b.c"}' > "$T/flag.profile"
+    fake stty '
+        real_stty=$STORE/tools/stty
+        [ "$1" = size ] || exec "$real_stty" "$@"
+        settings_read=$("$real_stty" -g)
+        "$real_stty" size
+        "$STORE/tools/sleep" 0.2
+        exec "$real_stty" "$settings_read"'
     if [ $i = direct ]; then a='two||y|octocat|y|||n|n|||y'; else a=$'a$b|one|\e[B|y|octocat|y|||n|y| \e[B ||$|$|$|$|$|$|$|$|$|$|$|two|\e[A|||||||n| \e[B ||y'; fi
     typed ubuntu-container.sh "$a" $P $R; one=$rc; tr -d '\r' < "$T/out" > "$T/a1"; answers > "$T/$i"
 done
@@ -1459,7 +1469,7 @@ R="$P --id 100 --hostname a --storage local-lvm --disk 8 --cores 1 --memory 512 
 typed ubuntu-container.sh '||||n' $R --ubuntu 24.04; grep -q "INFO.*The template is already downloaded on .local.\." "$T/out" && ! grep -q "$Q" "$T/out" && grep -q "^  Template  *local:" "$T/out" || b="$b both,"
 typed ubuntu-container.sh $'\e[B|||||n' $R --ubuntu 24.10; tr -d '\r' < "$T/out" | grep -q "^  > local (default)  dir   50 GB / 100 GB (50%)$" && grep -q "INFO.*$Q: usb" "$T/out" && grep -q "^  Template  *usb:" "$T/out" || b="$b asked,"
 typed ubuntu-container.sh $'||||\x03' $R --ubuntu 24.04; c=$rc; L=$(newest "$S" ubuntu-container)
-expect "exit code 130, no container, and a last line that says Ctrl-C, the stage and that nothing was created, and not Failed"; ok "ask: container, Ctrl-C at the last question" '[ $c = 130 ] && ! grep -q "pct create" "$T/calls" && grep -Eq "\[WARN\] \[core\] You stopped this with Ctrl-C after .[0-9]+s., in stage 2 of 7 \(Questions\)\. Nothing was created\.$" "$L" && ! grep -q Failed "$L" "$T/out"'
+expect "exit code 130, no container, and a last line that says Ctrl-C, the stage and that nothing was created, and not Failed"; ok "ask: container, Ctrl-C at the last question" '[ $c = 130 ] && ! grep -q "pct create" "$T/calls" && grep -Eq "\[WARN\] \[core\] You stopped this with Ctrl-C after .$time_spent., in stage 2 of 7 \(Questions\)\. Nothing was created\.$" "$L" && ! grep -q Failed "$L" "$T/out"'
 rm "$T/flag.usb"; typed ubuntu-container.sh '||||n' $R --ubuntu 24.10; grep -q "INFO.*$Q: local. There is no other choice\." "$T/out" && ! grep -q "$Q.\{0,1\}$" "$T/out" || b="$b one,"
 for i in 62914560:nas 52428800:local-lvm; do
     fake pvesm 'case "$*" in *vztmpl) exec "$STORE/bin-pve/pvesm" "$@";; esac; printf "Name Type Status Total Used Available %%\nlocal dir active 104857600 62914560 41943040 60%%\nnas nfs active 262144000 0 '"${i%:*}"' 0%%\nlocal-lvm lvmthin active 104857600 52428800 52428800 50%%\n"'
@@ -1472,4 +1482,4 @@ expect "a template that is on both storages is used from local, one that needs a
 # stops for a while at the last line of the summary.
 reset; pve; fake tee 'while IFS= read -r l; do case $l in "  Extras "*) '"$SLEEP"' 1;; esac; printf "%s\n" "$l"; done | "$STORE/tools/tee" "$@"'; typed ubuntu-container.sh "|||n" $P --id 100 --hostname a --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512 --swap 0 --bridge vmbr0 --vlan 1 --ip dhcp --privileged --start-on-boot --add-febkosq8-public-ssh-keys --passwordless-sudo --timezone Europe/London --skip shell-profile --skip firewall --skip fail2ban --skip auto-updates --ssh-port 22 --ssh-max-login-tries 3 --ssh-block-forwarding --ssh-allow-root-login --ssh-allow-password-login --docker --docker-without-sudo --node --node-version 24 --pnpm --pm2 --cloudflared --git-name a --git-email a@b.c --git-use-github-ssh
 tr -d '\r' < "$T/out" | sed -n 's/.*\[ubuntu-container\] \(.*\) Not asked\.$/\1/p' > "$T/a1"; printf '%s\n' "Container ID: '100', from --id." "Disk size in GB: '8', from --disk." "Script firewall: 'no', from --skip." "Script git: 'yes', from --git-name." "Script node: 'yes', from --node." "SSH port: '22', from --ssh-port." "X11 forwarding: 'no', from --ssh-block-forwarding." "Docker without sudo: 'yes', from --docker-without-sudo." "Node.js version: '24', from --node-version." "Git email: 'a@b.c', from --git-email." > "$T/a2"
-expect "exit code 1 after the answer no, with a warning that says you stopped it and no error, the whole summary is shown before the question, nothing is created, there is no other question, and each question that an option answered has one line that names the option"; ok "ask: container, only the confirm" '[ $rc = 1 ] && grep -xFf "$T/a2" "$T/a1" | cmp - "$T/a2" && [ -z "$(cut -d: -f1 "$T/a1" | sort | uniq -d)" ] && sed "/Create the container/q" "$T/out" | grep -q "^  Extras " && grep -Eq "\[WARN\] \[core\] You stopped this after .[0-9]+s., in stage 2 of 7 \(Questions\)\. Nothing was created\." "$T/out" && ! grep -Eq "Failed|\[ERROR\]" "$T/out" "$(newest "$S" ubuntu-container)" && ! grep -q "pct create" "$T/calls" && [ "$(grep -c "): $" "$T/out")" -le 1 ]'
+expect "exit code 1 after the answer no, with a warning that says you stopped it and no error, the whole summary is shown before the question, nothing is created, there is no other question, and each question that an option answered has one line that names the option"; ok "ask: container, only the confirm" '[ $rc = 1 ] && grep -xFf "$T/a2" "$T/a1" | cmp - "$T/a2" && [ -z "$(cut -d: -f1 "$T/a1" | sort | uniq -d)" ] && sed "/Create the container/q" "$T/out" | grep -q "^  Extras " && grep -Eq "\[WARN\] \[core\] You stopped this after .$time_spent., in stage 2 of 7 \(Questions\)\. Nothing was created\." "$T/out" && ! grep -Eq "Failed|\[ERROR\]" "$T/out" "$(newest "$S" ubuntu-container)" && ! grep -q "pct create" "$T/calls" && [ "$(grep -c "): $" "$T/out")" -le 1 ]'

@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.16.0'
+version='1.16.1'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
@@ -1550,7 +1550,7 @@ stage_say() {
 status_size() {
     case ${TERM:-dumb} in dumb) return 1 ;; esac
     if [ "$state_copying" -eq 1 ]; then [ -t 3 ]; else [ -t 1 ]; fi || return 1
-    status_size=$( (stty size </dev/tty) 2>/dev/null) || return 1
+    status_size=$(tty_size) || return 1
     status_rows=${status_size% *} status_cols=${status_size#* }
     [ "$status_rows" -ge 10 ] && [ "$status_cols" -ge 40 ]
 }

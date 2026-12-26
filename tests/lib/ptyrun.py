@@ -3,7 +3,8 @@ Usage: ptyrun.py SCRIPT OUTPUT_FILE ANSWERS_SEPARATED_BY_| [OPTIONS...]
 A checkbox list is a question too: its answer is the raw keys, and Enter is added as for the others. No Enter comes after an answer
 that is only a $, or after a $ at the end of the keys for a list, as that goes back at once.
 A \\1 in an answer is a pause of over a second.
-The output ends with TTY SAME when the terminal has the settings it had before the script. It has no status line and no
+The output ends with TTY SAME when the terminal has the settings it had before the script, or else with a TTY CHANGED line for
+each setting that differs. With neither, the end of the output did not arrive. The output has no status line and no
 spinner in it, as those come at any moment. OUTPUT_FILE.raw has everything."""
 import fcntl, os, pty, re, select, signal, struct, sys, termios, time
 script, out, answers, opts = sys.argv[1], sys.argv[2], sys.argv[3].split("|"), sys.argv[4:]
@@ -13,10 +14,19 @@ if pid == 0:
     os.environ.setdefault("TERM", "xterm")
     # A test started in the background ignores Ctrl-C, and a shell cannot undo that.
     signal.signal(signal.SIGINT, signal.SIG_DFL)
-    # The system sets pendin by itself, so it does not count.
-    run = ('trap : INT; look() { stty -a | sed "s/-*pendin//"; }; a=$(look); cat "$0" | dash -s -- "$@"; rc=$?; '
-           '[ "$a" != "$(look)" ] || echo TTY SAME; exit $rc')
-    os.execvp("bash", ["bash", "-c", run, script, *opts])
+    # One setting per line, such as eol=<undef> or -echo. The system sets pendin by itself, so it does not count.
+    run_and_compare = r'''
+        trap : INT
+        list_settings() { stty -a | sed "s/ = /=/g" | tr -s " ;\t" "\n" | grep -vx -e "-*pendin"; }
+        settings_before=$(list_settings)
+        cat "$0" | dash -s -- "$@"
+        exit_code=$?
+        settings_after=$(list_settings)
+        [ "$settings_before" != "$settings_after" ] || echo TTY SAME
+        grep -vxFe "$settings_after" <<< "$settings_before" | sed "s/^/TTY CHANGED, before: /"
+        grep -vxFe "$settings_before" <<< "$settings_after" | sed "s/^/TTY CHANGED, after: /"
+        exit $exit_code'''
+    os.execvp("bash", ["bash", "-c", run_and_compare, script, *opts])
 # What ubuntu-container.sh writes for its status line: the line itself, the start and the end.
 status = re.compile(rb"\x1b7\x1b\[\d+;1H\x1b\[2K(?:[^\x1b]|\x1b\[[\d;]*m)*\x1b8|\x1bD\x1b7\x1b\[1;\d+r\x1b8\x1b\[A|\x1b7\x1b\[r\x1b8\x1b\[J")
 # What busy_start in questions.sh draws, and how it clears that.
@@ -25,8 +35,11 @@ def clean(text):
     return busy.sub(b"", status.sub(b"", text))
 # A question with a size draws its line again after each key. That is not a new question.
 again = re.compile(rb"\r\x1b\[K(?:\x1b\[\d+m)*==>[^\n]*\n?")
-buf, seen, end = b"", 0, time.time() + 120
-while time.time() < end:
+# Only the time without anything new counts, so a slow computer does not fail a script that goes on. A status line or a spinner is not
+# new, as it also turns when the script is stuck.
+QUIET_LIMIT = 90
+buf, seen, last_news = b"", 0, time.time()
+while time.time() - last_news < QUIET_LIMIT:
     if not select.select([fd], [], [], 0.5)[0]:
         continue
     try:
@@ -36,6 +49,8 @@ while time.time() < end:
     if not data:
         break
     buf += data
+    if clean(data):
+        last_news = time.time()
     # A question ends with ": " and no new line. A half-read line of the start block ends with " : ".
     new = clean(again.sub(b"", buf[seen:]))
     last = new.split(b"\n")[-1]

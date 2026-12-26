@@ -2,7 +2,7 @@
 # Questions, lists to choose from, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.11.1
+# Version: 1.11.2
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
@@ -16,6 +16,19 @@ not_asked() {
     [ "$defaults" -eq 0 ] || not_asked_why='because of --defaults'
     debug "Not asked, $not_asked_why: \"$1\" Used: ${2:-$none_text}"
 }
+
+# Prints the rows and the columns of the terminal. Never use "stty size" for this: the stty of Ubuntu 26.04 also writes back the settings
+# it has just read, and a status line or a spinner would then undo what a question sets at the same time. With -a it only reads.
+tty_size() (
+    tty_text=$(LC_ALL=C stty -a </dev/tty) || exit 1
+    case $tty_text in
+        *'rows '*'columns '*) tty_rows=${tty_text#*rows } tty_cols=${tty_text#*columns } ;;
+        # BSD and macOS have the number first.
+        *' rows; '*' columns;'*) tty_rows=${tty_text%% rows;*} tty_cols=${tty_text%% columns;*}; tty_rows=${tty_rows##* } tty_cols=${tty_cols##* } ;;
+        *) exit 1 ;;
+    esac
+    printf '%s %s\n' "${tty_rows%%;*}" "${tty_cols%%;*}"
+) 2>/dev/null
 
 # Usage: find_problem CHECK VALUE. CHECK is a function that prints what is wrong with VALUE, or nothing.
 # The text goes into $problem. Options and questions share the CHECK functions.
@@ -55,7 +68,7 @@ busy_loop() {
     busy_on=1 busy_naps=0
     trap 'busy_on=' USR1
     busy_text=$1
-    busy_width=$(stty size </dev/tty) || busy_width=
+    busy_width=$(tty_size) || busy_width=
     busy_width=${busy_width#* }
     [ "${busy_width:-0}" -gt 3 ] || busy_width=80
     set -- '|' / - "\\"
@@ -798,7 +811,7 @@ tick() {
 
 # Sets $tick_size to the rows and columns of the terminal, and $tick_width to the columns that a table can use.
 tick_look() {
-    tick_size=$(stty size </dev/tty 2>/dev/null) || tick_size='0 0'
+    tick_size=$(tty_size) || tick_size='0 0'
     tick_width=${tick_size#* }
     # Some terminals, such as serial ones, report a size of 0.
     [ "${tick_width:-0}" -gt 26 ] || tick_width=80
