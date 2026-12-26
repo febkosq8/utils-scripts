@@ -77,7 +77,7 @@ The script never changes a container that already exists. If the setup stops hal
 | `--swap <sizeInMb>` | Swap. Use `0` for none. | `1024` MB |
 | `--bridge <bridgeName>` | The network bridge. | `vmbr0`, or else the first one |
 | `--vlan <vlanTag>` | The VLAN tag. | `<none>` |
-| `--ip dhcp` or `--ip <address>/<bits>` | The address, such as `192.168.1.50/24`. | `dhcp` |
+| `--ip dhcp` or `--ip <address>[/<bits>]` | The address, such as `192.168.1.50/24`. Without the bits, `/24` is used. | `dhcp` |
 | `--gateway <gatewayAddress>` | The gateway. | `<none>`, required with a fixed address |
 | `--dns <dnsAddress>` | The DNS server, such as `1.1.1.1`. | Same as the host |
 | `--privileged` | Makes a privileged container. | Off |

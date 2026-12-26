@@ -1064,6 +1064,17 @@ expect "exit code 0, and container 120 is made with the given address, gateway a
 expect "exit code 0, the container gets 2 keys with no repeats, the address is read once, create-user copies the keys of root, and the note has the address in the command, and in the details as a link with its quotes escaped"; ok "container address keys: passed on, once each, quoted in the note" '[ $rc = 0 ] && [ "$(wc -l < "$T/ctkeys")" -eq 2 ] && [ "$(grep -cxF "$U" "$T/calls")" = 1 ] && grep -q "create-user.sh --defaults --user me --add-user-public-ssh-keys root --passwordless-sudo$" "$T/calls" && grep -A1 -xF -e "<--add-url-public-ssh-keys>" "$T/a1" | grep -qxF "<$U>" && E="https://keys.example/k?a=1&amp;b=" q=$(printf "\047") && grep -qF "<a href=\"https://github.com/some-name.keys\">github.com/some-name</a> (1), <a href=\"$E&#39;2&#39;\">$E${q}2$q</a> (" "$T/rows"'
 
 #@ ubuntu-container
+reset; pve; b=; no="INFO.*No '/bits' given, so this uses '192.0.2.6/24'\.$"
+for i in 192.0.2.6/ 192.0.2.6/33 192.0.2.256; do run ubuntu-container.sh --defaults $P --ip $i --gateway 192.0.2.1; [ $rc = 1 ] && grep -qF "Not a valid address: '$i'" "$T/out" || b="$b $i,"; done
+run ubuntu-container.sh --defaults $P --ip 192.0.2.6 --gateway 192.0.2.6; [ $rc = 1 ] && grep -q "gateway cannot be the address" "$T/out" || b="$b own gateway,"
+typed ubuntu-container.sh '192.0.2.6|$||192.0.2.6|192.0.2.1||||n' $P --id 100 --hostname a --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512 --swap 0 --bridge vmbr0 --vlan 1 --privileged --start-on-boot --passwordless-sudo --timezone Europe/London --skip harden-ssh --skip shell-profile --skip firewall --skip fail2ban --skip auto-updates
+tr -d '\r' < "$T/out" > "$T/a1"; [ "$(grep -c "$no" "$T/a1")" = 1 ] && grep -q "or dhcp \[192.0.2.6/24\]: " "$T/a1" && grep -q "gateway cannot be the address" "$T/a1" && grep -q "192.0.2.6/24, gateway 192.0.2.1$" "$T/a1" || b="$b question,"
+! grep -q "pct create" "$T/calls" || b="$b created,"
+run ubuntu-container.sh --defaults $P --ip 192.0.2.6 --gateway 192.0.2.1; grep -q "$no" "$T/out" && grep -q "pct create .*ip=192.0.2.6/24,gw=192.0.2.1" "$T/calls" || b="$b option,"
+: > "$T/calls"; run ubuntu-container.sh --defaults $P --ip 192.0.2.6/28 --gateway 192.0.2.1; ! grep -q "No '/bits'" "$T/out" && grep -q "pct create .*ip=192.0.2.6/28,gw=192.0.2.1" "$T/calls" || b="$b bits,"
+expect "a plain address gets /24 with one line that says so, as an option and as an answer, also after going back to the question. Given bits stay, and bad bits, a bad address and the own address as the gateway are refused"; ok "container plain address gets /24:$b" '[ -z "$b" ]'
+
+#@ ubuntu-container
 reset; pve; mkdir "$T/k s"; cp "$T/hostkey.pub" "$T/k s/it's.pub"
 run ubuntu-container.sh --defaults --user me --add-file-public-ssh-keys "$T/k s/it's.pub" --git-name "O'Neil \`B\` \$X 5%41" --git-email a@b.c --docker --pm2 --skip fail2ban --ssh-port 2222 --passwordless-sudo --state-dir "$T/c <&s"
 note_rows; meta() { sed -n '/^Main script:/,/^Shared files:/p' "$T/rows" | sed -E "s/^Run started: $TIMEPAT$/Run started: TIME/; s/^Setup took: ([0-9]+m )?[0-9]+s$/Setup took: TIME/"; }

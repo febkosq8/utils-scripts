@@ -131,9 +131,9 @@
         {
           "flag": "--ip",
           "type": "string",
-          "valueName": "dhcp|<address>/<bits>",
+          "valueName": "dhcp|<address>[/<bits>]",
           "group": "Container",
-          "description": "The address: dhcp, or a fixed address such as 192.168.1.50/24.",
+          "description": "The address: dhcp, or a fixed address such as 192.168.1.50/24. Without the bits, /24 is used.",
           "default": "dhcp",
           "example": "192.168.1.50/24"
         },

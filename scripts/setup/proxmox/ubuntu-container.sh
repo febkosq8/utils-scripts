@@ -6,14 +6,14 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.11.0'
+version='1.11.1'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
 usage='ubuntu-container.sh --user <userName> [--id <containerId>] [--hostname <hostName>] [--ubuntu <ubuntuVersion>]
   [--template-storage <templateStorageName>] [--storage <diskStorageName>]
   [--disk <sizeInGb>] [--cores <coreCount>] [--memory <sizeInMb>] [--swap <sizeInMb>]
-  [--bridge <bridgeName>] [--vlan <vlanTag>] [--ip dhcp|<address>/<bits>] [--gateway <gatewayAddress>]
+  [--bridge <bridgeName>] [--vlan <vlanTag>] [--ip dhcp|<address>[/<bits>]] [--gateway <gatewayAddress>]
   [--dns <dnsAddress>] [--privileged] [--start-on-boot|--no-start-on-boot]
   [--github-user <githubNameOrUrl>] [--add-file-public-ssh-keys <pathToPublicKeys>] [--add-github-user-public-ssh-keys]
   [--add-url-public-ssh-keys <urlToPublicKeys>] [--add-febkosq8-public-ssh-keys]
@@ -29,6 +29,7 @@ usage='ubuntu-container.sh --user <userName> [--id <containerId>] [--hostname <h
   [--cloudflared] [--zsh|--no-zsh]
   [--git] [--git-name <gitName>] [--git-email <gitEmail>] [--git-add-private-gpg-key <pathToPrivateGpgKey>]
   [--git-use-github-ssh|--no-git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
+  --ip uses /24 when the bits are left out.
   --add-febkosq8-public-ssh-keys lets Febkosq8 log in as the user, with the SSH keys Febkosq8 owns.'
 
 base_url='https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup'
@@ -196,9 +197,24 @@ check_vlan() {
 check_ip() {
     if [ "$1" = dhcp ]; then
         [ -z "$gateway" ] || echo "A gateway needs a fixed address, such as 192.168.1.50/24, not dhcp."
-    elif ! is_ipv4 "${1%/*}" || ! in_range "${1##*/}" 1 32; then
-        printf "Not a valid address: '%s'. Use <address>/<bits>, such as 192.168.1.50/24, or dhcp.\n" "$1"
+    elif ! is_ipv4 "$1" && { ! is_ipv4 "${1%/*}" || ! in_range "${1##*/}" 1 32; }; then
+        printf "Not a valid address: '%s'. Use <address>[/<bits>], such as 192.168.1.50, or dhcp. Without the bits, /24 is used.\n" "$1"
     fi
+}
+
+# Usage: ip_with_bits ADDRESS. Sets $answer to it, with /24 behind a plain address. Call it after check_ip.
+ip_with_bits() {
+    answer=$1
+    case $1 in
+        ''|dhcp|*/*) ;;
+        *) answer=$1/24; log "No '/bits' given, so this uses '$answer'." ;;
+    esac
+}
+
+# Usage: ip_line QUESTION DEFAULT CHECK. The part of ask that reads the answer, so that going back shows it with the bits.
+ip_line() {
+    ask_line "$@"
+    ip_with_bits "$answer"
 }
 
 check_gateway() {
@@ -2030,6 +2046,7 @@ main() {
     check_given check_bridge "$bridge"
     check_given check_vlan "$vlan"
     check_given check_ip "$ip"
+    ip_with_bits "$ip"; ip=$answer
     check_given check_gateway "$gateway"
     check_given check_user "$user"
     check_given check_skip "${skip# }"
@@ -2119,7 +2136,7 @@ ask_questions() {
     given "Swap in MB" --swap "$swap" || { ask_size "Swap of the container in MB. 0 for none" 1024 check_swap; swap=$answer; }
     given "Network bridge" --bridge "$bridge" || { busy_start 'Looking at the network bridges...'; table_rows 'Bridge|Address|Used by' "$(bridge_rows)"; busy_stop; choose_table "Network bridge that connects the container" "$(pick_default "$bridges" vmbr0)" "$table_body" "$table_head"; bridge=$answer; }
     given "VLAN" --vlan "$vlan" || { ask_vlan; vlan=$answer; }
-    given "IP address" --ip "$ip" || { ask "IP address as <address>/<bits>, or dhcp" dhcp check_ip; ip=$answer; }
+    given "IP address" --ip "$ip" || { ask_with=ip_line; ask "IP address, such as 192.168.1.50, or dhcp" dhcp check_ip; ask_with='' ip=$answer; }
     [ "$ip" = dhcp ] || given "Gateway address" --gateway "$gateway" || { ask "Gateway address" '' check_gateway; gateway=$answer; }
     given "Privileged container" --privileged "${privileged:+yes}" || { ask_yes "Make the container privileged? Root inside is then root on this host" n; privileged=$answer; }
     given "Start when Proxmox starts" "$(flag_of start-on-boot "$onboot")" "$(yes_no "$onboot")" || { ask_yes "Start the container when Proxmox starts?" y; onboot=$answer; }
