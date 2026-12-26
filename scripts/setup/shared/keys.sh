@@ -2,7 +2,7 @@
 # Reads SSH keys and names from GitHub, the web and this machine. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.8.0
+# Version: 1.9.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Usage: github_name VALUE. Prints the account name in a name or github.com address, or nothing if it is neither.
@@ -73,15 +73,23 @@ github_profile_once() {
 }
 
 # Asks if a GitHub profile fills in the name and email for Git, and which one, until one is read and agreed to or the answer is
-# empty. The account goes into $github_user. This adds no SSH keys. Usage: ask_github_profile [ACCOUNT]. With an ACCOUNT, yes is the
-# default, and so is that name.
+# empty. The account goes into $github_user. This adds no SSH keys. Usage: ask_github_profile [ACCOUNT [ROWS]]. With an ACCOUNT, yes is
+# the default, and so is that name. With ROWS, the name is picked from a table. Each row has an account, a tab and its SSH key files.
 ask_github_profile() {
     github_default=${1-}
     if [ -n "$github_default" ]; then ask_yes "Import from your GitHub profile?" y; else ask_yes "Import from your GitHub profile?" n; fi
     [ "$answer" -eq 1 ] || return 0
     while :; do
         back_mark=$back_done
-        ask "GitHub username" "$github_default" check_github
+        answer=other
+        if [ -n "${2-}" ]; then
+            table_rows 'GitHub user|SSH key file' "$2
+Other	-"
+            choose "GitHub profile to import" "$github_default" "$(row_values)" "$table_head"
+            # Other is for a name that is not in the table.
+            github_default=
+        fi
+        [ "$answer" != other ] || ask "GitHub username" "$github_default" check_github
         [ -n "$answer" ] || return 0
         # A name that does not work or is refused is not offered again, and an empty answer then ends this.
         github_default=
@@ -451,13 +459,13 @@ private_keys_check() {
     fi
 }
 
-# Looks for private keys in the ~/.ssh of root and of each login user. Prints the path, the public key and a note of each
-# key, with tabs between them. It needs a shell of its own too.
+# Usage: private_keys_find [USER]. Looks for private keys in the ~/.ssh of USER, or else of root and each login user. Prints the path,
+# the public key and a note of each key, with tabs between them. It needs a shell of its own too.
 private_keys_find() {
     key_dir=$(mktemp -d)
     trap 'rm -rf "$key_dir"' 0
     trap_signals
-    for key_user in root $(login_users | grep -vx root); do
+    for key_user in ${1:-root $(login_users | grep -vx root)}; do
         key_home=$(home_of "$key_user")
         # A link could lead to the keys of someone else.
         [ -n "$key_home" ] && [ ! -L "$key_home/.ssh" ] || continue

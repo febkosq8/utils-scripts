@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.14.0'
+version='1.15.0'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
@@ -1120,48 +1120,124 @@ git_github_user() {
     ) 2>/dev/null </dev/null | head -n 1
 }
 
-# Asks GitHub whose SSH keys root has. Sets $github_found to the GitHub user, or to nothing.
+# Usage: ssh_github COMMAND FILE. Gives COMMAND, such as show_read or exec, the command that asks GitHub whose private SSH key FILE is.
+# ssh tries only this key, as a config file could name others. It asks nothing, leaves nothing in known_hosts, and uses no agent, as
+# that can have the keys of another machine. With no shared connection, nothing stays open.
+# shortcut: ssh gives a % in the file name a meaning of its own, so such a key gets no answer. Give ssh a link to it if someone has one.
+ssh_github() {
+    "$1" timeout 10 ssh -F none -i "$2" -o IdentitiesOnly=yes -T -n -a -x -S none -o BatchMode=yes -o ConnectTimeout=5 \
+        -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null -o IdentityAgent=none -o LogLevel=ERROR git@github.com
+}
+
+# Usage: github_keys_ask PATHS. Asks GitHub about each private SSH key of PATHS, one per line, all at the same time. Prints the path, the
+# GitHub user or nothing, and the result of each, with tabs between them. It needs a shell of its own.
+github_keys_ask() {
+    reply_dir=$(mktemp -d)
+    reply_pids=
+    # shellcheck disable=SC2086 # One word for each process.
+    trap 'kill $reply_pids 2>/dev/null || :; rm -rf "$reply_dir"' 0
+    trap_signals
+    reply_no=0
+    while IFS= read -r key_path; do
+        reply_no=$((reply_no + 1))
+        # With exec, the kill above reaches timeout, which passes it on to ssh. The pipes to the state file must not stay open there.
+        ssh_github exec "$key_path" >"$reply_dir/$reply_no" 2>&1 </dev/null 3>&- 4>&- &
+        reply_pids="$reply_pids $!"
+    done <<EOF
+$1
+EOF
+    # GitHub gives no shell, so ssh always fails here. The answer is in its text.
+    wait
+    reply_pids='' reply_no=0
+    while IFS= read -r key_path; do
+        reply_no=$((reply_no + 1))
+        reply=$(cat "$reply_dir/$reply_no")
+        # The name of a deploy key has a slash in it, so it does not count.
+        reply_user=$(github_name "$(printf '%s\n' "$reply" | sed -n 's/^Hi \([A-Za-z0-9-]*\)! .*/\1/p' | head -n 1)")
+        case $reply_user:$reply in
+            :*'Hi '*/*'!'*) reply='a deploy key of a repository' ;;
+            :*'UNPROTECTED PRIVATE KEY'*) reply='not used by ssh because other users can read the file' ;;
+            :*'Permission denied'*) reply='not known to GitHub' ;;
+            :*) reply='no answer from GitHub' ;;
+            *) reply="GitHub user '$reply_user'" ;;
+        esac
+        printf '%s\t%s\t%s\n' "$key_path" "$reply_user" "$reply"
+    done <<EOF
+$1
+EOF
+}
+
+# Asks GitHub whose private SSH keys root has. Sets $github_found to the first GitHub user, or to nothing. $github_rows gets a row for
+# each GitHub user, with a tab and the key files, and $github_none a line that says why there is none.
 ssh_github_user() {
-    github_found=
+    github_found='' github_rows='' github_none='' github_said='' github_ask=''
     command -v ssh >/dev/null 2>&1 || { debug "There is no ssh on $this_host, so GitHub is not asked whose SSH keys root has."; return 0; }
-    # Only the names of the files are looked at. ssh uses these keys, or the ones that the config names.
-    if [ -z "$(find "$(home_of root)/.ssh/" \( -name 'id_*' ! -name '*.pub' -o -name config \) 2>/dev/null)" ]; then
-        debug "Root has no SSH key for ssh to use, so GitHub is not asked."
+    busy_start 'Looking for SSH keys of root...'
+    github_keys=$(private_keys_find root)
+    busy_stop
+    if [ -z "$github_keys" ]; then
+        debug "Root has no private SSH key in its .ssh folder, so GitHub is not asked."
         return 0
     fi
-    # It asks nothing, leaves nothing in known_hosts, and uses no agent, as that can have the keys of another machine. With no shared
-    # connection, nothing stays open. A wrong answer does no harm, as the user confirms the profile.
-    set -- timeout 10 ssh -T -n -a -x -S none -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new \
-        -o UserKnownHostsFile=/dev/null -o IdentityAgent=none -o LogLevel=ERROR git@github.com
-    debug "Asking GitHub which account the SSH keys of root on $this_host belong to."
-    show_read "$@"
-    busy_start 'Asking GitHub whose SSH keys these are...'
-    # GitHub gives no shell, so ssh always fails here. The answer is in its text.
-    reply=$(cd / && gpg_as root "$@" 2>&1 </dev/null) || :
-    busy_stop
-    # The name of a deploy key has a slash in it, so it does not count.
-    github_found=$(github_name "$(printf '%s\n' "$reply" | sed -n 's/^Hi \([A-Za-z0-9-]*\)! .*/\1/p' | head -n 1)")
-    case $github_found:$reply in
-        :*'Hi '*/*'!'*) debug "The SSH key of root is a deploy key of a repository, so it gives no GitHub user." ;;
-        :*'Permission denied'*) debug "GitHub refused root: it does not know the SSH key, or the key needs a passphrase." ;;
-        :*) debug "No answer from GitHub for root." ;;
-        *) debug "GitHub knows the SSH key of root as '$github_found'." ;;
-    esac
+    while IFS= read -r key_path; do
+        case $key_path in
+            *'has a passphrase')
+                github_said="$github_said${key_path%%"$back_tab"*}$back_tab${back_tab}not asked because of its passphrase$back_nl" ;;
+            *) github_ask="$github_ask${github_ask:+$back_nl}${key_path%%"$back_tab"*}" ;;
+        esac
+    done <<EOF
+$github_keys
+EOF
+    if [ -n "$github_ask" ]; then
+        debug "Asking GitHub which account each private SSH key of root on $this_host belongs to, all at the same time."
+        while IFS= read -r key_path; do ssh_github show_read "$key_path"; done <<EOF
+$github_ask
+EOF
+        busy_start 'Asking GitHub whose SSH keys these are...'
+        github_said=$github_said$(github_keys_ask "$github_ask")
+        busy_stop
+    fi
+    github_said=${github_said%"$back_nl"}
+    while IFS= read -r key_path; do
+        debug "SSH key '${key_path%%"$back_tab"*}' of root: ${key_path##*"$back_tab"}."
+    done <<EOF
+$github_said
+EOF
+    github_rows=$(printf '%s\n' "$github_said" | awk -F '\t' '
+        $2 == "" { next }
+        !($2 in files) { user[++n] = $2; files[$2] = $1; next }
+        { files[$2] = files[$2] ", " $1 }
+        END { for (i = 1; i <= n; i++) print user[i] "\t" files[user[i]] }')
+    github_found=${github_rows%%"$back_tab"*}
+    [ -n "$github_found" ] ||
+        github_none="GitHub gave no user name for the private SSH keys of root on $this_host: $(printf '%s\n' "$github_said" | awk -F '\t' '
+            !($3 in count) { why[++n] = $3 }
+            { count[$3]++ }
+            END { for (i = 1; i <= n; i++) printf "%s\047%d\047 %s", (i > 1 ? ", " : ""), count[why[i]], why[i] }')."
 }
 
 # Looks for the GitHub user name of root, as the default for the import. Sets $github_found to it, or to nothing, and
-# $github_found_text to where it is from. It never reads a token or a private key itself. Only ssh uses the keys.
+# $github_found_text to where it is from. $github_rows stays only when there are several to pick from. It never reads a token.
 find_github_user() {
     ssh_github_user
-    github_found_text="Found GitHub user '$github_found', as GitHub knows the SSH key of root on $this_host."
-    [ -z "$github_found" ] || return 0
+    case $github_rows in
+        *"$back_nl"*)
+            github_found_text="Found '$(printf '%s\n' "$github_rows" | wc -l | tr -d ' ')' GitHub users, as GitHub knows several SSH keys of root on $this_host."
+            return 0 ;;
+        ?*)
+            value=$(printf '%s\n' "${github_rows#*"$back_tab"}" | sed "s/, /', '/g")
+            github_found_text="Found GitHub user '$github_found', as GitHub knows the SSH key of root on $this_host: '$value'."
+            github_rows=
+            return 0 ;;
+    esac
     github_found=$(github_name "$(git_github_user)")
     github_found_text="Found GitHub user '$github_found' in the Git settings of root on $this_host."
     debug "Next place, the Git settings of root: found $(quoted "$github_found")."
 }
 
-# Says where the default for the import is from.
+# Says where the default for the import is from, and why no SSH key gave one.
 github_found_show() {
+    [ -z "$github_none" ] || log "$github_none"
     [ -z "$github_found" ] || log "$github_found_text"
 }
 
@@ -2578,7 +2654,7 @@ ask_questions() {
                 [ -n "${github_found+set}" ] || find_github_user
                 github_found_show
                 ask_show=github_found_show
-                ask_github_profile "$github_found"
+                ask_github_profile "$github_found" "$github_rows"
             fi
         fi
         user_default=$(printf '%s\n' "$github_user" | tr '[:upper:]' '[:lower:]')

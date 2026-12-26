@@ -1242,14 +1242,37 @@ imports() { tr -d '\r' < "$T/out" | grep -Eo "Found GitHub user .*|Import from y
 logged() { grep -q "DEBUG.*$1" "$(newest "${2:-$S}" ubuntu-container)" || b="$b no $1,"; }; M="$T/root/home/me/.local/state/febkosq8-utils-scripts"
 Q="Import from your GitHub profile?"; E="GitHub username [octocat]: |Use GitHub profile 'octocat'"; hi="! You've successfully authenticated, but GitHub does not provide shell access."
 fake timeout 'shift; exec "$@"'; fake ssh 'echo "ssh $*" >> "$TD/calls"; cat "$TD/reply" >&2; exit 1'; echo "Hi octocat$hi" > "$T/reply"; : > "$T/calls"
-SUDO_USER=me typed ubuntu-container.sh $'|\x03' $R; [ "$(imports)" = "$Q (y/N): " ] && ! grep -q "^ssh " "$T/calls" || b="$b no key, nothing found,"; logged "Root has no SSH key" "$M"; logged "Git settings of root: found <none>" "$M"
-: > "$H/.ssh/id_ed25519"; HOME=$H git config --global user.email 1+octocat@users.noreply.github.com; A="Found GitHub user 'octocat' in the Git settings of root on host 'proxmox'."
-echo "Hi some-name/repo$hi" > "$T/reply"; typed ubuntu-container.sh $'||\x03' $R; [ "$(imports)" = "$A|$Q (Y/n): |$E" ] || b="$b deploy key, then Git settings,"; logged "root is a deploy key"
+SUDO_USER=me typed ubuntu-container.sh $'|\x03' $R; [ "$(imports)" = "$Q (y/N): " ] && ! grep -q "^ssh " "$T/calls" || b="$b no key, nothing found,"; logged "Root has no private SSH key" "$M"; logged "Git settings of root: found <none>" "$M"
+cp "$T/hostkey" "$H/.ssh/github"; HOME=$H git config --global user.email 1+octocat@users.noreply.github.com; A="Found GitHub user 'octocat' in the Git settings of root on host 'proxmox'."
+echo "Hi some-name/repo$hi" > "$T/reply"; typed ubuntu-container.sh $'||\x03' $R; [ "$(imports)" = "$A|$Q (Y/n): |$E" ] || b="$b deploy key, then Git settings,"; logged "github' of root: a deploy key"
 # SSH wins over the Git settings. After a no, no is the default when going back, and the name is not offered again.
-HOME=$H git config --global github.user other-cat; echo "Hi octocat$hi" > "$T/reply"; A="Found GitHub user 'octocat', as GitHub knows the SSH key of root on host 'proxmox'."; : > "$T/calls"
+HOME=$H git config --global github.user other-cat; echo "Hi octocat$hi" > "$T/reply"; A="Found GitHub user 'octocat', as GitHub knows the SSH key of root on host 'proxmox': '$H/.ssh/github'."; : > "$T/calls"
 typed ubuntu-container.sh $'n|$|y||n|\x03' $R; [ "$(imports)" = "$A|$Q (Y/n): n|$A|$Q (y/N): y|$E|GitHub username: " ] && [ "$(grep -c "^ssh .*BatchMode=yes .*git@github.com$" "$T/calls")" = 1 ] || b="$b SSH,"; logged "Reads with: timeout 10 ssh "
 : > "$T/calls"; run ubuntu-container.sh --defaults $P; ! grep -q "^ssh " "$T/calls" || b="$b SSH with --defaults,"
 expect "the GitHub user that GitHub knows root's SSH key by, but no deploy key, or else the one in root's Git settings, makes yes and that name the defaults, with a line that says where it is from. GitHub is asked once, and not without a key or with --defaults. An answer no is the default after going back, and a refused name is not offered again. With nothing found for root, no is the default, whatever another user has"; ok "ask: container, GitHub user found on the host:$b" '[ -z "$b" ]'
+
+#@ ubuntu-container git
+# Several keys of root. The fake GitHub answers with the file reply.NAME for the key NAME, or not at all.
+reset; pve; b=; D="$T/root/home/root/.ssh"; mkdir -p "$D" "$T/tmp"; rm -f "$T"/reply.* "$T/lock" "$T/lock.pub"; for i in octocat other-cat; do printf '{"login":"%s","id":1,"name":"Cat","email":"o@b.c"}' "$i" > "$T/flag.profile.$i"; done
+R="--id 100 --hostname a --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512 --swap 0 --bridge vmbr0 --vlan 1 --ip dhcp --privileged"
+imports() { tr -d '\r' < "$T/out" | grep -Eo "GitHub gave no .*|Found .*GitHub users?[ ,].*|Import from your .*|GitHub username[^^]*|Use GitHub profile '[a-z-]*'" | paste -sd "|" -; }
+logged() { grep -qF "$1" "$(newest "$S" ubuntu-container)" || b="$b no $1,"; }; Q="Import from your GitHub profile?"; hi="! You've successfully authenticated, but GitHub does not provide shell access."
+fake timeout 'shift; exec "$@"'; fake ssh 'echo "ssh $*" >> "$TD/calls"; for a; do [ "${p-}" != -i ] || cat "$TD/reply.${a##*/}" >&2; p=$a; done; exit 255'
+ssh-keygen -q -t ed25519 -N secret -f "$T/lock"; cp "$T/lock" "$D/lock"; cp "$T/hostkey" "$D/refused"; echo "git@github.com: Permission denied (publickey)." > "$T/reply.refused"; echo x > "$D/known_hosts"; ln -s "$T/hostkey" "$D/link"; cp "$T/hostkey.pub" "$D/refused.pub"
+typed ubuntu-container.sh $'|\x03' --start-on-boot $R; [ "$(imports)" = "GitHub gave no user name for the private SSH keys of root on host 'proxmox': '1' not asked because of its passphrase, '1' not known to GitHub.|$Q (y/N): " ] && [ "$(grep -c "^ssh " "$T/calls")" = 1 ] || b="$b none,"
+logged "SSH key '$D/lock' of root: not asked because of its passphrase."; logged "SSH key '$D/refused' of root: not known to GitHub."
+for i in a "work key"; do cp "$T/hostkey" "$D/$i"; echo "Hi octocat$hi" > "$T/reply.$i"; done
+typed ubuntu-container.sh $'|\x03' --start-on-boot $R; [ "$(imports)" = "Found GitHub user 'octocat', as GitHub knows the SSH key of root on host 'proxmox': '$D/a', '$D/work key'.|$Q (Y/n): |GitHub username [octocat]: " ] || b="$b one account with two keys,"
+# The second row, back, and then Other.
+cp "$T/hostkey" "$D/b"; echo "Hi other-cat$hi" > "$T/reply.b"; : > "$T/calls"
+PTY_COLUMNS=400 typed ubuntu-container.sh $'|\e[B|$|\e[B|octocat||\x03' --start-on-boot $R
+[ "$(imports)" = "Found '2' GitHub users, as GitHub knows several SSH keys of root on host 'proxmox'.|$Q (Y/n): |Use GitHub profile 'other-cat'|GitHub username: octocat|Use GitHub profile 'octocat'" ] || b="$b table,"
+tr -d '\r' < "$T/out" > "$T/a1"; for i in 'GitHub user  *SSH key file$' "octocat (default)  *$D/a, $D/work key$" "other-cat  *$D/b$" 'Other  *<none>$'; do grep -q "$i" "$T/a1" || b="$b no row $i,"; done
+[ "$(grep -c "^ssh -F none -i $D/.* -o IdentitiesOnly=yes " "$T/calls")" = 4 ] || b="$b one call for each key,"; logged "SSH key '$D/work key' of root: GitHub user 'octocat'."
+# Ctrl-C while GitHub does not answer: nothing stays behind. The first ssh sends it, once all of them run.
+fake ssh 'echo $$ >> "$TD/a2"; case $* in *"/.ssh/a -o"*) while [ "$(wc -l < "$TD/a2")" -lt 4 ]; do '"$SLEEP"' 0.1; done; trap "" INT; kill -INT 0;; esac; exec '"$SLEEP"' 30'; : > "$T/a2"; rm -rf "$T"/tmp/*
+TMPDIR="$T/tmp" typed ubuntu-container.sh '' $R; [ $rc = 130 ] && [ -s "$T/a2" ] && [ -z "$(ls -A "$T/tmp")" ] || b="$b Ctrl-C,"; for i in $(cat "$T/a2"); do ! kill -0 "$i" 2>/dev/null || b="$b ssh $i still runs,"; done
+expect "GitHub is asked once for each private key in root's .ssh folder, whatever its name, but not for a link or a key with a passphrase. One account is the default, with all its key files. Several accounts come in a table with Other as the last row, and going back works. Without an account, one line says why. After Ctrl-C no temporary file and no ssh stays"; ok "ask: container, each SSH key of root:$b" '[ -z "$b" ]'
 
 #@ ubuntu-container git
 # Name and email for Git: from GitHub, with the email of the GPG key when they differ, or both from the key.
