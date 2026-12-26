@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.0'
+version='1.5.1'
 title='VS Code setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Visual Studio Code from Microsoft'\''s package source, or its open source build on Arch.'
@@ -98,8 +98,9 @@ main() {
         debug "Package manager: apt-get."
         work_dir=$(mktemp -d)
         trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
-        curl -fsSL "$key_url" -o "$work_dir/key.asc" || fail "Could not download the Microsoft signing key."
-        install -D -m 644 "$work_dir/key.asc" /usr/share/keyrings/microsoft.asc
+        run curl -fsSL "$key_url" -o "$work_dir/key.asc" || fail "Could not download the Microsoft signing key."
+        run install -D -m 644 "$work_dir/key.asc" /usr/share/keyrings/microsoft.asc
+        show_write /etc/apt/sources.list.d/vscode.sources
         cat > /etc/apt/sources.list.d/vscode.sources <<EOF
 Types: deb
 URIs: https://packages.microsoft.com/repos/code
@@ -108,18 +109,19 @@ Components: main
 Architectures: amd64,arm64,armhf
 Signed-By: /usr/share/keyrings/microsoft.asc
 EOF
-        debug "Wrote /etc/apt/sources.list.d/vscode.sources."
         # Stops the package from adding the same source a second time.
+        say RUN "echo 'code code/add-microsoft-repo boolean false' | debconf-set-selections"
         echo 'code code/add-microsoft-repo boolean false' | debconf-set-selections
-        DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
-        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y code </dev/null
+        run env DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
+        run env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y code </dev/null
     elif command -v pacman >/dev/null 2>&1; then
         debug "Package manager: pacman."
         log "This is the open source build of VS Code from Arch's own packages. It leaves out Microsoft's own parts."
-        pacman -S --needed --noconfirm code </dev/null
+        run pacman -S --needed --noconfirm code </dev/null
         return 0
     else
         debug "Package manager: dnf."
+        show_write /etc/yum.repos.d/vscode.repo
         cat > /etc/yum.repos.d/vscode.repo <<EOF
 [code]
 name=Visual Studio Code
@@ -128,8 +130,7 @@ enabled=1
 gpgcheck=1
 gpgkey=$key_url
 EOF
-        debug "Wrote /etc/yum.repos.d/vscode.repo."
-        dnf install -y code </dev/null
+        run dnf install -y code </dev/null
     fi
     warn "To reach this computer from a browser, run as your own user: code tunnel"
 }

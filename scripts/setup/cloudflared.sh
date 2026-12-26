@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.0'
+version='1.4.1'
 title='Cloudflare Tunnel setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs cloudflared, the Cloudflare Tunnel program. It does not create or start a tunnel.'
@@ -97,22 +97,21 @@ main() {
 
     if command -v apt-get >/dev/null 2>&1; then
         debug "Package manager: apt-get."
-        curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg -o "$work_dir/key" || fail "Could not download the Cloudflare signing key."
-        install -D -m 644 "$work_dir/key" /usr/share/keyrings/cloudflare-main.gpg
+        run curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg -o "$work_dir/key" || fail "Could not download the Cloudflare signing key."
+        run install -D -m 644 "$work_dir/key" /usr/share/keyrings/cloudflare-main.gpg
+        show_write /etc/apt/sources.list.d/cloudflared.list
         echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' \
             > /etc/apt/sources.list.d/cloudflared.list
-        debug "Wrote /etc/apt/sources.list.d/cloudflared.list."
-        DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
-        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y cloudflared </dev/null
+        run env DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
+        run env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y cloudflared </dev/null
     elif command -v dnf >/dev/null 2>&1; then
         debug "Package manager: dnf."
-        curl -fsSL https://pkg.cloudflare.com/cloudflared.repo -o "$work_dir/repo" || fail "Could not download the Cloudflare package source."
-        install -m 644 "$work_dir/repo" /etc/yum.repos.d/cloudflared.repo
-        debug "Wrote /etc/yum.repos.d/cloudflared.repo."
-        dnf install -y cloudflared </dev/null
+        run curl -fsSL https://pkg.cloudflare.com/cloudflared.repo -o "$work_dir/repo" || fail "Could not download the Cloudflare package source."
+        run install -m 644 "$work_dir/repo" /etc/yum.repos.d/cloudflared.repo
+        run dnf install -y cloudflared </dev/null
     else
         debug "Package manager: pacman."
-        pacman -S --needed --noconfirm cloudflared </dev/null
+        run pacman -S --needed --noconfirm cloudflared </dev/null
     fi
     success "Installed: $(cloudflared --version)"
     warn "To sign in, run: cloudflared tunnel login"

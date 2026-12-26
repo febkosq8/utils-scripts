@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.0'
+version='1.5.1'
 title='Latest Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs the newest Git from a source that the system trusts, such as the Git team'\''s own one for Ubuntu.'
@@ -85,9 +85,12 @@ git_debian() {
     backports=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release | tr -d '"')-backports
     backports_file=/etc/apt/sources.list.d/debian-backports.sources
     backports_added=0
+    show_read apt-cache policy
     if ! apt-cache policy | grep -q "n=$backports" &&
+        show_read curl -fsSL "https://deb.debian.org/debian/dists/$backports/Release" -o /dev/null &&
         curl -fsSL "https://deb.debian.org/debian/dists/$backports/Release" -o /dev/null; then
         log "Adding Debian's own package source '$backports'."
+        show_write "$backports_file"
         cat > "$backports_file" <<EOF
 Types: deb
 URIs: http://deb.debian.org/debian
@@ -96,18 +99,18 @@ Components: main
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 EOF
         backports_added=1
-        apt-get update </dev/null
+        run apt-get update </dev/null
     fi
     if apt-cache madison git | grep -q " $backports/"; then
-        apt-get -o DPkg::Lock::Timeout=120 install -y -t "$backports" git </dev/null
+        run apt-get -o DPkg::Lock::Timeout=120 install -y -t "$backports" git </dev/null
         return 0
     fi
     log "Debian has no newer Git in '$backports'. Installing its normal one."
     if [ "$backports_added" -eq 1 ]; then
-        rm -f "$backports_file"
-        apt-get update </dev/null
+        run rm -f "$backports_file"
+        run apt-get update </dev/null
     fi
-    apt-get -o DPkg::Lock::Timeout=120 install -y git </dev/null
+    run apt-get -o DPkg::Lock::Timeout=120 install -y git </dev/null
 }
 
 main() {
@@ -128,28 +131,28 @@ main() {
     machine_end
 
     if command -v apt-get >/dev/null 2>&1; then
-        export DEBIAN_FRONTEND=noninteractive
-        apt-get update </dev/null
+        run export DEBIAN_FRONTEND=noninteractive
+        run apt-get update </dev/null
         if os_is ubuntu; then
             log "Adding the package source of the Git team."
-            apt-get -o DPkg::Lock::Timeout=120 install -y software-properties-common </dev/null
-            add-apt-repository -y ppa:git-core/ppa </dev/null
-            apt-get update </dev/null
-            apt-get -o DPkg::Lock::Timeout=120 install -y git </dev/null
+            run apt-get -o DPkg::Lock::Timeout=120 install -y software-properties-common </dev/null
+            run add-apt-repository -y ppa:git-core/ppa </dev/null
+            run apt-get update </dev/null
+            run apt-get -o DPkg::Lock::Timeout=120 install -y git </dev/null
         elif os_is debian; then
             git_debian
         else
             log "Installing the newest Git that this system offers."
-            apt-get -o DPkg::Lock::Timeout=120 install -y git </dev/null
+            run apt-get -o DPkg::Lock::Timeout=120 install -y git </dev/null
         fi
     elif command -v dnf >/dev/null 2>&1; then
         log "Installing the newest Git that this system offers."
-        dnf install --refresh -y git </dev/null
-        dnf upgrade -y git </dev/null
+        run dnf install --refresh -y git </dev/null
+        run dnf upgrade -y git </dev/null
         os_is fedora || log "This system stays on older versions for long, so its newest Git can be behind the newest release."
     else
         warn "Arch does not support updating one package alone, so this updates the whole system."
-        pacman -Syu --needed --noconfirm git </dev/null
+        run pacman -Syu --needed --noconfirm git </dev/null
     fi
     debug "Git path: $(command -v git)."
     success "Installed: $(git --version)"

@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.0'
+version='1.5.1'
 title='Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Git if it is missing and sets the current user'\''s name, email and preferences.'
@@ -78,14 +78,14 @@ load_shared() {
 install_packages() {
     if command -v apt-get >/dev/null 2>&1; then
         debug "Package manager: apt."
-        sudo apt-get update </dev/null
-        sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "$@" </dev/null
+        run sudo apt-get update </dev/null
+        run sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "$@" </dev/null
     elif command -v dnf >/dev/null 2>&1; then
         debug "Package manager: dnf."
-        sudo dnf install -y "$@" </dev/null
+        run sudo dnf install -y "$@" </dev/null
     else
         debug "Package manager: pacman."
-        sudo pacman -S --needed --noconfirm "$@" </dev/null
+        run sudo pacman -S --needed --noconfirm "$@" </dev/null
     fi
 }
 
@@ -151,7 +151,8 @@ main() {
     if [ -n "$github_user" ] && { [ -z "$git_name" ] || [ -z "$git_email" ]; }; then
         github_profile "$(github_name "$github_user")"
         if [ -z "$problem" ]; then
-            default_name=$profile_name default_email=$profile_email
+            git_name=${git_name:-$profile_name} git_email=${git_email:-$profile_email}
+            log "Your commits get the name '$git_name' and the email '$git_email'."
         elif can_ask; then
             warn "$problem"
         else
@@ -161,32 +162,42 @@ main() {
     [ -n "$git_name" ] || { ask "Name for your commits" "$default_name" check_git_name; git_name=$answer; }
     [ -n "$git_email" ] || { ask "Email for your commits" "$default_email" check_git_email; git_email=$answer; }
     if [ -z "$signing_key" ]; then
-        table_rows 'Key|Name' "$(echo none; signing_keys)"
-        choose "GPG key that signs your commits" none "$table_body" "$table_head"
+        keys=$(signing_keys)
+        # The key that signs already is the default.
+        key_now=
+        ! can_ask || key_now=$(git config --global user.signingkey 2>/dev/null) || :
+        printf '%s\n' "$keys" | cut -f 1 | grep -Fxq -e "${key_now:-none}" || key_now=none
+        table_rows 'Key|Name' "none${keys:+
+$keys}"
+        choose "GPG key that signs your commits" "$key_now" "$table_body" "$table_head"
         [ "$answer" = none ] || signing_key=$answer
     fi
-    [ -n "$github_ssh" ] || { ask_yes "Use SSH for every GitHub address?" n; github_ssh=$answer; }
+    if [ -z "$github_ssh" ] && can_ask && git config --global --get-all url.git@github.com:.insteadOf >/dev/null 2>&1; then
+        github_ssh=1
+        log "Git uses SSH for every GitHub address already."
+    fi
+    [ -n "$github_ssh" ] || { ask_yes "Use SSH for every GitHub address? Git then uses your SSH key, which GitHub must know" n; github_ssh=$answer; }
     debug "Name: $git_name. Email: $git_email. Signing key: ${signing_key:-none}. GitHub SSH: $github_ssh."
 
     command -v git >/dev/null 2>&1 || install_packages git
 
-    git config --global user.name "$git_name"
-    git config --global user.email "$git_email"
-    git config --global pull.rebase false
+    run git config --global user.name "$git_name"
+    run git config --global user.email "$git_email"
+    run git config --global pull.rebase false
     success "Name and email set. Pull merges instead of rebasing."
 
     if [ -n "$signing_key" ]; then
-        git config --global gpg.format openpgp
-        git config --global gpg.program "$(command -v gpg)"
-        git config --global user.signingkey "$signing_key"
-        git config --global commit.gpgsign true
+        run git config --global gpg.format openpgp
+        run git config --global gpg.program "$(command -v gpg)"
+        run git config --global user.signingkey "$signing_key"
+        run git config --global commit.gpgsign true
         success "Commits are signed with key '$signing_key'."
     fi
 
     if [ "$github_ssh" -eq 1 ]; then
         # Both addresses share one setting name, so the second one must be added, not set.
-        git config --global --replace-all url.git@github.com:.insteadOf https://github.com/
-        git config --global --add url.git@github.com:.insteadOf http://github.com/
+        run git config --global --replace-all url.git@github.com:.insteadOf https://github.com/
+        run git config --global --add url.git@github.com:.insteadOf http://github.com/
         success "GitHub web addresses now use SSH."
     fi
     success "Installed: $(git --version)"

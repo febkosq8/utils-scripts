@@ -63,7 +63,7 @@
           "valueName": "<templateStorageName>",
           "group": "Container",
           "description": "Where the template is kept.",
-          "default": "local, or else the first one that can hold templates"
+          "default": "One that has the template already, or else any that can hold it. Of several, local or else the first"
         },
         {
           "flag": "--storage",

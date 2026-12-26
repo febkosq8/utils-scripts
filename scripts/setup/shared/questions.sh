@@ -2,7 +2,7 @@
 # Questions, lists to choose from, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.3.0
+# Version: 1.3.1
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
@@ -64,6 +64,27 @@ ask_yes() {
     case $answer in [Yy]*) answer=1 ;; *) answer=0 ;; esac
 }
 
+# Usage: ask_kept QUESTION NOW CHECK. For a list that may be empty. NOW is what an earlier run set. Enter keeps that.
+ask_kept() {
+    kept_check=$3
+    if [ -n "$2" ]; then
+        ask "$1. Enter keeps what is set now, none clears it" "$2" check_kept
+        [ "$answer" != none ] || answer=
+    else
+        ask "$1. Leave empty for none" '' "$3"
+    fi
+}
+
+check_kept() {
+    [ "$1" = none ] || "$kept_check" "$1"
+}
+
+# Usage: only_one LIST. Prints the entry of LIST, one per line, when it is the only one and a question could be asked. As the
+# default of choose, it is used right away.
+only_one() {
+    ! can_ask || [ "$(printf '%s\n' "$1" | wc -l)" -ne 1 ] || printf '%s\n' "$1"
+}
+
 check_number() {
     case $1 in
         ''|0*|*[!0-9]*|????*) ;;
@@ -103,15 +124,31 @@ choose() {
     log "$1: $answer"
 }
 
-# Prints the rows of choose: numbered when tick_at is 0, or else with a pointer at row tick_at. A row that wraps would
-# break the redraw, so it is cut to fit.
+# Prints the rows of choose: numbered when tick_at is 0, or else with a pointer at row tick_at. The default has a mark behind
+# its first column, and the other columns move to the right when it needs the room. Without a header there are no columns, so
+# the mark is at the end. A row that wraps would break the redraw, so it is cut to fit.
 choose_rows() {
-    choose_room=$((tick_width + 20))
-    [ -z "$list_head" ] || printf '%*s%.*s\n' $((tick_at > 0 ? 4 : 5)) '' "$choose_room" "$list_head"
-    printf '%s\n' "$tick_entries" | awk -v at="$tick_at" -v first="$choose_default" -v room="$choose_room" '{
-        text = substr($0 (NR == first ? " (default)" : ""), 1, room)
-        if (at == 0) printf "%3d) %s\n", NR, text; else printf "%3s %s\n", (NR == at ? ">" : ""), text
-    }'
+    printf '%s\n%s\n' "$list_head" "$tick_entries" | awk -v at="$tick_at" -v first="${choose_default:-0}" -v room=$((tick_width + 20)) '
+        NR == 1 { if (match($0, /  +/)) column = RSTART + RLENGTH - 1 }
+        {
+            # A row such as "Another port" has no other columns, and can be longer than the first one.
+            name[NR] = $0
+            if (column && substr($0, column - 1, 2) == "  ") { name[NR] = substr($0, 1, column); rest[NR] = substr($0, column + 1) }
+            if (first > 0 && NR == first + 1) {
+                sub(/ +$/, "", name[NR])
+                name[NR] = name[NR] " (default)"
+                if (rest[NR] != "") width = length(name[NR]) + 2
+            }
+        }
+        END {
+            if (width < column) width = column
+            for (n = 1; n <= NR; n++) {
+                text = substr(rest[n] == "" ? name[n] : sprintf("%-" width "s", name[n]) rest[n], 1, room)
+                if (n == 1) { if (text != "") printf "%" (at > 0 ? 4 : 5) "s%s\n", "", text }
+                else if (at == 0) printf "%3d) %s\n", n - 1, text
+                else printf "%3s %s\n", (n - 1 == at ? ">" : ""), text
+            }
+        }'
 }
 
 # Usage: choose_jump DIGIT. Moves to the row with that number. A second digit makes a number such as 12, if there is one.

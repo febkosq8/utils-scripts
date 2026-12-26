@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.0'
+version='1.4.1'
 title='Shell profile setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Adds Febkosq8'\''s shell settings to a marked block in the current user'\''s .bashrc, and to .zshrc when asked.'
@@ -80,14 +80,14 @@ load_shared() {
 install_packages() {
     if command -v apt-get >/dev/null 2>&1; then
         debug "Package manager: apt."
-        sudo apt-get update </dev/null
-        sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "$@" </dev/null
+        run sudo apt-get update </dev/null
+        run sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "$@" </dev/null
     elif command -v dnf >/dev/null 2>&1; then
         debug "Package manager: dnf."
-        sudo dnf install -y "$@" </dev/null
+        run sudo dnf install -y "$@" </dev/null
     elif command -v pacman >/dev/null 2>&1; then
         debug "Package manager: pacman."
-        sudo pacman -S --needed --noconfirm "$@" </dev/null
+        run sudo pacman -S --needed --noconfirm "$@" </dev/null
     else
         fail "This script supports apt, dnf and pacman. Install this by hand: $*"
     fi
@@ -115,19 +115,32 @@ main() {
     machine_no_sudo "changes your own files"
     machine_end
 
-    [ -n "$zsh" ] || { ask_yes "Also set up zsh?" n; zsh=$answer; }
+    if [ -z "$zsh" ]; then
+        # After an earlier run with zsh, a no would leave its old settings in place.
+        zsh_now=n
+        ! can_ask || ! grep -qs '^# <--Febkosq8 \.zshrc - start-->' "$HOME/.zshrc" || zsh_now=y
+        ask_yes "Also set up zsh? It is a shell like Bash that suggests commands as you type" "$zsh_now"
+        zsh=$answer
+    fi
     if [ -z "$default_zsh" ]; then
         default_zsh=0
-        [ "$zsh" -eq 0 ] || { ask_yes "Make zsh your default shell?" n; default_zsh=$answer; }
+        if [ "$zsh" -eq 0 ]; then
+            :
+        elif can_ask && case $(getent passwd "$(id -un)" 2>/dev/null) in */zsh) true ;; *) false ;; esac; then
+            log "zsh is your default shell already."
+        else
+            ask_yes "Make zsh your default shell? A new login then starts zsh by itself" n
+            default_zsh=$answer
+        fi
     fi
 
     debug "Set up zsh: $zsh. Make zsh default: $default_zsh."
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
 
-    curl -fsSL "$files_url/bashrc.bash" -o "$work_dir/bashrc.bash" || fail "Could not download bashrc.bash."
+    run curl -fsSL "$files_url/bashrc.bash" -o "$work_dir/bashrc.bash" || fail "Could not download bashrc.bash."
     if [ "$zsh" -eq 1 ]; then
-        curl -fsSL "$files_url/zshrc.zsh" -o "$work_dir/zshrc.zsh" || fail "Could not download zshrc.zsh."
+        run curl -fsSL "$files_url/zshrc.zsh" -o "$work_dir/zshrc.zsh" || fail "Could not download zshrc.zsh."
         # RHEL-like systems only have the two plugins in EPEL. The zsh settings also work without them.
         if ! install_packages zsh zsh-autosuggestions zsh-syntax-highlighting; then
             warn "Could not install zsh with its plugins. Trying zsh alone."
@@ -139,7 +152,7 @@ main() {
     [ "$zsh" -eq 0 ] || update_block "$HOME/.zshrc" "$work_dir/zshrc.zsh" .zshrc
 
     if [ "$default_zsh" -eq 1 ]; then
-        sudo usermod -s "$(command -v zsh)" "$(id -un)"
+        run sudo usermod -s "$(command -v zsh)" "$(id -un)"
         success "zsh is now your default shell."
     fi
     warn "Log out and in again to use the new settings."

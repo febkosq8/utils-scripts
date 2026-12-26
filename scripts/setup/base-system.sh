@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.0'
+version='1.4.1'
 title='Base system setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Updates the system, installs basic tools and turns on time sync.'
@@ -77,7 +77,7 @@ load_shared() {
 
 # Keeps settings files you changed when a package ships a new version of them.
 apt_get() {
-    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 \
+    run env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 \
         -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" </dev/null
 }
 
@@ -88,9 +88,9 @@ install_tools() {
         if command -v apt-get >/dev/null 2>&1; then
             apt_get install -y "$tool"
         elif command -v dnf >/dev/null 2>&1; then
-            dnf install -y "$tool" </dev/null
+            run dnf install -y "$tool" </dev/null
         else
-            pacman -S --needed --noconfirm "$tool" </dev/null
+            run pacman -S --needed --noconfirm "$tool" </dev/null
         fi || warn "Could not install '$tool'. Going on without it."
     done
 }
@@ -139,13 +139,13 @@ main() {
         dig_package=bind9-dnsutils
     elif command -v dnf >/dev/null 2>&1; then
         debug "Package manager: dnf."
-        dnf upgrade --refresh -y </dev/null
+        run dnf upgrade --refresh -y </dev/null
         # Without curl: it is there already, and its package clashes with curl-minimal on RHEL-like systems.
-        dnf install -y sudo vim-enhanced iputils wget gnupg2 ca-certificates </dev/null
+        run dnf install -y sudo vim-enhanced iputils wget gnupg2 ca-certificates </dev/null
         dig_package=bind-utils
     else
         debug "Package manager: pacman."
-        pacman -Syu --needed --noconfirm sudo vim iputils curl wget gnupg ca-certificates </dev/null
+        run pacman -Syu --needed --noconfirm sudo vim iputils curl wget gnupg ca-certificates </dev/null
         dig_package=bind
     fi
     log "Installing more tools."
@@ -157,20 +157,20 @@ main() {
     elif [ "$(timedatectl show --property=NTP --value)" = yes ]; then
         log "Time sync is already on."
     else
-        if ! timedatectl set-ntp true 2>/dev/null; then
+        if ! run timedatectl set-ntp true 2>/dev/null; then
             log "No time sync service found. Installing one."
             if command -v apt-get >/dev/null 2>&1; then
                 apt_get install -y systemd-timesyncd
             elif command -v dnf >/dev/null 2>&1; then
-                dnf install -y chrony </dev/null
+                run dnf install -y chrony </dev/null
             fi
-            timedatectl set-ntp true
+            run timedatectl set-ntp true
         fi
         success "Time sync turned on."
     fi
 
     if [ -n "$timezone" ]; then
-        timedatectl set-timezone "$timezone"
+        run timedatectl set-timezone "$timezone"
         success "Time zone set to '$timezone'."
     fi
 

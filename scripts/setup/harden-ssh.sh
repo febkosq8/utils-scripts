@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.0'
+version='1.5.1'
 title='SSH hardening'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Moves SSH to a chosen port and lets only chosen users log in, by default only with a key. Undoes itself if SSH does not come back.'
@@ -81,22 +81,23 @@ load_shared() {
 # <--Febkosq8 loader - end-->
 
 restart_ssh() {
-    systemctl daemon-reload
+    run systemctl daemon-reload
     if systemctl is-enabled --quiet "$service.socket" 2>/dev/null; then
         # Here systemd holds the port for SSH. It cannot move while the service runs.
-        systemctl stop "$service.service" && systemctl restart "$service.socket"
+        run systemctl stop "$service.service" && run systemctl restart "$service.socket"
     else
-        systemctl enable --quiet "$service.service" && systemctl restart "$service.service"
+        run systemctl enable --quiet "$service.service" && run systemctl restart "$service.service"
     fi
 }
 
 # The comment in the ufw command starts like the ones of firewall.sh, so that script replaces the rule later.
 check_firewall() {
     if command -v ufw >/dev/null 2>&1; then
+        show_read ufw status
         rules=$(ufw status)
         if printf '%s\n' "$rules" | grep -q '^Status: active' &&
             ! printf '%s\n' "$rules" | grep -Eq "^$port(/tcp)?[[:space:]].*ALLOW"; then
-            fail "The firewall does not allow port '$port'. Run: sudo ufw allow $port/tcp comment 'SSH over every interface on port $port'"
+            fail "The firewall does not allow port '$port'. Run: sudo ufw allow $port/tcp comment '${ufw_mark}SSH over every interface on port $port'"
         fi
     fi
     if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --quiet --state 2>/dev/null &&
@@ -112,17 +113,18 @@ selinux_is_on() {
 
 allow_port_in_selinux() {
     selinux_is_on || return 0
+    show_read semanage port -l
     if ! semanage port -l | awk '$1 == "ssh_port_t"' | tr -d ',' | tr ' ' '\n' | grep -Fxq "$port"; then
-        semanage port -a -t ssh_port_t -p tcp "$port" || fail "SELinux did not allow SSH on port '$port'. Choose another port."
+        run semanage port -a -t ssh_port_t -p tcp "$port" || fail "SELinux did not allow SSH on port '$port'. Choose another port."
         success "SELinux now allows SSH on port '$port'."
     fi
 }
 
 restore() {
     if [ -s "$work_dir/previous.conf" ]; then
-        cp "$work_dir/previous.conf" "$config_file"
+        run cp "$work_dir/previous.conf" "$config_file"
     else
-        rm -f "$config_file"
+        run rm -f "$config_file"
     fi
 }
 
@@ -179,6 +181,18 @@ check_users() {
         fi
         return 0
     done
+}
+
+# Usage: ssh_setting NAME. Prints the value that SSH has now, from $ssh_now.
+ssh_setting() {
+    printf '%s\n' "$ssh_now" | awk -v name="$1" '$1 == name { value = $2 } END { print (value == "" ? "unknown" : value) }'
+}
+
+# Lists the ports that other SSH settings files set.
+other_ports() {
+    for file in "$main_config" "$config_dir"/*.conf; do
+        [ ! -f "$file" ] || [ "$file" = "$config_file" ] || awk 'tolower($1) == "port" { print $2 }' "$file"
+    done | sort -u
 }
 
 main() {
@@ -238,23 +252,37 @@ main() {
     [ "$block_forwarding$allow_x11" != 11 ] ||
         fail "--ssh-block-forwarding also blocks X11 forwarding, so it cannot be used with --ssh-allow-x11-forwarding. Leave one of them out."
     # sshd refuses to show its settings without this folder.
-    mkdir -p /run/sshd
-    port_before=$(sshd -T 2>/dev/null | awk 'tolower($1) == "port" { print $2 }' | sort -u | paste -sd ' ' -)
+    run mkdir -p /run/sshd
+    show_read sshd -T
+    ssh_now=$(sshd -T 2>/dev/null | tr '[:upper:]' '[:lower:]')
+    port_before=$(printf '%s\n' "$ssh_now" | awk '$1 == "port" { print $2 }' | sort -u | paste -sd ' ' -)
+    # Root and password logins start at no in the questions, also when they are on. So this line says what is on now.
+    ! can_ask || log "SSH now: port '${port_before:-unknown}', root login '$(ssh_setting permitrootlogin)', password login '$(ssh_setting passwordauthentication)'."
     if [ -z "$port" ]; then
-        ! can_ask || log "SSH port now: ${port_before:-unknown}"
-        ask "SSH port to use" '' check_port
-        port=$answer
+        # This script refuses any other port than the one that another settings file sets.
+        port=$(only_one "$(other_ports)")
+        if [ -n "$port" ]; then
+            check check_port "$port"
+            log "SSH stays on port '$port', as another SSH settings file sets it. To change it, remove the Port line there first."
+        else
+            port_now=
+            ! can_ask || case $port_before in *' '*) ;; *) port_now=$port_before ;; esac
+            ask "SSH port to use${port_now:+. Enter keeps the one it uses now}" "$port_now" check_port
+            port=$answer
+        fi
     fi
     [ -n "$allow_password" ] || { ask_yes "Allow logins with a password? Anyone who can reach the port can then try passwords" n; allow_password=$answer; }
     if [ -z "$allow_root" ]; then
-        while :; do
-            ask_yes "Let root log in?" n
+        # Without a way for root to log in, only a no is possible.
+        allow_root=1
+        find_problem check_users root
+        allow_root=0
+        if [ -z "$problem" ]; then
+            ask_yes "Let root log in too? Whoever gets in as root controls everything" n
             allow_root=$answer
-            [ "$allow_root" -eq 1 ] || break
-            find_problem check_users root
-            [ -n "$problem" ] || break
-            say ERROR "$problem" >&2
-        done
+        elif can_ask; then
+            log "Root login stays off. $problem"
+        fi
     elif [ "$allow_root" -eq 1 ]; then
         check check_users root
     fi
@@ -272,17 +300,35 @@ main() {
             # The user who runs this is the one most likely to need it. The users of an earlier run stay ticked.
             ticked="${SUDO_USER:-} $(sed -n 's/^AllowUsers //p' "$config_file" 2>/dev/null || :)"
         fi
-        table_rows 'User|ID|Home' "$(printf '%s\n' "$can_log_in" | user_rows)"
-        tick "Users who may log in. Only users with $with are listed" "$ticked" "$table_body" check_users "$table_head"
+        answer=$(only_one "$can_log_in")
+        # Never lock out the user who runs this without a question. Root has a question of its own.
+        if can_ask && [ "${SUDO_USER:-root}" != root ] && ! printf '%s\n' "$can_log_in" | grep -Fxq -e "$SUDO_USER"; then
+            answer=
+            warn "You run this as '$SUDO_USER', who will not be able to log in over SSH after this, without $with. To keep that login, stop here with Ctrl-C and add one first."
+        fi
+        if [ -n "$answer" ]; then
+            check check_users "$answer"
+            log "User '$answer' may log in, as the only one with $with."
+        else
+            table_rows 'User|ID|Home' "$(printf '%s\n' "$can_log_in" | user_rows)"
+            tick "Users who may log in. Only users with $with are listed" "$ticked" "$table_body" check_users "$table_head"
+        fi
         users=" $answer"
     fi
     case "$allow_root$users " in 0*|*' root '*) ;; *) users=" root$users" ;; esac
-    [ -n "$max_tries" ] || { ask "Login tries per connection, from 1 to 10. Each key your SSH program offers counts as one" 3 check_tries; max_tries=$answer; }
+    # The defaults of the next questions are what an earlier run set.
+    tries_now=3 block_now=n x11_now=n
+    if can_ask && [ -f "$config_file" ]; then
+        tries_now=$(sed -n 's/^MaxAuthTries //p' "$config_file")
+        ! grep -q '^DisableForwarding yes' "$config_file" || block_now=y
+        ! grep -q '^X11Forwarding yes' "$config_file" || x11_now=y
+    fi
+    [ -n "$max_tries" ] || { ask "Login tries per connection, from 1 to 10. Each key your SSH program offers counts as one" "${tries_now:-3}" check_tries; max_tries=$answer; }
     # The two cannot go together, so a yes to one answers the other.
     [ -z "$allow_x11" ] || block_forwarding=0
-    [ -n "$block_forwarding" ] || { ask_yes "Block forwarding, such as tunnels? VS Code Remote and ProxyJump through this server need it" n; block_forwarding=$answer; }
+    [ -n "$block_forwarding" ] || { ask_yes "Block forwarding, such as tunnels? With yes, VS Code Remote and ProxyJump through this server stop working" "$block_now"; block_forwarding=$answer; }
     [ "$block_forwarding" -eq 0 ] || allow_x11=0
-    [ -n "$allow_x11" ] || { ask_yes "Allow X11 forwarding, to show programs of this server on your own screen?" n; allow_x11=$answer; }
+    [ -n "$allow_x11" ] || { ask_yes "Allow X11 forwarding, to show programs of this server on your own screen?" "$x11_now"; allow_x11=$answer; }
     disable_forwarding=no x11_forwarding=no
     [ "$block_forwarding" -eq 0 ] || disable_forwarding=yes
     [ "$allow_x11" -eq 0 ] || x11_forwarding=yes
@@ -331,14 +377,15 @@ main() {
         printf 'MaxAuthTries %s\n' "$max_tries"
         printf 'AllowUsers%s\n' "$users"
     } > "$work_dir/new.conf"
-    install -m 644 "$work_dir/new.conf" "$config_file"
-    debug "Wrote '$config_file'."
+    run install -m 644 "$work_dir/new.conf" "$config_file"
 
+    show_read sshd -t
     if ! sshd -t; then
         restore
         fail "SSH did not accept the settings. The old settings are back."
     fi
     # Some OpenSSH versions print these names with capital letters.
+    show_read sshd -T
     if ! sshd -T > "$work_dir/effective"; then
         restore
         fail "Could not read the SSH settings. The old settings are back."

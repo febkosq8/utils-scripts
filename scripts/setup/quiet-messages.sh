@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.0'
+version='1.5.1'
 title='Quiet login messages setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Hides the welcome text of the system at login, and the package news of Ubuntu.'
@@ -96,7 +96,7 @@ main() {
     turned_off=0
     for pam_file in /etc/pam.d/sshd /etc/pam.d/system-login; do
         grep -Eqs '^[^#].*pam_motd\.so' "$pam_file" || continue
-        sed -i '/^[^#].*pam_motd\.so/s/^/#/' "$pam_file"
+        run sed -i '/^[^#].*pam_motd\.so/s/^/#/' "$pam_file"
         turned_off=1
         success "Welcome text turned off in '$pam_file'."
     done
@@ -109,7 +109,7 @@ main() {
     fi
 
     if command -v pro >/dev/null 2>&1; then
-        pro config set apt_news=false
+        run pro config set apt_news=false
         success "Apt news turned off."
     else
         log "This system has no package news to turn off."

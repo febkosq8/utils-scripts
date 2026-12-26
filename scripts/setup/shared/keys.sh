@@ -2,7 +2,7 @@
 # Reads SSH keys and names from GitHub, the web and this machine. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.3.0
+# Version: 1.3.1
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Usage: github_name VALUE. Prints the account name in a name or github.com address, or nothing if it is neither.
@@ -25,6 +25,8 @@ github_profile() {
     profile_dir=$(mktemp -d)
     : >"$profile_dir/answer"
     log "Reading the name and email of 'github.com/$1' for Git."
+    show_command curl -q -s -g --proto '=https' --connect-timeout 10 --max-time 20 --max-filesize 65536 \
+        -o "$profile_dir/answer" -w '%{http_code}' "https://api.github.com/users/$1"
     # Https only, no redirects, no settings from a .curlrc, and limits on time and size.
     code=$(ulimit -f 256; curl -q -s -g --proto '=https' --connect-timeout 10 --max-time 20 --max-filesize 65536 \
         -o "$profile_dir/answer" -w '%{http_code}' "https://api.github.com/users/$1" 2>/dev/null) || code="curl error $?"
@@ -53,7 +55,8 @@ profile_field() {
         sed 's/^null$//; s/^"//; s/"$//'
 }
 
-# Takes only https, and no name or password. The message for those does not repeat the address.
+# Takes only https, and no name or password. The message for those does not repeat the address. The others leave out the part
+# after ?, as that can be a token.
 check_url() {
     host=${1#*://}
     host=${host%%[/?#]*}
@@ -62,10 +65,10 @@ check_url() {
         *[[:space:]]*) echo "An address has no spaces." ;;
         *)
             case $host in *@*) echo "Leave the name and password out of the address."; return 0 ;; esac
-            case $1 in https://*) ;; *) printf "Not an https address: '%s'. It must start with https://\n" "$1"; return 0 ;; esac
+            case $1 in https://*) ;; *) printf "Not an https address: '%s'. It must start with https://\n" "${1%%\?*}"; return 0 ;; esac
             [ "${#1}" -le 1000 ] && printf '%s\n' "$1" | LC_ALL=C grep -Eq \
                 "^https://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?([/?#][][A-Za-z0-9._~:/?#@!\$&'()*+,;=%-]*)?\$" ||
-                printf "Not a valid address: '%s'. Use one such as https://example.com/keys.pub\n" "$1" ;;
+                printf "Not a valid address: '%s'. Use one such as https://example.com/keys.pub\n" "${1%%\?*}" ;;
     esac
 }
 
@@ -83,21 +86,22 @@ github_fetch() {
 }
 
 # Usage: url_fetch ADDRESS. The same for a text file on the web, with $url_keys and $url. Redirects must stay on https.
+# $url_shown is for the screen and the state file. It leaves out the part after ?, as that can be a token.
 url_fetch() {
-    url='' url_keys=''
+    url='' url_shown='' url_keys=''
     find_problem check_url "$1"
     [ -n "$1" ] && [ -z "$problem" ] || return 0
     keys_fetch "$1" "$1" -L --max-redirs 5 --proto-redir '=https'
     [ -n "$fetched" ] || return 0
-    url=$1 url_keys=$fetched
+    url=$1 url_shown=${1%%\?*} url_keys=$fetched
 }
 
 # Usage: keys_fetch ADDRESS NAME [CURL_OPTION...]. Downloads public SSH keys and prints their fingerprints.
-# NAME is shown to the user and becomes the comment of each key. The keys go into $fetched and their number into
+# NAME is shown to the user, without a part after ?, and becomes the comment of each key. The keys go into $fetched and their number into
 # $fetched_count. If it fails, $fetched stays empty and $problem says why.
 keys_fetch() {
     fetched='' code='' curl_rc=0
-    fetch_url=$1 fetch_name=$2
+    fetch_url=$1 fetch_name=$2 fetch_shown=${2%%\?*}
     fetch_site=${1#https://}
     fetch_site=${fetch_site%%[/?#]*}
     shift 2
@@ -107,7 +111,12 @@ keys_fetch() {
     fi
     fetch_dir=$(mktemp -d)
     : >"$fetch_dir/answer"
-    log "Reading the SSH keys from '$fetch_name'."
+    log "Reading the SSH keys from '$fetch_shown'."
+    # Any address but the one of GitHub can hold a token.
+    fetch_address=$fetch_url
+    case $fetch_url in https://github.com/*.keys) ;; *) fetch_address='<urlToPublicKeys>' ;; esac
+    show_command curl -q -s -g --proto '=https' --connect-timeout 10 --max-time 20 --max-filesize 65536 "$@" \
+        -o "$fetch_dir/answer" -w '%{http_code}' "$fetch_address"
     # These keys can log in, so: https only, no redirects unless asked for, no settings from a .curlrc, and limits on
     # time and size. Some curl versions only know the size up front, so ulimit also stops a file that keeps growing.
     code=$(ulimit -f 256; curl -q -s -g --proto '=https' --connect-timeout 10 --max-time 20 --max-filesize 65536 "$@" \
@@ -138,7 +147,7 @@ keys_read() {
     # Files made on Windows can start with a byte order mark, and end their lines with a carriage return.
     LC_ALL=C tr -d '\r' <"$fetch_dir/answer" | LC_ALL=C sed "1s/^$(printf '\357\273\277')//" >"$fetch_dir/lines"
     if LC_ALL=C grep -Eq 'BEGIN .*PRIVATE KEY|PRIVATE KEY FILE FORMAT|^PuTTY-User-Key-File' "$fetch_dir/lines"; then
-        problem="There is a private key in '$fetch_name'. Nothing from it was used. Others may have read that key, so stop using it, and give the address of the public key."
+        problem="There is a private key in '$fetch_shown'. Nothing from it was used. Others may have read that key, so stop using it, and give the address of the public key."
         return 0
     fi
     : >"$fetch_dir/keys"
@@ -162,13 +171,13 @@ keys_read() {
     done <"$fetch_dir/lines"
     if [ ! -s "$fetch_dir/keys" ]; then
         problem="'$fetch_site' gave an answer that is not keys."
-        [ "$fetch_bad" -gt 0 ] || problem="'$fetch_name' has no SSH keys."
+        [ "$fetch_bad" -gt 0 ] || problem="'$fetch_shown' has no SSH keys."
         return 0
     fi
     fetched=$(cat "$fetch_dir/keys")
     fetched_count=$(wc -l <"$fetch_dir/keys" | tr -d ' ')
     [ "$fetch_bad" -eq 0 ] || warn "Left out '$fetch_bad' lines from '$fetch_site' that are not plain SSH keys."
-    log "SSH keys from '$fetch_name'. Whoever holds one of them can log in:"
+    log "SSH keys from '$fetch_shown'. Whoever holds one of them can log in:"
     printf '%s' "$fetch_prints"
 }
 

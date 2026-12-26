@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.0'
+version='1.4.1'
 title='Login messages setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Shows a warning banner before SSH login and a short system summary after it.'
@@ -108,25 +108,25 @@ main() {
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
     for file in login-banner.txt login-summary.sh; do
-        curl -fsSL "$files_url/$file" -o "$work_dir/$file" || fail "Could not download '$file'."
+        run curl -fsSL "$files_url/$file" -o "$work_dir/$file" || fail "Could not download '$file'."
         [ -s "$work_dir/$file" ] || fail "The downloaded '$file' is empty."
     done
     sh -n "$work_dir/login-summary.sh" || fail "The downloaded login-summary.sh is broken."
 
     if [ -f "$summary_file" ] && ! cmp -s "$work_dir/login-summary.sh" "$summary_file"; then
         backup="$summary_file.$(state_stamp).bak"
-        cp -p "$summary_file" "$backup"
+        run cp -p "$summary_file" "$backup"
         warn "Old '$summary_file' saved as '$backup'."
     fi
-    install -m 644 "$work_dir/login-banner.txt" "$banner_file"
-    install -m 644 "$work_dir/login-summary.sh" "$summary_file"
-    debug "Wrote '$banner_file' and '$summary_file'."
+    run install -m 644 "$work_dir/login-banner.txt" "$banner_file"
+    run install -m 644 "$work_dir/login-summary.sh" "$summary_file"
 
+    show_write "$config_file"
     printf '# Written by login-messages.sh. Running it again replaces this file.\nBanner %s\nPrintLastLog no\n' "$banner_file" > "$config_file"
-    debug "Wrote '$config_file'."
-    mkdir -p /run/sshd
+    run mkdir -p /run/sshd
+    show_read sshd -t
     if ! sshd -t; then
-        rm -f "$config_file"
+        run rm -f "$config_file"
         fail "SSH did not accept the banner setting, so it was removed."
     fi
 
@@ -135,7 +135,7 @@ main() {
     ! systemctl cat ssh.service >/dev/null 2>&1 || service=ssh
     debug "SSH service: $service."
     # Does nothing when systemd starts SSH on demand; the next login reads the new settings.
-    systemctl try-reload-or-restart "$service.service"
+    run systemctl try-reload-or-restart "$service.service"
     warn "Open a new SSH session to see the messages."
 }
 

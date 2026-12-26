@@ -44,7 +44,7 @@ curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts
 Creates an Ubuntu container, starts it, and runs the [Linux setup](../README.md) scripts inside it. Before creating anything, it shows every setting and asks you to confirm.
 
 > [!TIP]
-> - The script asks about each option you leave out. Enter picks the default.
+> - The script asks about each option you leave out. Enter picks the default. It does not ask what has only one answer, or where to keep a template that is already downloaded.
 > - First you tick the scripts to run. Then each of them that has something to set shows one table, such as "SSH settings (1 of 3)". A tick means on. A row that changes a value, such as the SSH port, asks for it right after its table.
 > - If you tick two settings that exclude each other, the safer one wins. Blocked SSH forwarding turns X11 forwarding off, and a fixed restart time replaces the minutes after the update.
 > - A setting from the command line is not asked again. See [Options](../README.md#options) for how the questions work.
@@ -66,7 +66,7 @@ The script never changes a container that already exists. If the setup stops hal
 | `--id <containerId>` | The container ID. | Next free ID |
 | `--hostname <hostName>` | The host name. | `ubuntu-` and 8 random letters or digits, such as `ubuntu-k3f9x2ab` |
 | `--ubuntu <ubuntuVersion>` | The Ubuntu version, such as `24.04`. | Newest LTS that Proxmox offers |
-| `--template-storage <templateStorageName>` | Where the template is kept. | `local`, or else the first one that can hold templates |
+| `--template-storage <templateStorageName>` | Where the template is kept. | One that has the template already, or else any that can hold it. Of several, `local` or else the first |
 | `--storage <diskStorageName>` | Where the disk is kept. | `local-lvm`, or else the first one that can hold disks |
 | `--disk <sizeInGb>` | The disk size. | `8` GB |
 | `--cores <coreCount>` | CPU cores. | `2` |

@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.0'
+version='1.4.1'
 title='Docker setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Docker, starts it, and can let a user run it without sudo.'
@@ -102,7 +102,10 @@ main() {
 
     check_given check_user "$user"
     if [ -z "$user" ]; then
-        table_rows 'User|ID|Home' "$(echo none; login_users | user_rows)"
+        # This script takes it from no one, so only the users who do not have it yet are listed.
+        members=$(getent group docker | cut -d: -f4)
+        [ -z "$members" ] || ! can_ask || log "Users who can run Docker without sudo already: $members"
+        table_rows 'User|ID|Home' "$(echo none; login_users | grep -vxF -e "$(printf '%s\n' "$members" | tr , '\n')" | user_rows)"
         choose "User who may run Docker without sudo. This gives them root power" none "$table_body" "$table_head"
         [ "$answer" = none ] || user=$answer
     fi
@@ -116,20 +119,20 @@ main() {
         log "Docker is already installed."
     elif command -v pacman >/dev/null 2>&1; then
         debug "Package manager: pacman."
-        pacman -S --needed --noconfirm docker docker-buildx docker-compose </dev/null
+        run pacman -S --needed --noconfirm docker docker-buildx docker-compose </dev/null
     elif grep -Eq '^ID="?kali"?$' /etc/os-release; then
         debug "OS: Kali. Using its own docker.io package."
-        DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
-        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y docker.io docker-compose </dev/null
+        run env DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
+        run env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y docker.io docker-compose </dev/null
     else
         debug "Using the installer from get.docker.com."
-        curl -fsSL https://get.docker.com -o "$work_dir/get-docker.sh" || fail "Could not download the Docker installer."
-        sh "$work_dir/get-docker.sh" </dev/null
+        run curl -fsSL https://get.docker.com -o "$work_dir/get-docker.sh" || fail "Could not download the Docker installer."
+        run sh "$work_dir/get-docker.sh" </dev/null
     fi
-    systemctl enable --now docker
+    run systemctl enable --now docker
 
     if [ -n "$user" ]; then
-        usermod -aG docker "$user"
+        run usermod -aG docker "$user"
         warn "User '$user' can use Docker without sudo after logging in again. This gives them the same power as root."
     fi
     success "Installed: $(docker --version)"

@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.0'
+version='1.6.1'
 title='Fail2ban setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Fail2Ban and bans addresses with too many failed SSH logins. By default for one hour, after three in ten minutes.'
@@ -79,12 +79,12 @@ load_shared() {
 
 install_packages() {
     if command -v apt-get >/dev/null 2>&1; then
-        DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
-        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "$@" </dev/null
+        run env DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
+        run env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "$@" </dev/null
     elif command -v dnf >/dev/null 2>&1; then
-        dnf install -y "$@" </dev/null
+        run dnf install -y "$@" </dev/null
     else
-        pacman -S --needed --noconfirm "$@" </dev/null
+        run pacman -S --needed --noconfirm "$@" </dev/null
     fi
 }
 
@@ -128,18 +128,23 @@ main() {
     check_given check_addresses "${extra# }"
     check_given check_failed_logins "$failed_logins"
     check_given check_duration "$duration"
+    # The defaults of the questions are what an earlier run set.
+    never_now='' failed_now='' ban_now=''
     if can_ask && [ -f "$config_file" ]; then
-        log "Settings now: $(grep -E '^(ignoreip|maxretry|bantime) = ' "$config_file" | paste -sd , - | sed 's/,/, /g')"
+        never_now=$(sed -n 's/^ignoreip = //p' "$config_file" | tr ' ' '\n' | grep -vxF -e "$(printf '%s\n' "$ignore" | tr ' ' '\n')" | paste -sd ' ' -)
+        failed_now=$(sed -n 's/^maxretry = //p' "$config_file")
+        ban_now=$(sed -n 's/^bantime = //p' "$config_file")
     fi
     if [ -z "$extra" ]; then
-        ask "Other addresses to never ban, separated by spaces. Leave empty for none" '' check_addresses
+        ask_kept "Addresses to never ban, next to this computer and Tailscale devices, separated by spaces" "$never_now" check_addresses
         extra=$answer
     fi
-    [ -n "$failed_logins" ] || { ask "Failed logins before a ban" 3 check_failed_logins; failed_logins=$answer; }
-    [ -n "$duration" ] || { ask "Ban time, such as 30m, 1h or 7d" 1h check_duration; duration=$answer; }
+    [ -n "$failed_logins" ] || { ask "Failed logins before a ban" "${failed_now:-3}" check_failed_logins; failed_logins=$answer; }
+    [ -n "$duration" ] || { ask "Ban time, such as 30m, 1h or 7d" "${ban_now:-1h}" check_duration; duration=$answer; }
     for address in $extra; do ignore="$ignore $address"; done
 
-    mkdir -p /run/sshd
+    run mkdir -p /run/sshd
+    show_read sshd -T
     ports=$(sshd -T | awk 'tolower($1) == "port" { print $2 }' | sort -u | paste -sd, -)
     [ -n "$ports" ] || fail "Could not read the SSH port."
     debug "SSH ports: $ports. Never ban: $ignore. Ban after '$failed_logins' failed logins, for '$duration'."
@@ -159,7 +164,8 @@ main() {
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
     [ ! -f "$config_file" ] || cp "$config_file" "$work_dir/previous"
 
-    log "Writing '$config_file' for port '$ports'."
+    log "Fail2Ban will watch SSH on port '$ports'."
+    show_write "$config_file"
     cat > "$config_file" <<EOF
 # Written by fail2ban.sh. Running it again replaces this file.
 [sshd]
@@ -172,19 +178,19 @@ findtime = 10m
 maxretry = $failed_logins
 banaction = nftables-multiport
 EOF
-    debug "Wrote '$config_file'."
 
+    show_read fail2ban-client -t
     if ! fail2ban-client -t; then
         if [ -f "$work_dir/previous" ]; then
-            cp "$work_dir/previous" "$config_file"
+            run cp "$work_dir/previous" "$config_file"
         else
-            rm -f "$config_file"
+            run rm -f "$config_file"
         fi
         fail "Fail2Ban did not accept the settings. The old settings are back."
     fi
 
-    systemctl enable --quiet fail2ban
-    systemctl restart fail2ban
+    run systemctl enable --quiet fail2ban
+    run systemctl restart fail2ban
     tries=0
     until fail2ban-client status sshd 2>/dev/null; do
         tries=$((tries + 1))

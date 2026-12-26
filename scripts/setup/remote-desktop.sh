@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.0'
+version='1.6.1'
 title='Remote desktop setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs xRDP, so a Linux desktop can be opened with Remote Desktop, and allows it on one network interface only.'
@@ -171,18 +171,20 @@ main() {
         users=$(login_users)
         [ -n "$users" ] || fail "There is no user to log in with. Run create-user.sh first."
         table_rows 'User|ID|Home' "$(printf '%s\n' "$users" | user_rows)"
-        choose "User who opens the desktop" '' "$table_body" "$table_head"
+        choose "User who opens the desktop" "$(only_one "$users")" "$table_body" "$table_head"
         user=$answer
         check check_user "$user"
     fi
     if [ -z "$desktop" ]; then
-        choose "Desktop to open" '' "$installed" 'Desktop'
+        choose "Desktop to open" "$(only_one "$installed")" "$installed" 'Desktop'
         desktop=$answer
         check check_desktop "$desktop"
     fi
     if [ -z "$interface" ]; then
+        # The one of an earlier run is the default. Without that it is always asked, as this opens a port.
+        ! can_ask || interface=$(ufw show added | sed -n "s/.* comment '${ufw_mark}Remote Desktop over \(.*\)'\$/\1/p" | head -n 1)
         table_rows 'Interface|State|Addresses' "$(interface_rows)"
-        choose "Network interface that may connect. tailscale0 is the safest" '' "$table_body" "$table_head"
+        choose "Network interface to open Remote Desktop on. tailscale0 is the safest" "$interface" "$table_body" "$table_head"
         interface=$answer
         check check_interface "$interface"
     fi
@@ -192,12 +194,12 @@ main() {
     log "Installing xRDP."
     if command -v apt-get >/dev/null 2>&1; then
         debug "Package manager: apt."
-        DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
-        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y xrdp xorgxrdp </dev/null
+        run env DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
+        run env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y xrdp xorgxrdp </dev/null
     else
         debug "Package manager: dnf."
         enable_epel
-        dnf install -y xrdp xorgxrdp </dev/null
+        run dnf install -y xrdp xorgxrdp </dev/null
     fi
 
     work_dir=$(mktemp -d)
@@ -213,16 +215,15 @@ EOF
     session_file="$(home_of "$user")/.xsession"
     if [ -f "$session_file" ] && ! runuser -u "$user" -- cmp -s - "$session_file" <"$work_dir/xsession"; then
         backup="$session_file.$(state_stamp).bak"
-        runuser -u "$user" -- cp -p "$session_file" "$backup" </dev/null || fail "Could not save '$session_file' as '$backup' as user '$user'."
+        run runuser -u "$user" -- cp -p "$session_file" "$backup" </dev/null || fail "Could not save '$session_file' as '$backup' as user '$user'."
         warn "Old '$session_file' saved as '$backup'."
     fi
     user_write "$user" "$session_file" 755 <"$work_dir/xsession" || fail "Could not write '$session_file' as user '$user'."
-    debug "Wrote '$session_file'."
 
-    ufw allow in on "$interface" to any port 3389 proto tcp comment "Remote Desktop over $interface"
+    add_rule "allow in on $interface to any port 3389 proto tcp" "Remote Desktop over $interface"
     remove_old_rules 'Remote Desktop over ' "Remote Desktop over $interface"
-    systemctl enable --quiet xrdp
-    systemctl restart xrdp
+    run systemctl enable --quiet xrdp
+    run systemctl restart xrdp
     warn "Connect to port 3389 through '$interface' and log in as '$user' with their Linux password."
 }
 

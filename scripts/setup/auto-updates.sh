@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.0'
+version='1.6.1'
 title='Automatic updates setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on daily automatic updates at 03:00, server time. The system restarts at 03:45 when an update needs it.'
@@ -76,7 +76,8 @@ load_shared() {
 # <--Febkosq8 loader - end-->
 
 set_timer() {
-    mkdir -p "/etc/systemd/system/$1.d"
+    run mkdir -p "/etc/systemd/system/$1.d"
+    show_write "/etc/systemd/system/$1.d/override.conf"
     cat > "/etc/systemd/system/$1.d/override.conf" <<EOF
 [Timer]
 OnCalendar=
@@ -91,20 +92,21 @@ EOF
 # on a reload and on a start. So the timers are stopped during the reload, and the stamp then says that they ran just now.
 start_timers() {
     # A timer that is new to this system cannot be stopped yet.
-    systemctl stop "$@" 2>/dev/null || true
-    systemctl daemon-reload
-    systemctl enable --quiet "$@"
-    mkdir -p /var/lib/systemd/timers
-    for timer_name in "$@"; do touch "/var/lib/systemd/timers/stamp-$timer_name"; done
-    systemctl start "$@"
+    run systemctl stop "$@" 2>/dev/null || true
+    run systemctl daemon-reload
+    run systemctl enable --quiet "$@"
+    run mkdir -p /var/lib/systemd/timers
+    for timer_name in "$@"; do run touch "/var/lib/systemd/timers/stamp-$timer_name"; done
+    run systemctl start "$@"
+    show_read systemctl list-timers "$@" --no-pager
     systemctl list-timers "$@" --no-pager
 }
 
 # Debian, Ubuntu and Kali.
 updates_apt() {
     log "Installing unattended-upgrades."
-    DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
-    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y unattended-upgrades </dev/null
+    run env DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
+    run env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y unattended-upgrades </dev/null
 
     # The packaged settings already allow security updates. These lines add the other updates of the system itself.
     # shellcheck disable=SC2016 # Apt fills these in, not the shell.
@@ -116,6 +118,7 @@ updates_apt() {
 
     # This file is read after the packaged settings, so those stay untouched.
     # Automatic-Reboot-Time goes to the shutdown command as it is, after the updates are in.
+    show_write /etc/apt/apt.conf.d/52auto-updates
     cat > /etc/apt/apt.conf.d/52auto-updates <<EOF
 // Written by auto-updates.sh. Running it again replaces this file.
 APT::Periodic::Update-Package-Lists "1";
@@ -126,21 +129,21 @@ Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
 Unattended-Upgrade::Automatic-Reboot "$reboot";
 Unattended-Upgrade::Automatic-Reboot-Time "${reboot_when:-03:45}";
 EOF
+    show_read apt-config dump
     apt-config dump >/dev/null || fail "Apt did not accept /etc/apt/apt.conf.d/52auto-updates."
-    debug "Wrote /etc/apt/apt.conf.d/52auto-updates."
 
     set_timer apt-daily.timer 02:00
     set_timer apt-daily-upgrade.timer 03:00
     start_timers apt-daily.timer apt-daily-upgrade.timer
-    systemctl enable --quiet unattended-upgrades
-    systemctl restart unattended-upgrades
+    run systemctl enable --quiet unattended-upgrades
+    run systemctl restart unattended-upgrades
 }
 
 # Fedora and RHEL-like systems.
 updates_dnf() {
     log "Installing dnf-automatic."
     # Fedora with dnf 5 installs dnf5-plugin-automatic for this name.
-    dnf install -y dnf-automatic </dev/null
+    run dnf install -y dnf-automatic </dev/null
     timer=dnf-automatic.timer
     if systemctl cat dnf5-automatic.timer >/dev/null 2>&1; then
         timer=dnf5-automatic.timer
@@ -153,16 +156,16 @@ updates_dnf() {
     dnf_first='# Written by auto-updates.sh. Running it again replaces this file.'
     if [ -f "$dnf_file" ] && [ "$(head -n 1 "$dnf_file")" != "$dnf_first" ]; then
         backup="$dnf_file.$(state_stamp).bak"
-        cp -p "$dnf_file" "$backup"
+        run cp -p "$dnf_file" "$backup"
         warn "Old '$dnf_file' saved as '$backup'."
     fi
+    show_write "$dnf_file"
     # The timer already waits a random time. Without random_sleep = 0, dnf 4 adds up to 5 minutes to that.
     {
         printf '%s\n[commands]\nupgrade_type = default\nrandom_sleep = 0\ndownload_updates = yes\napply_updates = yes\n' "$dnf_first"
         [ "$reboot" = false ] || printf 'reboot = when-needed\nreboot_command = shutdown -r %s\n' "$reboot_when"
         printf '\n[emitters]\nemit_via = stdio\n'
     } > "$dnf_file"
-    debug "Wrote '$dnf_file'."
 
     set_timer "$timer" 03:00
     start_timers "$timer"
@@ -175,6 +178,7 @@ updates_pacman() {
     # A kernel update removes the modules of the running kernel. A container never had them, so it never restarts.
     # In a service file, $$ stands for one $.
     [ "$reboot" = false ] || update="/bin/sh -c 'kernel=/usr/lib/modules/\$\$(uname -r)/kernel; had=0; [ ! -d \"\$\$kernel\" ] || had=1; $update || exit 1; [ \"\$\$had\" = 0 ] || [ -d \"\$\$kernel\" ] || shutdown -r $reboot_when'"
+    show_write /etc/systemd/system/auto-updates.service
     cat > /etc/systemd/system/auto-updates.service <<EOF
 # Written by auto-updates.sh. Running it again replaces this file.
 [Unit]
@@ -186,6 +190,7 @@ After=network-online.target
 Type=oneshot
 ExecStart=$update
 EOF
+    show_write /etc/systemd/system/auto-updates.timer
     cat > /etc/systemd/system/auto-updates.timer <<EOF
 # Written by auto-updates.sh. Running it again replaces this file.
 [Unit]
@@ -199,7 +204,6 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 EOF
-    debug "Wrote /etc/systemd/system/auto-updates.service and /etc/systemd/system/auto-updates.timer."
     start_timers auto-updates.timer
     warn "Updates on Arch sometimes need a step by hand. Read https://archlinux.org/news/ and check: journalctl -u auto-updates"
 }
@@ -241,18 +245,30 @@ main() {
     check_given check_time "$reboot_at"
     check_given check_minutes "$reboot_after"
     if [ -z "$reboot_at$reboot_after$reboot" ]; then
-        ask_yes "Restart by itself when an update needs it?" y
+        by_clock='At a clock time'
+        by_minutes='Some minutes after the update has finished'
+        restart_now=y when_now=$by_clock at_now=03:45 after_now=20
+        # The defaults are what an earlier run set.
+        for file in /etc/apt/apt.conf.d/52auto-updates /etc/dnf/automatic.conf /etc/systemd/system/auto-updates.service; do
+            can_ask && grep -qs 'Written by auto-updates.sh' "$file" || continue
+            time_now=$(sed -n "s/.*Automatic-Reboot-Time \"\(.*\)\".*/\1/p; s/.*shutdown -r \([^ ']*\).*/\1/p" "$file")
+            ! grep -q 'Automatic-Reboot "false"' "$file" || time_now=
+            case $time_now in
+                '') restart_now=n ;;
+                +*) when_now=$by_minutes after_now=${time_now#+} ;;
+                *) at_now=$time_now ;;
+            esac
+        done
+        ask_yes "Restart by itself when an update needs it? Apps then stop for a short time" "$restart_now"
         if [ "$answer" -eq 0 ]; then
             reboot=false
         else
-            by_clock='At a clock time'
-            by_minutes='Some minutes after the update has finished'
-            choose "When to restart" "$by_clock" "$(printf '%s\t%s\n' "$by_clock" "$by_clock" "$by_minutes" "$by_minutes")" 'When'
+            choose "When to restart" "$when_now" "$(printf '%s\t%s\n' "$by_clock" "$by_clock" "$by_minutes" "$by_minutes")" 'When'
             if [ "$answer" = "$by_clock" ]; then
-                ask "Time of the restart, in '$(date +%Z)' time" 03:45 check_time
+                ask "Time of the restart, in '$(date +%Z)' time" "$at_now" check_time
                 reboot_at=$answer
             else
-                ask "Minutes after the update has finished" 20 check_minutes
+                ask "Minutes after the update has finished" "$after_now" check_minutes
                 reboot_after=$answer
             fi
         fi

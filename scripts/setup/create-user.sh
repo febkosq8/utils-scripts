@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.0'
+version='1.5.1'
 title='User setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates a sudo user and gives it SSH keys. An existing user is kept and updated.'
@@ -173,6 +173,7 @@ private_key_write() {
     key_print=$(cat "$1/print")
     key_target=$user_home/.ssh/$key_name
     if [ -e "$1/key_there" ]; then
+        say RUN "chmod 600 $(command_text "$key_target"), as user '$user' and only if others can read it."
         if ! key_changed=$(key_private "$key_name"); then
             warn "Could not check or set the mode of '$key_target'. ssh refuses a key that others can read."
         elif [ -n "$key_changed" ]; then
@@ -196,6 +197,7 @@ private_key_write() {
 # Usage: user_file NAME MODE. Writes what it reads to a new file in the user's ~/.ssh. It runs as the user, so a link there
 # leads nowhere the user cannot write. The umask keeps the file private from the start, and set -C never overwrites one.
 user_file() {
+    show_write "$user_home/.ssh/$1" "$user"
     # shellcheck disable=SC2016 # The user's shell expands these.
     runuser -u "$user" -- env HOME="$user_home" sh -c 'umask 077
 mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh" && cd "$HOME/.ssh" && (set -C && : >"$1") || exit 1
@@ -223,6 +225,7 @@ main() {
     github_keys=
     url_from=
     url=
+    url_shown=
     url_keys=
     add_febkosq8_ssh_keys=
     private_keys=
@@ -292,9 +295,15 @@ main() {
 
     # Where the user's SSH keys come from, without what an option already set.
     with_keys=$(key_users)
+    if can_ask && printf '%s\n' "$with_keys" | grep -Fxq -e "$user"; then
+        log "User '$user' has SSH keys already. They stay, and what you choose is added."
+    fi
+    # Copying from the user itself would do nothing. With one other user, the row says who that is, as that is not asked then.
+    with_keys=$(printf '%s\n' "$with_keys" | grep -vxF -e "$user") || :
+    copy_only=$(only_one "$with_keys")
     sources=
     tab=$(printf '\t')
-    [ -n "$copy_from" ] || [ -z "$with_keys" ] || sources="user${tab}The keys of another user on this system
+    [ -n "$copy_from" ] || [ -z "$with_keys" ] || sources="user${tab}The keys of ${copy_only:-another user on this system}
 "
     [ "$add_github" -eq 1 ] || sources="${sources}github${tab}The keys of a GitHub profile
 "
@@ -310,7 +319,7 @@ main() {
             case $source in
                 user)
                     table_rows 'User|ID|Home' "$(printf '%s\n' "$with_keys" | user_rows)"
-                    choose "Copy the SSH keys of" '' "$table_body" "$table_head"
+                    choose "Copy the SSH keys of" "$copy_only" "$table_body" "$table_head"
                     copy_from=$answer ;;
                 github) ask_keys github_fetch "GitHub name or address" check_github ;;
                 url) ask_keys url_fetch "The https address of the keys. Whoever controls it decides who can log in" check_url ;;
@@ -319,9 +328,13 @@ main() {
         done
     fi
     [ -n "$private_keys" ] || ask_private_keys "$user"
+    # The safe answer stays the default, so this says when the other one is set now.
+    if [ -z "$passwordless" ] && can_ask && grep -qs NOPASSWD "/etc/sudoers.d/90-$user"; then
+        log "User '$user' can use sudo without a password now. With no, sudo asks for it again."
+    fi
     [ -n "$passwordless" ] || { ask_yes "Let '$user' use sudo without a password?" n; passwordless=$answer; }
 
-    debug "User: $user. Copy keys from: ${copy_from:-none}. GitHub: ${github:-none}. Address: ${url:-none}. Febkosq8's keys: $add_febkosq8_ssh_keys. Private keys: $(printf '%s\n' "${private_keys:-none}" | paste -sd ' ' -). Passwordless sudo: $passwordless."
+    debug "User: $user. Copy keys from: ${copy_from:-none}. GitHub: ${github:-none}. Address: ${url_shown:-none}. Febkosq8's keys: $add_febkosq8_ssh_keys. Private keys: $(printf '%s\n' "${private_keys:-none}" | paste -sd ' ' -). Passwordless sudo: $passwordless."
 
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
@@ -333,19 +346,19 @@ main() {
     done
 
     if [ "$add_febkosq8_ssh_keys" -eq 1 ]; then
-        curl -fsSL "$add_keys_url" -o "$work_dir/add-keys.sh" || fail "Could not download add-keys.sh."
+        run curl -fsSL "$add_keys_url" -o "$work_dir/add-keys.sh" || fail "Could not download add-keys.sh."
     fi
 
     if id "$user" >/dev/null 2>&1; then
         log "User '$user' already exists."
     else
-        useradd --create-home --shell /bin/bash "$user"
+        run useradd --create-home --shell /bin/bash "$user"
         success "User '$user' created."
     fi
 
     # Lets the user read system logs, which the login summary needs: the journal, and on Debian and Ubuntu the files in /var/log.
     for group in systemd-journal adm; do
-        ! getent group "$group" >/dev/null || usermod -aG "$group" "$user"
+        ! getent group "$group" >/dev/null || run usermod -aG "$group" "$user"
     done
 
     user_home=$(home_of "$user")
@@ -354,7 +367,7 @@ main() {
         keys_file="$user_home/.ssh/authorized_keys"
         # The user controls this folder, so root reads and writes nothing in it. A planted link could lead to any file.
         # shellcheck disable=SC2016 # The user's shell expands these.
-        runuser -u "$user" -- sh -c 'umask 077; mkdir -p "$1" && chmod 700 "$1"' sh "$user_home/.ssh" </dev/null ||
+        run runuser -u "$user" -- sh -c 'umask 077; mkdir -p "$1" && chmod 700 "$1"' sh "$user_home/.ssh" </dev/null ||
             fail "Could not set up '$user_home/.ssh' as user '$user'. It must belong to '$user'."
         : > "$work_dir/old"
         [ ! -f "$keys_file" ] || runuser -u "$user" -- cat "$keys_file" </dev/null > "$work_dir/old" ||
@@ -385,14 +398,14 @@ main() {
         [ -z "$github" ] || keys_block GitHub "$github_keys" "$work_dir/keys"
         [ -z "$url" ] || keys_block URL "$url_keys" "$work_dir/keys"
         user_write "$user" "$keys_file" 600 <"$work_dir/keys" || fail "Could not write '$keys_file' as user '$user'."
-        debug "Wrote '$keys_file'."
         [ -z "$copy_from" ] || success "SSH keys copied from '$copy_from'."
         [ -z "$github" ] || success "SSH keys of 'github.com/$github' are in place."
-        [ -z "$url" ] || success "SSH keys from '$url' are in place."
+        [ -z "$url" ] || success "SSH keys from '$url_shown' are in place."
     fi
 
     if [ "$add_febkosq8_ssh_keys" -eq 1 ]; then
         cd /
+        say RUN "$(command_text runuser -u "$user" -- env HOME="$user_home" sh) < $(command_text "$work_dir/add-keys.sh")"
         runuser -u "$user" -- env HOME="$user_home" sh < "$work_dir/add-keys.sh"
     fi
 
@@ -406,9 +419,9 @@ main() {
     else
         printf '%s ALL=(ALL:ALL) ALL\n' "$user" > "$work_dir/sudoers"
     fi
+    show_read visudo -cf "$work_dir/sudoers"
     visudo -cf "$work_dir/sudoers" >/dev/null || fail "The sudo rule is not valid. Nothing was changed for sudo."
-    install -m 440 -o root -g root "$work_dir/sudoers" "/etc/sudoers.d/90-$user"
-    debug "Wrote '/etc/sudoers.d/90-$user'."
+    run install -m 440 -o root -g root "$work_dir/sudoers" "/etc/sudoers.d/90-$user"
 
     if [ "$passwordless" -eq 1 ]; then
         success "User '$user' can use sudo without a password."
@@ -416,6 +429,7 @@ main() {
         # sudo asks for a password, and this user does not have one yet.
         if can_ask; then
             warn "Choose a password for '$user'. It is needed for sudo."
+            show_command passwd "$user"
             state_flush
             # passwd can stop after a typing error, so it gets three tries.
             passwd "$user" </dev/tty || passwd "$user" </dev/tty || passwd "$user" </dev/tty ||

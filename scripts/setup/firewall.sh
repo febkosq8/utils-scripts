@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.0'
+version='1.6.1'
 title='Firewall setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on UFW. It blocks incoming traffic, except SSH and the ports you open, on the chosen network interfaces.'
@@ -77,12 +77,12 @@ load_shared() {
 
 install_packages() {
     if command -v apt-get >/dev/null 2>&1; then
-        DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
-        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "$@" </dev/null
+        run env DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
+        run env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "$@" </dev/null
     elif command -v dnf >/dev/null 2>&1; then
-        dnf install -y "$@" </dev/null
+        run dnf install -y "$@" </dev/null
     else
-        pacman -S --needed --noconfirm "$@" </dev/null
+        run pacman -S --needed --noconfirm "$@" </dev/null
     fi
 }
 
@@ -99,6 +99,35 @@ check_interfaces() {
 
 check_more_ports() {
     [ -z "$1" ] || check_ports "$1"
+}
+
+# Reads the output of "ufw show added". Prints the interfaces where this script opened SSH or an extra port, and those where a
+# rule without our mark allows $ssh_ports from everywhere. A rule for some addresses only does not count, as a tick opens SSH for all.
+open_interfaces() {
+    awk -v mark="$ufw_mark" -v ssh_ports="$(printf '%s\n' "$ssh_ports" | paste -sd ' ' -)" '
+        !/^ufw (allow|limit) in on / { next }
+        {
+            note = ""
+            at = index($0, " comment \047")
+            if (at) { note = substr($0, at + 10); $0 = substr($0, 1, at - 1) }
+            if (index(note, mark "SSH over ") == 1) { print $5; next }
+            if (index(note, mark "Extra port ") == 1) { extra = 1; print $5; next }
+            sub(/ log(-all)? to /, " to ")
+            if ($6 " " $7 == "to any" && $8 " " $9 == "app OpenSSH") { $8 = "port"; $9 = 22 }
+            if ($6 " " $7 " " $8 != "to any port" || ($10 == "proto" && $11 != "tcp")) next
+            # The port can be a list with ranges, such as 22,8000:8010.
+            count = split($9, parts, ",")
+            wanted = split(ssh_ports, ports, " ")
+            for (i = 1; i <= count; i++) {
+                ends = split(parts[i], range, ":")
+                for (j = 1; j <= wanted; j++)
+                    if (ports[j] + 0 >= range[1] + 0 && ports[j] + 0 <= range[ends] + 0) by_hand[++hands] = $5
+            }
+        }
+        # Extra ports open on every ticked interface. So with some open, one that only has your own SSH rule stays unticked.
+        # That rule stays as it is, so SSH stays open there.
+        END { if (!extra) for (i = 1; i <= hands; i++) print by_hand[i] }
+    '
 }
 
 main() {
@@ -135,6 +164,7 @@ main() {
     fi
     machine_end
 
+    show_read ip route show default
     default_interface=$(ip route show default | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')
     default_interface=${default_interface%%@*}
     has_tailscale=0
@@ -149,6 +179,13 @@ main() {
         [ -n "$default_interface" ] || fail "--firewall-forward-tailscale needs a default route."
     fi
 
+    # Read the ports from SSH itself, so the running SSH port is always allowed.
+    run mkdir -p /run/sshd
+    show_read sshd -T
+    ssh_ports=$(sshd -T | awk 'tolower($1) == "port" { print $2 }' | sort -u)
+    [ -n "$ssh_ports" ] || fail "Could not read the SSH port. The firewall was not changed."
+    debug "SSH ports: $(printf "%s\n" "$ssh_ports" | paste -sd, -)."
+
     if [ -z "$interfaces" ]; then
         suggested=$default_interface
         entries=$(interface_rows)
@@ -158,40 +195,47 @@ main() {
             printf '%s\n' "$entries" | grep -q '^tailscale0[[:space:]]' || entries="$entries
 $(printf 'tailscale0\tNot connected\t-')"
         fi
-        # The ones of an earlier run stay ticked, so a rerun closes SSH nowhere by itself. One that is gone is left out.
+        # The ones that are open now stay ticked, so a rerun closes SSH nowhere by itself. One that is gone is left out.
+        earlier=
         if command -v ufw >/dev/null 2>&1; then
-            for interface in $(ufw show added | sed -n "s/^ufw allow in on \([^ ]*\) .* comment 'SSH over .*/\1/p"); do
-                case " $suggested " in *" $interface "*) continue ;; esac
-                [ -n "$(check_interfaces "$interface")" ] || suggested="$suggested $interface"
+            show_read ufw show added
+            for interface in $(ufw show added | open_interfaces); do
+                case "$earlier " in *" $interface "*) continue ;; esac
+                [ -n "$(check_interfaces "$interface")" ] || earlier="$earlier $interface"
             done
         fi
-        table_rows 'Interface|State|Addresses' "$entries"
-        tick "Network interfaces to allow SSH on" "$suggested" "$table_body" check_interfaces "$table_head"
-        interfaces=$answer
-    fi
-    if [ -z "$open_ports" ]; then
-        if can_ask && command -v ufw >/dev/null 2>&1; then
-            open_now=$(ufw show added | sed -n "s/.* comment 'Extra port \([^ ]*\) over .*/\1/p" | sed 's#/tcp$##' | awk '!seen[$0]++' | paste -sd , -)
-            [ -z "$open_now" ] || log "Other ports open now: $open_now. The ones you leave out are closed."
+        # In the question only those are ticked, so Enter also opens nothing new. --defaults adds the usual ones.
+        if [ -n "$earlier" ] && can_ask; then suggested=$earlier; else suggested="$suggested$earlier"; fi
+        # SSH needs at least one, so with a single interface there is no choice.
+        interfaces=$(only_one "$(printf '%s\n' "$entries" | cut -f 1)")
+        if [ -n "$interfaces" ]; then
+            check check_interfaces "$interfaces"
+            log "SSH is allowed on '$interfaces', the only network interface."
+        else
+            table_rows 'Interface|State|Addresses' "$entries"
+            tick "Network interfaces to allow SSH on" "$suggested" "$table_body" check_interfaces "$table_head"
+            interfaces=$answer
         fi
-        ask "Other ports to open, separated by commas, such as 80,443 or 51820/udp. Leave empty for none" '' check_more_ports
+    fi
+    # What an earlier run opened is the default of the questions, so Enter closes nothing by surprise.
+    rules_now=
+    ! can_ask || ! command -v ufw >/dev/null 2>&1 || rules_now=$(ufw show added)
+    if [ -z "$open_ports" ]; then
+        open_now=$(printf '%s\n' "$rules_now" | sed -n "s/.* comment '${ufw_mark}Extra port \([^ ]*\) over .*/\1/p" | sed 's#/tcp$##' | awk '!seen[$0]++' | paste -sd , -)
+        ask_kept "Ports to open next to SSH, separated by commas, such as 80,443 or 51820/udp" "$open_now" check_more_ports
         open_ports=$answer
     fi
     if [ -z "$forward" ]; then
         forward=0
         # Tailscale traffic can only be passed on when there is a main network.
         if [ "$has_tailscale" -eq 1 ] && [ -n "$default_interface" ]; then
-            ask_yes "Let Tailscale devices reach the main network?" n
+            forward_now=n
+            case $rules_now in *" comment '${ufw_mark}Forward Tailscale to "*) forward_now=y ;; esac
+            ask_yes "Let your Tailscale devices reach the main network through this device? Shared networks and an exit node need it" "$forward_now"
             forward=$answer
         fi
     fi
     debug "Interfaces: ${interfaces# }. Open ports: ${open_ports:-none}. Forward Tailscale: $forward."
-
-    # Read the ports from SSH itself, so the running SSH port is always allowed.
-    mkdir -p /run/sshd
-    ssh_ports=$(sshd -T | awk 'tolower($1) == "port" { print $2 }' | sort -u)
-    [ -n "$ssh_ports" ] || fail "Could not read the SSH port. The firewall was not changed."
-    debug "SSH ports: $(printf "%s\n" "$ssh_ports" | paste -sd, -)."
 
     if ! command -v ufw >/dev/null 2>&1; then
         log "Installing UFW."
@@ -204,7 +248,7 @@ $(printf 'tailscale0\tNot connected\t-')"
     for interface in $interfaces; do
         for port in $ssh_ports; do
             log "Allowing SSH on '$interface', port '$port'."
-            ufw allow in on "$interface" to any port "$port" proto tcp comment "SSH over $interface on port $port"
+            add_rule "allow in on $interface to any port $port proto tcp" "SSH over $interface on port $port"
             ssh_kept="$ssh_kept
 SSH over $interface on port $port"
         done
@@ -217,7 +261,7 @@ SSH over $interface on port $port"
         [ "$port" = "$open_port" ] || proto=udp
         for interface in $interfaces; do
             log "Opening port '$port/$proto' on '$interface'."
-            ufw allow in on "$interface" to any port "$port" proto "$proto" comment "Extra port $port/$proto over $interface"
+            add_rule "allow in on $interface to any port $port proto $proto" "Extra port $port/$proto over $interface"
             port_kept="$port_kept
 Extra port $port/$proto over $interface"
         done
@@ -225,17 +269,18 @@ Extra port $port/$proto over $interface"
     forward_kept=
     if [ "$forward" -eq 1 ]; then
         log "Allowing traffic from Tailscale to '$default_interface'."
-        ufw route allow in on tailscale0 out on "$default_interface" comment "Forward Tailscale to $default_interface"
+        add_rule "route allow in on tailscale0 out on $default_interface" "Forward Tailscale to $default_interface"
         forward_kept="Forward Tailscale to $default_interface"
     fi
     remove_old_rules 'SSH over ' "$ssh_kept"
     remove_old_rules 'Extra port ' "$port_kept"
     remove_old_rules 'Forward Tailscale to ' "$forward_kept"
 
-    ufw default deny incoming
-    ufw default allow outgoing
-    ufw --force enable
-    systemctl enable --quiet ufw.service
+    run ufw default deny incoming
+    run ufw default allow outgoing
+    run ufw --force enable
+    run systemctl enable --quiet ufw.service
+    show_read ufw status verbose
     ufw status verbose
     warn "Keep this session open and test SSH from a new terminal."
 }

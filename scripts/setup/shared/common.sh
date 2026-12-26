@@ -2,11 +2,12 @@
 # Log lines, errors, run time and the state file. Also two helpers that keep files and firewall rules clean.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.3.0
+# Version: 1.3.1
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Lines look like [25-Dec-2026 17:05:04 UTC] [LEVEL] [script] message, with [core] for the shared parts. The loader block in
-# each script has say_as and utc_time for that. ERROR goes to stderr. DEBUG shows only with --verbose.
+# each script has say_as and utc_time for that. ERROR goes to stderr. DEBUG shows only with --verbose. RUN is a command that
+# changes the system, or a file the script writes.
 # Everything a run prints is also copied to a state file, for debugging, in ~/.local/state/febkosq8-utils-scripts of the
 # person who ran the script. With sudo that is the user who called sudo. The last 10 runs of each script are kept.
 # With --no-state-file there is none.
@@ -16,8 +17,6 @@ state_owner=
 # A script with stages keeps here where it is, such as "stage 1 of 7 (Checks)", for the last line of a run that stops.
 state_where=
 state_t0=$load_t0
-state_break='
-'
 verbose=0
 # The scripts run on a host and in its containers, so this says which one is meant: this machine ('name').
 this_machine=$(uname -n | tr -cd 'A-Za-z0-9._-')
@@ -58,6 +57,52 @@ core_fail() {
     exit 1
 }
 
+# Usage: shell_quote VALUE. Prints VALUE so that a shell reads it back as one word.
+shell_quote() {
+    case $1 in
+        ''|*[!A-Za-z0-9_./:@%+,=-]*) printf '%s\n' "$1" | sed "s/'/'\\\\''/g; 1s/^/'/; \$s/\$/'/" ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
+# Usage: command_text COMMAND ARGS... Prints the command the way you would type it. A value with a line break or another control
+# character could fake a log line or change the terminal, so a placeholder takes its place.
+command_text() {
+    command_line=
+    for command_word in "$@"; do
+        case $command_word in
+            *[[:cntrl:]]*) command_word="'<textWithLineBreaks>'" ;;
+            *) command_word=$(shell_quote "$command_word") ;;
+        esac
+        command_line="$command_line${command_line:+ }$command_word"
+    done
+    # In UTF-8 there are also control characters of two bytes.
+    printf '%s\n' "$command_line" | LC_ALL=C sed "s/$(printf '\302')[$(printf '\200')-$(printf '\237')]/?/g"
+}
+
+# Usage: run COMMAND ARGS... Shows a command that changes the system, and then runs it. Its exit code, input and output stay
+# the same. The line goes to the normal output, so use show_command for a command whose output goes somewhere else.
+# Never give it a secret, such as a password or an address that can hold a token: show a placeholder with "say RUN" instead.
+run() {
+    say RUN "$(command_text "$@")"
+    "$@"
+}
+
+# Usage: show_command COMMAND ARGS... Only shows it. The command itself comes right after.
+show_command() {
+    say RUN "$(command_text "$@")"
+}
+
+# The same for a command that only reads. It is always in the state file, but on screen only with --verbose.
+show_read() {
+    debug "Reads with: $(command_text "$@")"
+}
+
+# Usage: show_write FILE [USER]. Call it before the script writes FILE itself.
+show_write() {
+    say RUN "Writing the file '$1'${2:+ as user '$2'}."
+}
+
 # Usage: took START. Prints the time since START (from date +%s), such as 1m 12s.
 took() {
     took_s=$(($(date +%s) - $1))
@@ -79,6 +124,13 @@ state_takes_value() {
     return 1
 }
 
+# Usage: has_control TEXT. Succeeds when TEXT has a line break or another control character, which could change the terminal.
+has_control() {
+    case $1 in *[[:cntrl:]]*) return 0 ;; esac
+    # In UTF-8 there are also control characters of two bytes.
+    printf '%s\n' "$1" | LC_ALL=C grep -q "$(printf '\302')[$(printf '\200')-$(printf '\237')]"
+}
+
 # Usage: state_start "$@". Answers --help, reads --state-dir and --no-state-file, starts the state file and prints the title.
 state_start() {
     state_given_dir=
@@ -87,7 +139,8 @@ state_start() {
     for state_arg in "$@"; do
         if [ "$state_prev" = --state-dir ]; then
             state_given_dir=$state_arg
-            case $state_arg in ''|-*|*"$state_break"*) core_fail "--state-dir needs a folder." ;; esac
+            case $state_arg in ''|-*) core_fail "--state-dir needs a folder." ;; esac
+            ! has_control "$state_arg" || core_fail "--state-dir needs a folder without line breaks or other control characters."
         elif [ "$state_arg" = --no-state-file ] && ! state_takes_value "$state_prev"; then
             state_off=1
         elif [ "$state_arg" = -h ] || [ "$state_arg" = --help ]; then
@@ -112,8 +165,12 @@ state_start() {
         say_as core WARN "This run is not saved to a local state file, as it could not be made."
     fi
     state_flush
-    # No option takes a line break. The text can be a private key, so it stops here, before an error can repeat it.
-    case $* in *"$state_break"*) core_fail "An option has a line break in it. Use plain text only." ;; esac
+    # No option takes a control character. A text with line breaks can be a private key, so it stops here, before an error can
+    # repeat it.
+    ! has_control "$*" || core_fail "An option has a line break or another control character in it. Use plain text only."
+    case $* in
+        *tskey-*) core_fail "An option has a Tailscale key in it. No script takes one, as you sign in with a link." ;;
+    esac
 }
 
 # Prints the name, title, description, version and repository of this script.
@@ -232,10 +289,15 @@ state_open() {
     fi
     state_tmp=$(mktemp -d) && mkfifo "$state_tmp/out" "$state_tmp/err" || return 0
     state_file=$state_new
-    # A text with a line break can be a private key that was pasted into the wrong option.
+    # A text with a line break can be a private key that was pasted into the wrong option. The part of an address after ? can
+    # be a token.
     state_args=
     for state_arg in "$@"; do
-        case $state_arg in *"$state_break"*) state_arg='[has a line break]' ;; esac
+        ! has_control "$state_arg" || state_arg='[has a control character]'
+        case $state_arg in
+            *tskey-*) state_arg='[not shown]' ;;
+            *://*\?*) state_arg="${state_arg%%\?*}?[not shown]" ;;
+        esac
         state_args="$state_args${state_args:+ }$state_arg"
     done
     state_add "$(printf '%s\n%s.sh %s\n%s\nShared files: %s\nArgs: %s\nHost: %s\nOS: %s\nUser: %s\nStart: %s' "$title" "$state_script" "$version" "$repo" "$shared_files" "$state_args" \
@@ -405,14 +467,15 @@ enable_epel() {
     log "Adding EPEL, the extra package source of the Fedora project."
     epel_major=$(sed -n 's/^VERSION_ID="\{0,1\}\([0-9]*\).*/\1/p' /etc/os-release)
     # RHEL itself has no epel-release package, so that one comes from the Fedora project.
-    dnf install -y epel-release </dev/null ||
-        dnf install -y "https://dl.fedoraproject.org/pub/epel/epel-release-latest-$epel_major.noarch.rpm" </dev/null ||
+    run dnf install -y epel-release </dev/null ||
+        run dnf install -y "https://dl.fedoraproject.org/pub/epel/epel-release-latest-$epel_major.noarch.rpm" </dev/null ||
         fail "Could not add EPEL. Add it by hand first: https://docs.fedoraproject.org/en-US/epel/"
 }
 
 # Usage: user_write USER FILE MODE. Puts what it reads in place of FILE, in the home folder of USER. It runs as USER, never as
 # root, so a link planted there leads nowhere the user cannot write. The old FILE stays until the new one is complete.
 user_write() {
+    show_write "$2" "$1"
     # shellcheck disable=SC2016 # The user's shell expands these.
     runuser -u "$1" -- sh -c 'umask 077
 [ ! -d "$1" ] && new=$(mktemp "$1.XXXXXX") || exit 1
@@ -441,22 +504,54 @@ update_block() {
         $0 == end { inside = 0 }
         END { if (!added) { if (last != "") print ""; add() } }
     ' "$1" > "$work_dir/new"
+    show_write "$1"
     # Write into the file, so its owner, permissions and any link stay the same.
     cat "$work_dir/new" > "$1"
     success "Updated '$1'."
 }
 
-# Usage: remove_old_rules PREFIX KEPT. Rules this script added before have a comment that starts with PREFIX.
-# Each one whose comment is not a line of KEPT is removed, so a changed port or interface leaves nothing behind.
+# The comment of every UFW rule from these scripts starts with this. fus is short for febkosq8-utils-scripts. A rule without it
+# is made by hand, and is never changed or removed.
+ufw_mark='fus: '
+
+# Usage: add_rule RULE NOTE. RULE is written the way "ufw show added" prints it. The same rule made by hand stays as it is, as
+# ufw would replace its comment. One with limit or log counts as the same too, as it opens the same.
+add_rule() {
+    show_read ufw show added
+    by_hand=$(ufw show added | awk -v rule="$1" -v mark="$ufw_mark" '
+        sub(/^ufw /, "") {
+            shown = $0
+            note = ""
+            at = index($0, " comment \047")
+            if (at) { note = substr($0, at + 10); $0 = shown = substr($0, 1, at - 1) }
+            sub(/^limit /, "allow ")
+            sub(/^route limit /, "route allow ")
+            sub(/ log(-all)? to /, " to ")
+            sub(/ log(-all)?$/, "")
+            if ($0 == rule && index(note, mark) != 1) { print shown; exit }
+        }
+    ')
+    if [ -n "$by_hand" ]; then
+        log "Your own rule '$by_hand' is there already. It stays as it is."
+    else
+        # The rule is plain words, so splitting it is safe.
+        # shellcheck disable=SC2086
+        run ufw $1 comment "$ufw_mark$2"
+    fi
+}
+
+# Usage: remove_old_rules PREFIX KEPT. Looks at the rules from these scripts whose note starts with PREFIX.
+# Each one whose note is not a line of KEPT is removed, so a changed port or interface leaves nothing behind.
 remove_old_rules() {
-    prefix=$1
+    prefix=$ufw_mark$1
     kept=$2
+    show_read ufw show added
     ufw show added | while IFS= read -r line; do
         case $line in
             "ufw "*" comment '$prefix"*"'") ;;
             *) continue ;;
         esac
-        note=${line#*" comment '"}
+        note=${line#*" comment '$ufw_mark"}
         note=${note%"'"}
         ! printf '%s\n' "$kept" | grep -qxF -- "$note" || continue
         rule=${line#ufw }
@@ -465,8 +560,8 @@ remove_old_rules() {
         # The rule is plain words such as "allow in on eth0 to any port 22 proto tcp", so splitting it is safe.
         # shellcheck disable=SC2086
         case $rule in
-            "route "*) ufw route delete ${rule#route } ;;
-            *) ufw delete $rule ;;
+            "route "*) run ufw route delete ${rule#route } ;;
+            *) run ufw delete $rule ;;
         esac
     done
 }

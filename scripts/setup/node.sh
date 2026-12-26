@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.0'
+version='1.5.1'
 title='Node.js setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs nvm and Node.js for the current user, and pnpm or PM2 when asked. A marked block in .bashrc and .zshrc loads them.'
@@ -83,6 +83,27 @@ with_nvm() {
     PATH="${node_bin:+$node_bin:}$PATH" bash -c '. "$NVM_DIR/nvm.sh" --no-use && "$@"' bash "$@" </dev/null
 }
 
+# The same as with_nvm, for a command that changes something. It is shown first.
+run_nvm() {
+    # shellcheck disable=SC2016 # The inner bash expands these.
+    run_in_path "$node_bin" bash -c '. "$NVM_DIR/nvm.sh" --no-use && "$@"' bash "$@"
+}
+
+# Usage: show_in_path FOLDERS COMMAND ARGS... Shows a command that runs with FOLDERS first in PATH. FOLDERS can be empty.
+show_in_path() {
+    path_shown=${1:+PATH=$(shell_quote "$1"):\$PATH }
+    shift
+    say RUN "$path_shown$(command_text "$@")"
+}
+
+# Usage: run_in_path FOLDERS COMMAND ARGS... Shows it, and then runs it.
+run_in_path() {
+    show_in_path "$@"
+    path_first=$1
+    shift
+    PATH="${path_first:+$path_first:}$PATH" "$@" </dev/null
+}
+
 # Usage: same_as_registry NAME VERSION FOLDER. npm does not keep where a global package came from, and a name can belong to a
 # stranger in the registry. So this checks that each file the registry has for this version is the same in FOLDER. Nothing in the
 # download is run. Extra files in FOLDER are fine, as an install step can add some.
@@ -90,6 +111,7 @@ same_as_registry() {
     copy=$work_dir/copy
     rm -rf "$copy"
     mkdir -p "$copy/files"
+    show_in_path "$old_bin" npm pack "$1@$2" --ignore-scripts
     if (
         # In an empty folder, so the npm settings of a project do not count.
         cd "$copy" &&
@@ -157,6 +179,11 @@ ask_packages() {
     bring=$answer
 }
 
+# Usage: brings NAME. Whether this package is in $packages.
+brings() {
+    printf '%s\n' "$packages" | cut -f 1 | grep -Fxq "$1"
+}
+
 # Usage: log_version NAME. Logs the version that a global package now has. Read from its files, as pnpm can show another version
 # inside a project.
 log_version() {
@@ -166,7 +193,7 @@ log_version() {
 # nvm picks the newest npm that works with this Node.js version.
 update_npm() {
     log "Updating npm."
-    if with_nvm nvm install-latest-npm; then
+    if run_nvm nvm install-latest-npm; then
         log_version npm
     else
         warn "Could not update npm. The one that came with Node.js stays."
@@ -178,7 +205,7 @@ bring_packages() {
     while IFS=$tab read -r name found_version; do
         case $name:$pnpm:$pm2 in pnpm:1:*|pm2:*:1) continue ;; esac
         log "Installing the newest '$name'. It was version '$found_version'."
-        if PATH="$node_bin:$PATH" npm install -g "$name@latest" </dev/null; then
+        if run_in_path "$node_bin" npm install -g "$name@latest"; then
             log_version "$name"
             [ "$name" != pm2 ] || pm2_brought=1
         else
@@ -192,15 +219,15 @@ EOF
 # pnpm keeps its global packages outside the Node.js folder, together with where each one came from, so it can update them itself.
 update_pnpm_packages() {
     pnpm_home=${PNPM_HOME:-$HOME/.local/share/pnpm}
-    pnpm_path=$node_bin:$pnpm_home/bin:$pnpm_home:$PATH
-    PATH="$pnpm_path" pnpm ls -g --depth=0 --parseable 2>/dev/null </dev/null | grep -q '/node_modules/' || return 0
+    pnpm_path=$node_bin:$pnpm_home/bin:$pnpm_home
+    PATH="$pnpm_path:$PATH" pnpm ls -g --depth=0 --parseable 2>/dev/null </dev/null | grep -q '/node_modules/' || return 0
     log "Updating the global packages of pnpm."
-    PATH="$pnpm_path" pnpm update --global --latest </dev/null || warn "Could not update the global packages of pnpm."
+    run_in_path "$pnpm_path" pnpm update --global --latest || warn "Could not update the global packages of pnpm."
 }
 
 # Sets the start at boot, also when it is already there, so it uses the new Node.js version. Running apps go on.
 start_pm2_at_boot() {
-    sudo env PATH="$node_bin:$PATH" "$node_bin/pm2" startup systemd -u "$(id -un)" --hp "$HOME" </dev/null
+    run sudo env PATH="$node_bin:$PATH" "$node_bin/pm2" startup systemd -u "$(id -un)" --hp "$HOME" </dev/null
 }
 
 main() {
@@ -239,7 +266,14 @@ main() {
     machine_end
 
     check_given check_version "$node_version"
-    [ -n "$node_version" ] || { ask "Node.js version. lts/* is the newest long-term version" 'lts/*' check_version; node_version=$answer; }
+    if [ -z "$node_version" ]; then
+        # nvm keeps the version that was asked for in an earlier run here, such as 24 or lts/*.
+        version_now=
+        ! can_ask || version_now=$(head -n 1 "$HOME/.nvm/alias/default" 2>/dev/null) || :
+        [ -z "$(check_version "$version_now")" ] || version_now=
+        ask "Node.js version, such as 24. lts/* is the newest long-term version" "${version_now:-lts/*}" check_version
+        node_version=$answer
+    fi
 
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
@@ -249,10 +283,21 @@ main() {
         find_packages
         [ -z "$packages" ] || ask_packages
     fi
-    [ -n "$pnpm" ] || { ask_yes "Also install pnpm?" n; pnpm=$answer; }
-    [ -n "$pm2" ] || { ask_yes "Also install PM2 and start it at boot?" n; pm2=$answer; }
-    debug "Node.js version: $node_version. pnpm: $pnpm. PM2: $pm2. Bring global packages: $bring."
     ! systemctl is-enabled --quiet "pm2-$(id -un)" 2>/dev/null || pm2_boot=1
+    # A package that comes along needs no question of its own.
+    if can_ask && [ "$bring" -eq 1 ]; then
+        if [ -z "$pnpm" ] && brings pnpm; then
+            pnpm=1
+            log "pnpm is one of your global packages, so it is updated too."
+        fi
+        if [ -z "$pm2" ] && [ "$pm2_boot" -eq 1 ] && brings pm2; then
+            pm2=1
+            log "PM2 is one of your global packages and starts at boot, so it is updated too."
+        fi
+    fi
+    [ -n "$pnpm" ] || { ask_yes "Also install pnpm? It installs Node.js packages, faster than npm" n; pnpm=$answer; }
+    [ -n "$pm2" ] || { ask_yes "Also install PM2 and start it at boot? It keeps Node.js apps running" n; pm2=$answer; }
+    debug "Node.js version: $node_version. pnpm: $pnpm. PM2: $pm2. Bring global packages: $bring."
 
     # PM2 needs sudo at the very end, so its password is asked for now, with the other questions.
     [ "$pm2" -eq 0 ] || sudo true || fail "PM2 needs sudo to start at boot. Run this as a user who can use sudo, or leave PM2 out."
@@ -264,17 +309,17 @@ main() {
         log "nvm is already installed."
     else
         log "Installing nvm '$nvm_version'."
-        curl -fsSL "https://raw.githubusercontent.com/nvm-sh/nvm/$nvm_version/install.sh" -o "$work_dir/nvm.sh" ||
+        run curl -fsSL "https://raw.githubusercontent.com/nvm-sh/nvm/$nvm_version/install.sh" -o "$work_dir/nvm.sh" ||
             fail "Could not download the nvm installer."
-        mkdir -p "$NVM_DIR"
+        run mkdir -p "$NVM_DIR"
         # Downloads files instead of using git, so it also works when git sends GitHub traffic over SSH.
         # PROFILE=/dev/null stops it adding lines to your shell files. The marked block below loads nvm.
-        METHOD=script PROFILE=/dev/null bash "$work_dir/nvm.sh" </dev/null
+        run env METHOD=script PROFILE=/dev/null bash "$work_dir/nvm.sh" </dev/null
     fi
 
     log "Installing Node.js '$node_version'."
-    with_nvm nvm install "$node_version"
-    with_nvm nvm alias default "$node_version"
+    run_nvm nvm install "$node_version"
+    run_nvm nvm alias default "$node_version"
     node_bin=$(with_nvm nvm which default)
     node_bin=${node_bin%/*}
     debug "Node.js folder: $node_bin."
@@ -284,7 +329,7 @@ main() {
     if [ "$pnpm" -eq 1 ]; then
         log "Installing the newest pnpm."
         # npm installs it beside node. The pnpm installer would add its own lines to your shell files.
-        PATH="$node_bin:$PATH" npm install -g pnpm@latest </dev/null
+        run_in_path "$node_bin" npm install -g pnpm@latest
         log_version pnpm
         # In an empty folder, as a project can ask for another pnpm.
         (cd "$work_dir" && PATH="$node_bin:$PATH" pnpm --version) >/dev/null 2>&1 </dev/null ||
@@ -293,7 +338,7 @@ main() {
 
     if [ "$pm2" -eq 1 ]; then
         log "Installing the newest PM2 and starting it at boot."
-        PATH="$node_bin:$PATH" npm install -g pm2@latest </dev/null
+        run_in_path "$node_bin" npm install -g pm2@latest
         log_version pm2
         start_pm2_at_boot
         [ "$pm2_boot" -eq 1 ] || warn "After you start your apps, run: pm2 save"

@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.0'
+version='1.5.1'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
@@ -614,7 +614,7 @@ choose_ubuntu() {
 "
     done
     table_rows 'Version|LTS|Template' "${entries%?}"
-    choose_table "Ubuntu version" "$newest_lts" "$table_body" "$table_head"
+    choose_table "Ubuntu version" "${newest_lts:-$(printf '%s\n' "$versions" | tail -n 1)}" "$table_body" "$table_head"
 }
 
 # Usage: choose_storage QUESTION DEFAULT ROWS.
@@ -745,6 +745,11 @@ in_container() {
     # It passes on the umask too. With 077, users in the container could not read the settings files the steps write.
     # And it passes on SUDO_USER, who is a user of this host. The steps would take that for a user in the container.
     (umask 022 && pct exec "$id" -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 "$@" </dev/null)
+}
+
+# The same as in_container, for a command that changes something. It is shown first.
+run_in_container() {
+    (umask 022 && run pct exec "$id" -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 "$@" </dev/null)
 }
 
 # Usage: stage_start NAME [STEPS]. Ends the stage before it. STEPS is how many steps will run, for a stage that has steps.
@@ -907,6 +912,13 @@ setup_stopped() {
     printf '\n%s\n\n' "${todo_sudo}pct destroy $id --force"
 }
 
+# Usage: show_step USER SCRIPT ARGS... Shows how a step starts. The step itself shows the commands that it runs.
+show_step() {
+    step_user=$1 step_url=$base_url/$2
+    shift 2
+    say RUN "In container '$id', as '$step_user': $(command_text curl -fsSL "$step_url" -o '<temporaryFile>') && $(command_text sh '<temporaryFile>' "$@")"
+}
+
 # Usage: root_step SCRIPT ARGS... Downloads a setup script inside the container and runs it as root.
 root_step() {
     script=$1
@@ -917,6 +929,7 @@ root_step() {
     [ "$verbose" -eq 0 ] || set -- "$@" --verbose
     [ -z "$state_given_dir" ] || set -- "$@" --state-dir "$state_given_dir"
     [ "$state_off" -eq 0 ] || set -- "$@" --no-state-file
+    show_step root "$script" "$@"
     # shellcheck disable=SC2016 # The container's shell expands these.
     in_container sh -c 'f=$(mktemp) || exit 1
 curl -fsSL "$1" -o "$f" || { rm -f "$f"; echo "Could not download $1" >&2; exit 1; }
@@ -941,9 +954,10 @@ user_step() {
     if [ "$passwordless" -eq 0 ]; then
         temp_sudo_added=1
         # shellcheck disable=SC2016 # The container's shell expands these.
-        in_container sh -c 'printf "%s ALL=(ALL:ALL) NOPASSWD: ALL\n" "$1" > "$2" && chmod 440 "$2"' sh "$user" "$temp_sudo" ||
+        run_in_container sh -c 'printf "%s ALL=(ALL:ALL) NOPASSWD: ALL\n" "$1" > "$2" && chmod 440 "$2"' sh "$user" "$temp_sudo" ||
             fail "Could not let '$user' use sudo for '$step'."
     fi
+    show_step "$user" "$script" "$@"
     # shellcheck disable=SC2016 # The container's shell expands these.
     in_container runuser -u "$user" -- env HOME="$user_home" USER="$user" LOGNAME="$user" SHELL=/bin/bash XDG_STATE_HOME="$user_home/.local/state" sh -c 'cd "$HOME" || exit 1
 f=$(mktemp) || exit 1
@@ -959,6 +973,7 @@ shift; sh "$f" "$@"; rc=$?; rm -f "$f"; exit $rc' sh "$base_url/$script" "$@" ||
 full_update() {
     stage_step full-update
     step_t0=$(date +%s)
+    say RUN "In container '$id', as 'root': apt-get -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold with update, then with full-upgrade, then with autoremove."
     # A timer in the container can use apt at this moment. The timeout does not cover the lock of "update", so that is tried again.
     # shellcheck disable=SC2016 # The container's shell expands these.
     if in_container env DEBIAN_FRONTEND=noninteractive sh -c 'for part in update full-upgrade autoremove; do
@@ -975,14 +990,6 @@ done'; then
         # The setup itself is done, so this does not stop the run.
         warn "Could not update every package in container '$id'. To do that later, run inside it: sudo apt update && sudo apt full-upgrade"
     fi
-}
-
-# Usage: shell_quote VALUE. Prints VALUE so that a shell reads it back as one word.
-shell_quote() {
-    case $1 in
-        ''|*[!A-Za-z0-9_./:@%+,=-]*) printf '%s\n' "$1" | sed "s/'/'\\\\''/g; 1s/^/'/; \$s/\$/'/" ;;
-        *) printf '%s\n' "$1" ;;
-    esac
 }
 
 # Prints the README's command with every setting this run used, except the ID, a random host name and a fixed address.
@@ -1087,7 +1094,7 @@ key_sources() {
     {
         [ -z "$key_file" ] || "$1" '' "$key_file"
         [ -z "$github" ] || "$1" "https://github.com/$github.keys" "github.com/$github" "$(printf '%s\n' "$github_keys" | grep -c .)"
-        [ -z "$url" ] || "$1" "$url" "$url" "$(printf '%s\n' "$url_keys" | grep -c .)"
+        [ -z "$url" ] || "$1" "$url" "$(if [ "$1" = source_text ]; then printf '%s' "$url_shown"; else printf '%s' "$url"; fi)" "$(printf '%s\n' "$url_keys" | grep -c .)"
         [ "$add_febkosq8_ssh_keys" -eq 0 ] || "$1" "https://$febkosq8_keys" "$febkosq8_keys"
     } | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 } END { print NR ? "" : "none" }'
 }
@@ -1206,6 +1213,8 @@ write_note() {
     note=$(note_text "$1")
     # Proxmox allows 8192 characters and keeps the line breaks. A very long address fits only without its link.
     [ "${#note}" -le 8192 ] || { note_links=0; note=$(note_text "$1"); }
+    # The note is long, and the address of the public keys in it can hold a token.
+    say RUN "pct set $id --description '<textOfTheNote>'"
     pct set "$id" --description "$note" ||
         warn "Could not write the note of container '$id'."
 }
@@ -1364,14 +1373,14 @@ todo_show() {
 # Removes the temporary sudo rule and the copies of the private keys. If that fails, the next call tries again. The last one is on exit.
 cleanup() {
     if [ "$temp_key_added" -eq 1 ]; then
-        if in_container rm -rf "$temp_key_dir"; then
+        if run_in_container rm -rf "$temp_key_dir"; then
             temp_key_added=0
         else
             warn "Could not remove '$temp_key_dir' inside container '$id'. It has private SSH keys, so remove it yourself."
         fi
     fi
     [ "$temp_sudo_added" -eq 1 ] || return 0
-    if in_container rm -f "$temp_sudo"; then
+    if run_in_container rm -f "$temp_sudo"; then
         temp_sudo_added=0
     else
         warn "Could not remove '$temp_sudo' inside container '$id'. Remove it yourself."
@@ -1486,6 +1495,7 @@ main() {
     # The other checks need these tools.
     if [ "$machine_ok" -eq 1 ]; then
         machine_check "which Ubuntu templates does Proxmox have"
+        show_command pveam update
         pveam update >/dev/null 2>&1 || warn "Could not update the template list. Using the list from before."
         available=$(pveam available --section system | awk '{ print $2 }' | grep -E '^ubuntu-[0-9]+\.[0-9]+-standard_' || true)
         versions=$(printf '%s\n' "$available" | sed -E 's/^ubuntu-([0-9.]+)-.*/\1/' | sort -un)
@@ -1587,8 +1597,16 @@ main() {
     [ -n "$hostname" ] || { ask "Host name" "$default_hostname" check_hostname; hostname=$answer; }
     [ -n "$ubuntu" ] && [ -n "$template_storage" ] || downloaded=$(templates_list)
     [ -n "$ubuntu" ] || { choose_ubuntu; ubuntu=$answer; }
-    # A storage that has the template already comes first, so nothing is downloaded twice.
-    [ -n "$template_storage" ] || { value=$(storages_with "$ubuntu"); choose_storage "Storage for the template" "$(pick_default "${value:-$template_storages}" local)" "$template_rows"; template_storage=$answer; }
+    # A storage that has the template already is used without a question, so nothing is downloaded twice.
+    if [ -z "$template_storage" ]; then
+        value=$(storages_with "$ubuntu")
+        template_storage=$(pick_default "${value:-$template_storages}" local)
+        if [ -z "$value" ]; then
+            choose_storage "Storage to download the Ubuntu template to" "$template_storage" "$template_rows"; template_storage=$answer
+        elif can_ask; then
+            log "The template is already downloaded on '$template_storage'."
+        fi
+    fi
     [ -n "$storage" ] || { choose_storage "Storage for the disk" "$(pick_default "$disk_storages" local-lvm)" "$disk_rows"; storage=$answer; }
     [ -n "$disk" ] || { ask "Disk size in GB" 8 check_disk; disk=$answer; }
     [ -n "$cores" ] || { ask "CPU cores" 2 check_cores; cores=$answer; }
@@ -1776,7 +1794,7 @@ main() {
         log "Template '$template' is already downloaded."
     else
         log "Downloading '$template'."
-        pveam download "$template_storage" "$template" || fail "Could not download '$template'."
+        run pveam download "$template_storage" "$template" || fail "Could not download '$template'."
     fi
 
     stage_step "container $id"
@@ -1792,19 +1810,20 @@ main() {
         set -- "$@" --ssh-public-keys "$work_dir/keys"
     fi
     # With a umask of 077, Proxmox makes the container's /etc unreadable to its network service.
-    (umask 022 && "$@") || fail "Proxmox did not create the container."
+    (umask 022 && run "$@") || fail "Proxmox did not create the container."
     todo_path
     unfinished=1
     stage_step 'container start'
     # An old to-do script is for a container that had this ID before.
+    [ ! -e "$todo_file" ] || show_command rm -f "$todo_file"
     rm -f "$todo_file" 2>/dev/null || :
     write_note running
     if [ "$tailscale" -eq 1 ]; then
         # Tailscale needs the tunnel device. Proxmox 8.1 and newer can pass it through.
-        pct set "$id" --dev0 /dev/net/tun ||
+        run pct set "$id" --dev0 /dev/net/tun ||
             fail "Could not give the container /dev/net/tun. Proxmox 8.1 or newer is needed."
     fi
-    pct start "$id" || fail "Container '$id' did not start."
+    run pct start "$id" || fail "Container '$id' did not start."
 
     stage_step network
     tries=0
@@ -1821,6 +1840,7 @@ main() {
     done
     address=$(in_container hostname -I 2>/dev/null | awk '{ print $1 }' || true)
     stage_step 'curl install'
+    say RUN "In container '$id', as 'root', if curl is missing: apt-get update && apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates"
     # The first update of the container itself can use apt at this moment. "update" is tried again, as in full_update.
     # shellcheck disable=SC2016 # The container's shell expands these.
     in_container env DEBIAN_FRONTEND=noninteractive sh -c 'command -v curl >/dev/null 2>&1 && exit
@@ -1845,11 +1865,11 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
         step='private key copy'
         stage_where "$step"
         temp_key_added=1
-        in_container mkdir -m 700 "$temp_key_dir" || fail "Could not make a folder for the private SSH keys in container '$id'."
+        run_in_container mkdir -m 700 "$temp_key_dir" || fail "Could not make a folder for the private SSH keys in container '$id'."
         for key_part in "$work_dir"/private/id_*; do
             key_target=$temp_key_dir/${key_part##*/}
-            pct push "$id" "$key_part/key" "$key_target" --perms 0600 &&
-                { [ ! -s "$key_part/pub" ] || pct push "$id" "$key_part/pub" "$key_target.pub" --perms 0600; } ||
+            run pct push "$id" "$key_part/key" "$key_target" --perms 0600 &&
+                { [ ! -s "$key_part/pub" ] || run pct push "$id" "$key_part/pub" "$key_target.pub" --perms 0600; } ||
                 fail "Could not copy a private SSH key into container '$id'."
             set -- "$@" --add-private-ssh-key "$key_target"
         done
@@ -1927,6 +1947,7 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
     full_update
     if [ "$todo_step" -eq 1 ]; then
         stage_step 'to-do script'
+        show_write "$todo_file"
         if todo_write; then todo_made=1; else warn "Could not write '$todo_file'."; fi
     fi
     stage_end

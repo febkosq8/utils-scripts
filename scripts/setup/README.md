@@ -15,6 +15,7 @@ Every setting has an option. The script checks each answer at once, and asks aga
 
 > [!TIP]
 > - The script asks about most options you leave out. Enter picks the default. In `(y/N)` the default is the capital letter.
+> - It does not ask what it knows already or what has only one answer, but says what it uses. When you run it again, most defaults are what you set before.
 > - A list takes one entry: `[Up/Down] Move`, `[Enter] Accept`. A number jumps to that row.
 > - A checkbox list takes several: `[Up/Down] Move`, `[Space] Select`, `[Enter] Accept`, `[A] Select all`, `[C] Clear all selection`.
 > - On a simple terminal you type the numbers instead. A checkbox list then also takes `all` or `none`.
@@ -33,6 +34,8 @@ These options are shared:
 | `-h`, `--help` | Shows the script name, version and options, then stops. | Off |
 
 ## Log options
+
+A line with `[RUN]` shows each command that changes your system, or each file a script writes, right before it happens. Keys, passwords and web addresses that can hold a token are never in it.
 
 Every script takes these:
 
@@ -312,7 +315,7 @@ Moves SSH to your port, and turns off root logins and password logins, unless yo
 > [!CAUTION]
 > With `--ssh-allow-password-login`, anyone who can reach the SSH port can try passwords.
 
-Root logins and password logins are off by default. Running the script again without an option puts that setting back to its default.
+Root logins and password logins are off by default, also when you run the script again. With `--defaults`, every option you leave out goes back to its default. In the questions, the port, login tries and forwarding start with what is set now.
 
 The script stops before changing anything if a user has no SSH key, or if a firewall on the system blocks the port. If SSH does not come back on the new port, it puts the old settings back. With `--ssh-allow-password-login`, a user with a password needs no key.
 
@@ -351,7 +354,7 @@ Installs UFW, blocks incoming traffic and allows SSH. It reads the port from SSH
 | `--firewall-allow-ports <port>,<port>` | Also opens these ports, such as `80,443,51820/udp`. A port is TCP, or UDP with `/udp` behind it. They open on the same interfaces as SSH. | None |
 | `--firewall-forward-tailscale` | Lets Tailscale devices reach the main network. Needed for `--tailscale-routes` and `--tailscale-exit-node`. | Off |
 
-Running it again replaces the rules it added before, so an old port does not stay open. The interfaces of an earlier run start ticked. To close SSH on one, untick it, or name only the ones you want with `--firewall-interface`. To close a port from `--firewall-allow-ports` again, run the script with only the ports you want to keep, or without the option to close them all. Other UFW rules stay. Allow any other service you use on another interface, such as the Proxmox dashboard, before you run this. For example:
+Running it again replaces the rules it added before, so an old port does not stay open. In the questions, only the interfaces of an earlier run, or with an SSH rule of your own, start ticked, so tick `tailscale0` yourself if you added Tailscale later. To close SSH on one, untick it, or name only the ones you want with `--firewall-interface`. To close a port from `--firewall-allow-ports` again, run the script with only the ports you want to keep. To close them all, answer `none`, or run it with `--defaults` and without the option. Other UFW rules stay. Allow any other service you use on another interface, such as the Proxmox dashboard, before you run this. For example:
 
 ```sh
 # Allow the Proxmox dashboard
@@ -389,7 +392,7 @@ Bans an address after too many failed SSH logins. By default that is one hour, a
 | `--fail2ban-ban-after-failed-logins <failedLoginCount>` | Ban after this many failed logins. | `3` |
 | `--fail2ban-ban-duration <banDuration>` | How long a ban lasts, such as `30m`, `1h` or `7d`. | `1h` |
 
-Running it again without an option puts that setting back to its default.
+When you run it again, the questions start with what is set now. With `--defaults`, every option you leave out goes back to its default.
 
 > [!NOTE]
 > [Harden SSH](#harden-ssh) also makes SSH end a connection after 3 wrong tries, or the number you set there. That is a separate limit, and it bans no one.
