@@ -4,7 +4,7 @@
 #   tests/run.sh            every case
 #   tests/run.sh firewall   only the cases for scripts/setup/firewall.sh
 #   tests/run.sh firewall harden-ssh
-#   tests/run.sh common     the cases for loading the shared files: common, questions or keys
+#   tests/run.sh common     the cases for loading the shared files: common, questions, keys or gpg
 #   tests/run.sh --step network   the cases of one area, which is a job of its own on GitHub
 #   tests/run.sh --check-steps    fails when a script or a case is not in exactly one area, the GitHub jobs
 #                                 miss an area, or a case has no Expected text

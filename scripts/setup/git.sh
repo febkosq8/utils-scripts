@@ -1,15 +1,15 @@
 #!/bin/sh
 # Installs Git if it is missing and sets the current user's name, email and preferences.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh -s -- [--github-user <githubNameOrUrl>] [--git-name <gitName>] [--git-email <gitEmail>] [--git-gpg-signing-key <gpgKeyId>] [--git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh -s -- [--github-user <githubNameOrUrl>] [--git-name <gitName>] [--git-email <gitEmail>] [--git-gpg-signing-key <gpgKeyId>|--git-add-private-gpg-key <pathToPrivateGpgKey>] [--git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.1'
+version='1.6.0'
 title='Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Git if it is missing and sets the current user'\''s name, email and preferences.'
-usage='git.sh [--github-user <githubNameOrUrl>] [--git-name <gitName>] [--git-email <gitEmail>] [--git-gpg-signing-key <gpgKeyId>] [--git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
+usage='git.sh [--github-user <githubNameOrUrl>] [--git-name <gitName>] [--git-email <gitEmail>] [--git-gpg-signing-key <gpgKeyId>|--git-add-private-gpg-key <pathToPrivateGpgKey>] [--git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 # The name in the log lines and of the state file.
 state_script='git'
@@ -103,7 +103,7 @@ check_git_email() {
 
 check_signing_key() {
     gpg --list-secret-keys "$1" >/dev/null 2>&1 ||
-        printf "Signing key '%s' is not on this system. Import it first: gpg --import <pathToGpgKey>\n" "$1"
+        printf "Signing key '%s' is not on this system. To import it from a file, use --git-add-private-gpg-key <pathToPrivateGpgKey>.\n" "$1"
 }
 
 # Lists the GPG keys that can sign: the ID, a tab and the name.
@@ -112,14 +112,22 @@ signing_keys() {
         awk -F: '$1 == "sec" { id = $5 } $1 == "uid" && id != "" { print id "\t" $10; id = "" }'
 }
 
+# Installs GnuPG when it is missing, as only gpg can read a GPG key.
+install_gpg() {
+    ! gpg_ready || return 0
+    if ! command -v apt-get >/dev/null 2>&1 && command -v dnf >/dev/null 2>&1; then install_packages gnupg2; else install_packages gnupg; fi
+    gpg_ready || fail "Could not install GnuPG. Install it by hand first."
+}
+
 main() {
-    load_shared common.sh questions.sh keys.sh
-    state_start "$@"
+    load_shared common.sh questions.sh keys.sh gpg.sh
+    start_masked "$@"
     defaults=0
     github_user=
     git_name=
     git_email=
     signing_key=
+    gpg_file=
     github_ssh=
     while [ $# -gt 0 ]; do
         case $1 in
@@ -127,18 +135,25 @@ main() {
             --git-name) [ $# -ge 2 ] || fail "--git-name needs a value."; git_name=$2; shift 2 ;;
             --git-email) [ $# -ge 2 ] || fail "--git-email needs a value."; git_email=$2; shift 2 ;;
             --git-gpg-signing-key) [ $# -ge 2 ] || fail "--git-gpg-signing-key needs a value."; signing_key=$2; shift 2 ;;
+            --git-add-private-gpg-key) [ $# -ge 2 ] || fail "--git-add-private-gpg-key needs a value."; gpg_file=$2; shift 2 ;;
+            --git-add-private-gpg-key=*) fail "Put a space, not =, between --git-add-private-gpg-key and the file." ;;
             --git-use-github-ssh) github_ssh=1; shift ;;
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
             --no-state-file) shift ;;
-            *) fail "Unknown option: '$1'. Usage: $usage" ;;
+            *)
+                # The unknown option can then be a line of the key.
+                [ "$mask_on" -eq 0 ] || fail "The value of --git-add-private-gpg-key is not a file."
+                fail "Unknown option: '$1'. Usage: $usage" ;;
         esac
     done
+    [ -z "$signing_key" ] || [ -z "$gpg_file" ] || fail "--git-gpg-signing-key and --git-add-private-gpg-key cannot be used together. Choose one."
 
     machine_start
     machine_no_sudo "changes your own settings"
     machine_installs git Git
+    [ -z "$gpg_file" ] || machine_installs gpg GnuPG
     machine_end
 
     check_given check_github "$github_user"
@@ -161,23 +176,39 @@ main() {
     fi
     [ -n "$git_name" ] || { ask "Name for your commits" "$default_name" check_git_name; git_name=$answer; }
     [ -n "$git_email" ] || { ask "Email for your commits" "$default_email" check_git_email; git_email=$answer; }
-    if [ -z "$signing_key" ]; then
+    if [ -n "$gpg_file" ]; then
+        [ ! -f "$gpg_file" ] || install_gpg
+        gpg_read "$gpg_file"
+        [ -z "$problem" ] || fail "$problem"
+    elif [ -z "$signing_key" ]; then
         keys=$(signing_keys)
         # The key that signs already is the default.
         key_now=
         ! can_ask || key_now=$(git config --global user.signingkey 2>/dev/null) || :
         printf '%s\n' "$keys" | cut -f 1 | grep -Fxq -e "${key_now:-none}" || key_now=none
         table_rows 'Key|Name' "none${keys:+
-$keys}"
+$keys}
+file	Import a private key from a file"
         choose "GPG key that signs your commits" "$key_now" "$table_body" "$table_head"
-        [ "$answer" = none ] || signing_key=$answer
+        case $answer in
+            none) ;;
+            file)
+                install_gpg
+                ask "Private GPG key file. Leave empty for none" '' check_gpg_file
+                gpg_file=$answer
+                if [ -n "$gpg_file" ]; then
+                    gpg_read "$gpg_file"
+                    [ -z "$problem" ] || fail "$problem"
+                fi ;;
+            *) signing_key=$answer ;;
+        esac
     fi
     if [ -z "$github_ssh" ] && can_ask && git config --global --get-all url.git@github.com:.insteadOf >/dev/null 2>&1; then
         github_ssh=1
         log "Git uses SSH for every GitHub address already."
     fi
     [ -n "$github_ssh" ] || { ask_yes "Use SSH for every GitHub address? Git then uses your SSH key, which GitHub must know" n; github_ssh=$answer; }
-    debug "Name: $git_name. Email: $git_email. Signing key: ${signing_key:-none}. GitHub SSH: $github_ssh."
+    debug "Name: $git_name. Email: $git_email. Signing key: ${signing_key:-${gpg_file:-none}}. GitHub SSH: $github_ssh."
 
     command -v git >/dev/null 2>&1 || install_packages git
 
@@ -186,12 +217,21 @@ $keys}"
     run git config --global pull.rebase false
     success "Name and email set. Pull merges instead of rebasing."
 
+    if [ -n "$gpg_file" ]; then
+        # With --batch, gpg never asks for the password of the key. A key that is there already is fine.
+        run gpg --batch --import -- "$gpg_file" </dev/null || :
+        [ -z "$(check_signing_key "$gpg_id")" ] || fail "gpg could not import GPG key '$gpg_id'. The lines above say why."
+        signing_key=$gpg_id
+        success "GPG key '$gpg_id' of '$gpg_name' is in your keyring. End time of the key: '$gpg_expires'."
+    fi
     if [ -n "$signing_key" ]; then
         run git config --global gpg.format openpgp
         run git config --global gpg.program "$(command -v gpg)"
         run git config --global user.signingkey "$signing_key"
         run git config --global commit.gpgsign true
         success "Commits are signed with key '$signing_key'."
+        [ -z "$gpg_file" ] || [ "$gpg_password" = no ] ||
+            log "The key has a password. gpg can only ask for it over SSH when your shell sets GPG_TTY, as the settings of shell-profile.sh do."
     fi
 
     if [ "$github_ssh" -eq 1 ]; then

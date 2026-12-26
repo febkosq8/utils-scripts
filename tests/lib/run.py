@@ -35,7 +35,7 @@ GITHUB = "GITHUB_ACTIONS" in os.environ
 # The areas of the tests. Each is a job in .github/workflows/tests.yml, with the title below as its name,
 # and runs there with "tests/run.sh --step NAME".
 # A block belongs to the area of the first script on its "#@" line, so it runs once.
-# common, questions and keys are the files in scripts/setup/shared.
+# common, questions, keys and gpg are the files in scripts/setup/shared.
 TITLES = {
     "base": "Base system, users and updates",
     "network": "SSH, firewall and remote access",
@@ -45,7 +45,7 @@ TITLES = {
 STEPS = {
     "base": "common questions keys base-system create-user login-messages login-summary shell-profile auto-updates quiet-messages latest-git",
     "network": "harden-ssh add-keys firewall fail2ban tailscale cloudflared remote-desktop",
-    "tools": "git node docker vscode",
+    "tools": "gpg git node docker vscode",
     "proxmox": "ubuntu-container",
 }
 STEPS = {step: names.split() for step, names in STEPS.items()}

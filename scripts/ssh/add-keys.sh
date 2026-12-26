@@ -47,6 +47,35 @@ begin_marker_suffix=" keys from $keys_url -->"
 begin_marker="${begin_marker_prefix}${key_count}${begin_marker_suffix}"
 end_marker_prefix="# <-- END keys from $keys_url | Last sync: "
 
+# Prints the number of the user who owns a file. For a link that is the owner of the link itself.
+owner_of() {
+    ls -ldn "$1" | awk '{ print $3; exit }'
+}
+
+# When authorized_keys is a link, as for root on Proxmox, the file it leads to gets the keys and the link stays.
+real_file=$authorized_keys
+linked=
+if [ -L "$authorized_keys" ]; then
+    linked=1
+    if [ ! -e "$authorized_keys" ]; then
+        log_error "'$authorized_keys' is a link that leads nowhere. Nothing is changed. Fix or remove the link first."
+        exit 1
+    fi
+    if [ ! -f "$authorized_keys" ] || ! real_file=$(readlink -f "$authorized_keys") || [ -z "$real_file" ]; then
+        log_error "'$authorized_keys' is a link that does not lead to a file. Nothing is changed. Fix or remove the link first."
+        exit 1
+    fi
+    # Someone else could have made the link to have this user, such as root, write to a file of their choice.
+    me=$(owner_of "$key_file")
+    for i in "$ssh_dir/." "$authorized_keys" "$real_file"; do
+        if [ "$(owner_of "$i")" != "$me" ]; then
+            log_error "'$authorized_keys' is a link to '$real_file', and '$i' belongs to another user. Nothing is changed."
+            exit 1
+        fi
+    done
+    log "'$authorized_keys' is a link to '$real_file'. The link stays, and that file gets the keys."
+fi
+
 # With such a line missing or doubled, it is not clear which lines are your own.
 if [ -f "$authorized_keys" ] && ! awk '
     /^# <--Febkosq8 .* keys - start-->$/ { if (inside != "") exit bad = 1; inside = $2 " " $3 }
@@ -59,9 +88,14 @@ fi
 
 log "Updating '$authorized_keys'."
 mkdir -p "$ssh_dir"
-touch "$authorized_keys"
 chmod 700 "$ssh_dir"
-chmod 600 "$authorized_keys"
+if [ -z "$linked" ]; then
+    touch "$authorized_keys"
+    chmod 600 "$authorized_keys"
+elif ! chmod 600 "$real_file" 2>/dev/null; then
+    # In /etc/pve the path of a file decides its mode.
+    log "The mode of '$real_file' cannot be changed, so it stays as it is."
+fi
 
 remaining_file=
 after_file=
@@ -69,6 +103,7 @@ own_file=
 old_file=
 managed_file=
 output_file=
+backup_file=
 cleanup() {
     rm -f "$key_file"
     [ -z "$remaining_file" ] || rm -f "$remaining_file"
@@ -77,6 +112,7 @@ cleanup() {
     [ -z "$old_file" ] || rm -f "$old_file"
     [ -z "$managed_file" ] || rm -f "$managed_file"
     [ -z "$output_file" ] || rm -f "$output_file"
+    [ -z "$backup_file" ] || rm -f "$backup_file"
 }
 trap cleanup 0
 
@@ -85,7 +121,13 @@ after_file=$(mktemp)
 own_file=$(mktemp)
 old_file=$(mktemp)
 managed_file=$(mktemp)
-output_file=$(mktemp "$ssh_dir/.authorized_keys.XXXXXX")
+in_place=
+if [ -z "$linked" ]; then
+    output_file=$(mktemp "$ssh_dir/.authorized_keys.XXXXXX")
+elif ! output_file=$(mktemp "${real_file%/*}/.authorized_keys.XXXXXX" 2>/dev/null); then
+    in_place=1
+    output_file=$(mktemp)
+fi
 
 # The block gets every key of this repository, except those on your own lines, also when such a line limits the key, such
 # as with from=. Only a key that is in the block already stays next to a line like that, as removing it would take a login
@@ -171,8 +213,31 @@ if [ -s "$managed_file" ]; then
     printf '%s%s -->\n' "$end_marker_prefix" "$last_sync" >> "$output_file"
 fi
 cat "$after_file" >> "$output_file"
-chmod 600 "$output_file"
-mv "$output_file" "$authorized_keys"
-output_file=
+if [ -z "$linked" ]; then
+    chmod 600 "$output_file"
+    mv "$output_file" "$authorized_keys"
+    output_file=
+elif [ -z "$in_place" ] && mv -f "$output_file" "$real_file" 2>/dev/null; then
+    # mktemp made it with mode 0600.
+    output_file=
+else
+    # The folder of the real file does not allow a new file or the move. A kill or a power cut in the middle of the write
+    # leaves the copy in ~/.ssh, so the line below names it. Ctrl-C waits until the write is done.
+    backup_file=$(mktemp "$ssh_dir/.authorized_keys.backup.XXXXXX")
+    cat "$real_file" > "$backup_file"
+    log "Writing into '$real_file' itself. Until that is done, a copy of it is in '$backup_file'."
+    trap '' 1 2 15
+    if ! cat "$output_file" > "$real_file"; then
+        cat "$backup_file" > "$real_file" || :
+        if [ "$(cat "$real_file")" = "$(cat "$backup_file")" ]; then
+            log_error "Could not write to '$real_file'. It is as it was before."
+        else
+            log_error "Could not write to '$real_file', and could not put it back. The copy is in '$backup_file'."
+            backup_file=
+        fi
+        exit 1
+    fi
+    trap - 1 2 15
+fi
 
 log "Finished: keys added: $added, already there: $already_present."

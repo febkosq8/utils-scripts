@@ -27,6 +27,12 @@ export EDITOR=vim
 export VISUAL=vim
 export SYSTEMD_EDITOR=vim
 
+# GPG asks for the password of a key in this terminal, such as for a signed commit over SSH.
+if [ -t 0 ]; then
+  GPG_TTY=$(tty)
+  export GPG_TTY
+fi
+
 # Upkeep: update everything, then clean up. It asks nothing and never restarts. On Arch the old package files stay, so you can go back.
 # An alias of that name from an older version would break the function.
 unalias aup 2>/dev/null

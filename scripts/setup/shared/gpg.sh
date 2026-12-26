@@ -1,0 +1,123 @@
+#!/bin/sh
+# Reads private GPG keys, for signing Git commits. Needs common.sh and questions.sh.
+# https://github.com/febkosq8/utils-scripts
+# The scripts in scripts/setup load this file. It does nothing on its own.
+# Version: 1.0.0
+# shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
+
+# Succeeds when all of gpg that these functions need is here.
+gpg_ready() {
+    command -v gpg >/dev/null 2>&1 && command -v gpg-agent >/dev/null 2>&1 && command -v gpgconf >/dev/null 2>&1
+}
+
+# Reads "gpg --with-colons --with-keygrip" and prints a line for each key, with tabs between: the ID, ok or why it cannot sign,
+# the end time or -, the keygrips of the parts that can sign or -, and the name or -.
+gpg_rows() {
+    LC_ALL=C awk -F: '
+        function put() {
+            if (id != "") printf "%s\t%s\t%s\t%s\t%s\n", id, state, (ends == "" ? "-" : ends), (grips == "" ? "-" : grips), (name == "" ? "-" : name)
+        }
+        $1 == "pub" || $1 == "sec" {
+            put()
+            id = $5; ends = $7; grips = name = ""
+            state = $2 == "r" ? "revoked" : $2 == "e" ? "expired" : $12 ~ /S/ ? "ok" : "other"
+            signs = $12 ~ /s/
+        }
+        $1 == "sub" || $1 == "ssb" { signs = $12 ~ /s/ && $2 !~ /^[re]/ }
+        $1 == "grp" && signs { grips = grips (grips == "" ? "" : " ") $10 }
+        $1 == "uid" && name == "" && $2 !~ /^[re]/ { name = $10; gsub(/\\x3a/, ":", name) }
+        END { put() }
+    ' | LC_ALL=C sed "s/$(printf '\302')[$(printf '\200')-$(printf '\237')]//g"
+}
+
+# Reads a file of private-keys-v1.d, and prints yes when the key has a password or no when it has none. It prints nothing when
+# there is no key in it, such as for one on a smart card. The key itself is never printed.
+gpg_locked() {
+    # A long line in the file can go on below.
+    case $(LC_ALL=C tr -s '\n ' '  ' | LC_ALL=C grep -aoE 'shadowed-private-key|protection ?(4:)?none|protected-private-key|private-key') in
+        *shadowed*) ;;
+        *none*) echo no ;;
+        *protected*) echo yes ;;
+        *private*) echo no ;;
+    esac
+}
+
+# Usage: gpg_time SECONDS. Prints the end time of a key.
+gpg_time() {
+    if [ "$1" = - ]; then echo never; else LC_ALL=C date -u -d "@$1" '+%d-%b-%Y %H:%M:%S UTC' 2>/dev/null || LC_ALL=C date -u -r "$1" '+%d-%b-%Y %H:%M:%S UTC'; fi
+}
+
+# Usage: gpg_file_look FILE. Prints the ID of the key in FILE, yes or no for a password, the end time and the name, with tabs
+# between them. If the key cannot be used, it prints why and fails. It needs a shell of its own, as in $().
+# gpg only shows all of this for a key it has, so the key goes into an empty keyring that is then removed.
+gpg_file_look() {
+    if [ ! -e "$1" ]; then
+        echo "There is no such private GPG key file. Give the full path of the file, not the key itself."
+        return 1
+    elif [ ! -f "$1" ]; then
+        printf "'%s' is not a normal file.\n" "$1"
+        return 1
+    elif [ ! -r "$1" ]; then
+        printf "Could not read '%s'.\n" "$1"
+        return 1
+    elif ! gpg_ready; then
+        echo "Reading a GPG key needs gpg. Install GnuPG first."
+        return 1
+    fi
+    GNUPGHOME=$(mktemp -d)
+    export GNUPGHOME
+    trap 'gpgconf --kill gpg-agent >/dev/null 2>&1 || :; rm -rf "$GNUPGHOME"' 0
+    trap_signals
+    # With --batch, gpg never asks for the password of the key.
+    gpg --batch --import <"$1" >/dev/null 2>&1 || :
+    look_rows=$(gpg --batch --list-secret-keys --with-colons --with-keygrip 2>/dev/null </dev/null | gpg_rows)
+    look_how='gpg --armor --export-secret-keys <gpgKeyId>'
+    if [ -z "$look_rows" ]; then
+        if [ -n "$(gpg --batch --list-keys --with-colons 2>/dev/null </dev/null | gpg_rows)" ]; then
+            printf "'%s' is a public GPG key. Give the private one. This makes it: %s\n" "$1" "$look_how"
+        else
+            printf "'%s' has no GPG key that gpg can read.\n" "$1"
+        fi
+        return 1
+    elif [ "$(printf '%s\n' "$look_rows" | wc -l)" -gt 1 ]; then
+        printf "'%s' has more than one private GPG key. Give a file with only one. This makes it: %s\n" "$1" "$look_how"
+        return 1
+    fi
+    IFS=$(printf '\t') read -r look_id look_state look_ends look_grips look_name <<EOF
+$look_rows
+EOF
+    case $look_state in
+        ok) ;;
+        other) printf "GPG key '%s' in '%s' is not made for signing.\n" "$look_id" "$1"; return 1 ;;
+        *) printf "GPG key '%s' in '%s' is %s, so it cannot sign.\n" "$look_id" "$1" "$look_state"; return 1 ;;
+    esac
+    look_locked=
+    for look_grip in $look_grips; do
+        [ ! -f "$GNUPGHOME/private-keys-v1.d/$look_grip.key" ] || look_locked=$(gpg_locked <"$GNUPGHOME/private-keys-v1.d/$look_grip.key")
+        [ -z "$look_locked" ] || break
+    done
+    if [ -z "$look_locked" ]; then
+        printf "'%s' does not have the part of GPG key '%s' that signs. It can be on a smart card.\n" "$1" "$look_id"
+        return 1
+    fi
+    printf '%s\t%s\t%s\t%s\n' "$look_id" "$look_locked" "$(gpg_time "$look_ends")" "$look_name"
+}
+
+check_gpg_file() {
+    [ -z "$1" ] || gpg_look=$(gpg_file_look "$1") || printf '%s\n' "$gpg_look"
+}
+
+# Usage: gpg_read FILE. Sets $gpg_id, $gpg_password (yes or no), $gpg_expires and $gpg_name. If the key is wrong, $problem says why.
+gpg_read() {
+    gpg_id='' problem=''
+    if gpg_look=$(gpg_file_look "$1"); then
+        IFS=$(printf '\t') read -r gpg_id gpg_password gpg_expires gpg_name <<EOF
+$gpg_look
+EOF
+    else
+        problem=${gpg_look:-Could not read the GPG key.}
+    fi
+}
+
+# The loader checks this last line, so a file that was cut off is never used.
+# <--Febkosq8 gpg.sh - end-->

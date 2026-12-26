@@ -300,8 +300,23 @@
           "type": "string",
           "valueName": "<gpgKeyId>",
           "group": "Setup",
-          "description": "Signs every commit with this GPG key. Import the key first with gpg --import <pathToGpgKey>.",
-          "default": "none"
+          "description": "Signs every commit with this GPG key, which is in your keyring already.",
+          "default": "none",
+          "conflicts": [
+            "--git-add-private-gpg-key"
+          ]
+        },
+        {
+          "flag": "--git-add-private-gpg-key",
+          "type": "string",
+          "valueName": "<pathToPrivateGpgKey>",
+          "group": "Setup",
+          "description": "Imports the private GPG key in this file into your keyring, and signs every commit with it. Installs GnuPG if it is missing. A key with a password keeps it.",
+          "default": "none",
+          "example": "/home/alex/my-key.asc",
+          "conflicts": [
+            "--git-gpg-signing-key"
+          ]
         },
         {
           "flag": "--git-use-github-ssh",
@@ -1242,8 +1257,8 @@
       "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/auto-updates.sh | sudo sh -s -- {args}",
       "notes": [
         "If the system was off at 03:00, it updates when it is on again. Running this script starts no update.",
-        "If an update needs a restart, the system restarts by itself at 03:45, and all apps stop for a short time. To stop a planned restart, run sudo shutdown -c.",
-        "An update that finishes after 03:45, or that runs later in the day, restarts the system at the next 03:45. With --auto-updates-reboot-after, an update that runs in the day also restarts the system in the day.",
+        "The system restarts by itself 20 minutes after the update has finished, only when an update needs it. All apps then stop for a short time. To stop a planned restart, run sudo shutdown -c.",
+        "An update that runs in the day, such as after the system was off at night, also restarts the system in the day. With --auto-updates-reboot-at, it waits for the next time you gave.",
         "The settings are in /etc/apt/apt.conf.d/52auto-updates, /etc/dnf/automatic.conf or /etc/systemd/system/auto-updates.service.",
         "On apt systems, packages from added sources, such as Docker or VS Code, do not update by themselves.",
         "On Arch, updates sometimes need a step by hand, so read the Arch news now and then. There, only a new kernel leads to a restart."
@@ -1254,8 +1269,8 @@
           "type": "string",
           "valueName": "<hour>:<minute>",
           "group": "Updates",
-          "description": "If an update needs a restart, the system restarts at this time.",
-          "default": "03:45",
+          "description": "Restarts the system at this time instead of some minutes after the update, only when an update needs it.",
+          "default": "not used",
           "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
           "example": "04:30",
           "conflicts": [
@@ -1268,10 +1283,11 @@
           "type": "number",
           "valueName": "<minuteCount>",
           "group": "Updates",
-          "description": "If an update needs a restart, the system restarts this many minutes after the update has finished.",
+          "description": "Restarts the system this many minutes after the update has finished, only when an update needs it.",
+          "default": 20,
           "min": 1,
           "max": 1440,
-          "example": 20,
+          "example": "60",
           "conflicts": [
             "--auto-updates-reboot-at",
             "--auto-updates-no-reboot"

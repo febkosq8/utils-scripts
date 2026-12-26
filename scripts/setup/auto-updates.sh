@@ -1,14 +1,14 @@
 #!/bin/sh
-# Turns on daily automatic updates at 03:00, server time. The system restarts at 03:45 when an update needs it.
+# Turns on daily automatic updates at 03:00, server time. The system restarts 20 minutes after the update, only when an update needs it.
 # https://github.com/febkosq8/utils-scripts
 # Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/auto-updates.sh | sudo sh -s -- [--auto-updates-reboot-at <hour>:<minute> | --auto-updates-reboot-after <minuteCount> | --auto-updates-no-reboot] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.1'
+version='1.7.0'
 title='Automatic updates setup'
 repo='https://github.com/febkosq8/utils-scripts'
-desc='Turns on daily automatic updates at 03:00, server time. The system restarts at 03:45 when an update needs it.'
+desc='Turns on daily automatic updates at 03:00, server time. The system restarts 20 minutes after the update, only when an update needs it.'
 usage='auto-updates.sh [--auto-updates-reboot-at <hour>:<minute> | --auto-updates-reboot-after <minuteCount> | --auto-updates-no-reboot] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 # The name in the log lines and of the state file.
@@ -127,7 +127,7 @@ Unattended-Upgrade::$origins;
 Unattended-Upgrade::Remove-Unused-Dependencies "true";
 Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
 Unattended-Upgrade::Automatic-Reboot "$reboot";
-Unattended-Upgrade::Automatic-Reboot-Time "${reboot_when:-03:45}";
+Unattended-Upgrade::Automatic-Reboot-Time "${reboot_when:-+20}";
 EOF
     show_read apt-config dump
     apt-config dump >/dev/null || fail "Apt did not accept /etc/apt/apt.conf.d/52auto-updates."
@@ -247,7 +247,7 @@ main() {
     if [ -z "$reboot_at$reboot_after$reboot" ]; then
         by_clock='At a clock time'
         by_minutes='Some minutes after the update has finished'
-        restart_now=y when_now=$by_clock at_now=03:45 after_now=20
+        restart_now=y when_now=$by_minutes at_now=03:45 after_now=20
         # The defaults are what an earlier run set.
         for file in /etc/apt/apt.conf.d/52auto-updates /etc/dnf/automatic.conf /etc/systemd/system/auto-updates.service; do
             can_ask && grep -qs 'Written by auto-updates.sh' "$file" || continue
@@ -256,14 +256,14 @@ main() {
             case $time_now in
                 '') restart_now=n ;;
                 +*) when_now=$by_minutes after_now=${time_now#+} ;;
-                *) at_now=$time_now ;;
+                *) when_now=$by_clock at_now=$time_now ;;
             esac
         done
-        ask_yes "Restart by itself when an update needs it? Apps then stop for a short time" "$restart_now"
+        ask_yes "Restart by itself, only when an update needs it? Apps then stop for a short time" "$restart_now"
         if [ "$answer" -eq 0 ]; then
             reboot=false
         else
-            choose "When to restart" "$when_now" "$(printf '%s\t%s\n' "$by_clock" "$by_clock" "$by_minutes" "$by_minutes")" 'When'
+            choose "When to restart" "$when_now" "$(printf '%s\t%s\n' "$by_minutes" "$by_minutes" "$by_clock" "$by_clock")" 'When'
             if [ "$answer" = "$by_clock" ]; then
                 ask "Time of the restart, in '$(date +%Z)' time" "$at_now" check_time
                 reboot_at=$answer
@@ -290,7 +290,7 @@ main() {
     if [ "$reboot" = true ]; then
         reboot_text="at '$reboot_at'"
         [ -n "$reboot_at" ] || reboot_text="'$reboot_after' min after the update has finished"
-        success "Updates install every day at 03:00. If one needs a restart, the system restarts $reboot_text."
+        success "Updates install every day at 03:00. The system restarts $reboot_text, only when an update needs it."
         log "To stop a planned restart, run: sudo shutdown -c"
     else
         warn "The system does not restart by itself. Some updates only work after a restart."

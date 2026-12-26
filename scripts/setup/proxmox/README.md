@@ -68,7 +68,7 @@ The script never changes a container that already exists. If the setup stops hal
 | `--ubuntu <ubuntuVersion>` | The Ubuntu version, such as `24.04`. | Newest LTS that Proxmox offers |
 | `--template-storage <templateStorageName>` | Where the template is kept. | One that has the template already, or else any that can hold it. Of several, `local` or else the first |
 | `--storage <diskStorageName>` | Where the disk is kept. | `local-lvm`, or else the first one that can hold disks |
-| `--disk <sizeInGb>` | The disk size. | `8` GB |
+| `--disk <sizeInGb>` | The disk size. | `15` GB |
 | `--cores <coreCount>` | CPU cores. | `2` |
 | `--memory <sizeInMb>` | Memory. | `2048` MB |
 | `--swap <sizeInMb>` | Swap. Use `0` for none. | `1024` MB |
@@ -107,7 +107,8 @@ Each run writes a state file on the host, and each step writes its own inside th
 | `--add-url-public-ssh-keys <urlToPublicKeys>` | The public SSH keys in a text file on the web, one per line. The address must start with `https://`. Root and the user both get them. | None |
 | `--add-febkosq8-public-ssh-keys` | Also gives the user Febkosq8's own public SSH keys, using the [SSH key setup](../../ssh/README.md). Febkosq8 can then log in as this user. | Off |
 | `--add-private-ssh-key <pathToPrivateKey>` | Copies this private SSH key from the host to the user's `~/.ssh`, so the user can sign in to other places, such as GitHub. Repeat it for a key of another type. | None |
-| `--passwordless-sudo` | `sudo` never asks the user for a password. | Off |
+| `--passwordless-sudo` | `sudo` never asks the user for a password. | On |
+| `--no-passwordless-sudo` | `sudo` asks the user for a password, which you choose [at the end](#what-is-left-to-do). | Off |
 | `--timezone <area>/<city>` | The time zone. | Same as the host |
 | `--ssh-port <sshPort>` | The SSH port. Needs the `harden-ssh` step. | `22` |
 | `--ssh-allow-root-login` | Root can log in over SSH too, with an SSH key. With `--ssh-allow-password-login`, a password also works, once you set one for root. | Off |
@@ -116,31 +117,37 @@ Each run writes a state file on the host, and each step writes its own inside th
 | `--ssh-block-forwarding` | Blocks all SSH forwarding, such as tunnels and X11. Not with `--ssh-allow-x11-forwarding`. | Off |
 | `--ssh-allow-x11-forwarding` | Shows windows of the container's programs on your own screen. | Off |
 | `--skip <stepName>` | Skips a step. Repeat it for more. Steps you can skip: `harden-ssh`, `firewall`, `fail2ban`, `shell-profile`, `login-messages`, `quiet-messages` and `auto-updates`. | None |
-| `--firewall-allow-ports <port>,<port>` | Also opens these ports in the firewall, such as `80,443,51820/udp`. A port is TCP, or UDP with `/udp` behind it. Needs the `firewall` step. | None |
+| `--firewall-allow-ports <port>,<port>` | Extra ports that other devices can reach, such as `80` for a website or `80,443,51820/udp` for several. A port is TCP, or UDP with `/udp` behind it. Needs the `firewall` step. | None |
 | `--firewall-interface <interfaceName>` | Where SSH is allowed: `eth0` or `tailscale0`. Repeat it for both. `eth0` must be one of them, so SSH on your main network stays open. | `eth0`, and `tailscale0` with `--tailscale` |
 | `--firewall-forward-tailscale` | Your Tailscale devices can reach the main network through the container. Needs `--tailscale`. | Off |
-| `--fail2ban-never-ban <addressOrRange>` | Fail2Ban never bans this address or range, such as `192.168.1.0/24`. Repeat it for more. Needs the `fail2ban` step. | None |
+| `--fail2ban-never-ban <addressOrRange>` | Fail2Ban never bans this address or range, such as `192.168.1.0/24`, on top of the Proxmox host. Repeat it for more. Needs the `fail2ban` step. | Only the Proxmox host: its addresses on the container's bridge and on its default route |
+| `--no-fail2ban-never-ban-host` | Fail2Ban can ban the Proxmox host too. | Off |
 | `--fail2ban-ban-after-failed-logins <failedLoginCount>` | Failed logins before a ban. Needs the `fail2ban` step. | `3` |
 | `--fail2ban-ban-duration <banDuration>` | How long a ban lasts, such as `30m`, `1h` or `7d`. Needs the `fail2ban` step. | `1h` |
-| `--auto-updates-reboot-at <hour>:<minute>` | When an update needs a restart, the container restarts by itself at this time. Needs the `auto-updates` step. | `03:45` |
-| `--auto-updates-reboot-after <minuteCount>` | Restarts this many minutes after the update has finished instead, from 1 to 1440. Needs the `auto-updates` step. | None |
+| `--auto-updates-reboot-after <minuteCount>` | The container restarts by itself this many minutes after the update has finished, from 1 to 1440, only when an update needs it. Needs the `auto-updates` step. | `20` |
+| `--auto-updates-reboot-at <hour>:<minute>` | Restarts at this time instead, such as `03:45`, only when an update needs it. Needs the `auto-updates` step. | None |
 | `--auto-updates-no-reboot` | The container never restarts by itself. Use only one of these three. | Off |
 | `--tailscale` | Installs Tailscale and gives the container `/dev/net/tun`. Needs Proxmox 8.1 or newer. You sign in [at the end](#what-is-left-to-do). | Off |
 | `--tailscale-routes <networkRange>,<networkRange>` | Shares these networks with your Tailscale devices, such as `192.168.1.0/24`. Needs `--tailscale`. | None |
 | `--tailscale-exit-node` | Offers the container as an exit node. Needs `--tailscale`. | Off |
 | `--tailscale-accept-routes` | The container uses networks that your other devices share. Needs `--tailscale`. | Off |
 | `--docker` | Installs Docker. In an unprivileged container this also turns on `keyctl`. | Off |
-| `--docker-without-sudo` | The user can run Docker without `sudo`. Needs `--docker`. | Off |
+| `--docker-without-sudo` | The user can run Docker without `sudo`. Needs `--docker`. | On with `--docker` |
+| `--no-docker-without-sudo` | The user needs `sudo` to run Docker. | Off |
 | `--node` | Installs Node.js for the user. | Off |
 | `--node-version <nodeVersion>` | The Node.js version, such as `24`. Needs `--node`, `--pnpm` or `--pm2`. | Newest LTS |
-| `--pnpm` | Also installs pnpm. Includes `--node`. | Off |
+| `--pnpm` | Also installs pnpm. Includes `--node`. | On with `--node` or `--pm2` |
+| `--no-pnpm` | Installs Node.js without pnpm. | Off |
 | `--pm2` | Also installs PM2 and starts it at boot. Includes `--node`. | Off |
 | `--cloudflared` | Installs Cloudflared. | Off |
-| `--zsh` | Installs zsh and makes it the user's default shell. Needs the `shell-profile` step. | Off |
-| `--git` | Installs the newest Git from the Git team, and sets it up for the user. Needs a name and email. | On with `--github-user`, `--git-name` or `--git-email`, or else off |
+| `--zsh` | Installs zsh and makes it the user's default shell. Needs the `shell-profile` step. | On, unless you skip that step |
+| `--no-zsh` | Keeps Bash as the user's shell. | Off |
+| `--git` | Installs the newest Git from the Git team, and sets it up for the user. Needs a name and email. | On with `--github-user`, `--git-name`, `--git-email` or `--git-add-private-gpg-key`, or else off |
 | `--git-name <gitName>` | The name on the user's commits. Includes `--git`. | The GitHub account's with `--github-user`, or else none |
 | `--git-email <gitEmail>` | The email on the user's commits. Includes `--git`. | The GitHub account's with `--github-user`, or else none |
-| `--git-use-github-ssh` | Git uses SSH for every GitHub address. The user then needs an SSH key that GitHub knows, for example from `--add-private-ssh-key`. Needs `--git`. | Off |
+| `--git-add-private-gpg-key <pathToPrivateGpgKey>` | Copies the private GPG key in this file from the host to the user's keyring, and signs every commit with it. The host needs GnuPG. Includes `--git`. | None |
+| `--git-use-github-ssh` | Git uses SSH for every GitHub address. The user then needs an SSH key that GitHub knows, for example from `--add-private-ssh-key`. Needs `--git`. | On with `--git` and `--add-private-ssh-key`, or else off |
+| `--no-git-use-github-ssh` | Git uses each GitHub address as it is. | Off |
 | `--defaults` | Skips the questions and uses the defaults. | Off |
 | `-h`, `--help` | Shows the script name, version and options, then stops. | Off |
 
@@ -152,11 +159,13 @@ The container's note and the log keep the address of `--add-url-public-ssh-keys`
 Public keys let someone log in to the container. The private key lets your user log in elsewhere.
 
 > [!WARNING]
-> Anyone with root in the container or on the host can read the private key. With `--passwordless-sudo` or `--docker-without-sudo`, any program the user runs can become root.
+> Anyone with root in the container or on the host can read the private key, and gets the file of the GPG key. By default the user runs `sudo`, and Docker if it is there, without a password, so any program the user runs can become root. To stop that, use `--no-passwordless-sudo` and `--no-docker-without-sudo`.
 
 Without the option, the script offers to list the private keys in the `~/.ssh` of root and the login users on the host, by path and public key. A key that can log in to the host as root has a note in the list, and you get a warning if you choose it, because whoever gets it in the container then controls the host. A key with a passphrase is checked only as far as possible without that passphrase.
 
 With `--github-user`, Git gets the public name and email of that GitHub account, or its noreply address when the email is hidden. `--git-name` and `--git-email` replace them, and without a GitHub account Git needs both.
+
+With Git, the script also offers to copy a GPG key that signs the user's commits. You choose it from the keyrings of root and the login users on the host, or give a key file. For a key with a password, gpg asks for that password in your terminal, and the copy keeps it. The summary and the container's note show only the ID and name of the key. [Git](../README.md#git) says how to make a key file for `--git-add-private-gpg-key`.
 
 ### Steps
 
@@ -190,7 +199,7 @@ Harden SSH turns off root logins and password logins, unless you use `--ssh-allo
 
 For `--ssh-allow-root-login`, it must be one of the first three, as root does not get Febkosq8's keys.
 
-Git, Shell profile and Node.js run as the user and may call `sudo`. So while one of them runs, the user may use `sudo` without a password. That rule is removed right after each one, even when it fails.
+Git, Shell profile and Node.js run as the user and may call `sudo`. So with `--no-passwordless-sudo`, the user may still use `sudo` without a password while one of them runs. That rule is removed right after each one, even when it fails.
 
 To open a shell in the container from the host, run `pct enter <containerId>`.
 
@@ -199,7 +208,7 @@ To open a shell in the container from the host, run `pct enter <containerId>`.
 After you confirm, the script never waits for you. What only you can do comes at the end, as a to-do list with one line to copy and run on the host:
 
 - Sign in to Tailscale, with `--tailscale`. Shared networks and an exit node also need your approval in its admin console.
-- Choose the user's password. With `--passwordless-sudo` this is only there when you also use `--ssh-allow-password-login`.
+- Choose the user's password, with `--no-passwordless-sudo` or `--ssh-allow-password-login`.
 - Choose root's password, with `--ssh-allow-root-login` and `--ssh-allow-password-login`.
 
 > [!TIP]

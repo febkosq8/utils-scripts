@@ -25,6 +25,12 @@ export EDITOR=vim
 export VISUAL=vim
 export SYSTEMD_EDITOR=vim
 
+# GPG asks for the password of a key in this terminal, such as for a signed commit over SSH.
+if [ -t 0 ]; then
+  GPG_TTY=$(tty)
+  export GPG_TTY
+fi
+
 # Completion
 autoload -Uz compinit
 zmodload zsh/complist 2>/dev/null

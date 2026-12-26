@@ -35,6 +35,8 @@ These options are shared:
 
 ## Log options
 
+In a terminal the log lines have colors. To turn them off, put `NO_COLOR=1` right before `sh` in the command.
+
 A line with `[RUN]` shows each command that changes your system, or each file a script writes, right before it happens. Keys, passwords and web addresses that can hold a token are never in it.
 
 Every script takes these:
@@ -217,6 +219,11 @@ curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh -s -- --github-user <githubNameOrUrl>
 ```
 
+```sh
+# Import a private GPG key and sign every commit with it
+curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh -s -- --git-add-private-gpg-key <pathToPrivateGpgKey>
+```
+
 Installs Git if it is missing, and sets your name and email.
 
 | Option | Meaning | Default |
@@ -224,13 +231,23 @@ Installs Git if it is missing, and sets your name and email.
 | `--github-user <githubNameOrUrl>` | Takes the name and email from this GitHub account, by name or `github.com` address. A hidden email becomes the account's noreply address. | None |
 | `--git-name <gitName>` | The name on your commits. | The GitHub account's with `--github-user`, or else your current Git name. Required without either |
 | `--git-email <gitEmail>` | The email on your commits. | The GitHub account's with `--github-user`, or else your current Git email. Required without either |
-| `--git-gpg-signing-key <gpgKeyId>` | Signs every commit with this GPG key. Import the key first with `gpg --import <pathToGpgKey>`. | None |
+| `--git-gpg-signing-key <gpgKeyId>` | Signs every commit with this GPG key, which is in your keyring already. | None |
+| `--git-add-private-gpg-key <pathToPrivateGpgKey>` | Imports the private GPG key in this file into your keyring, and signs every commit with it. Installs GnuPG if it is missing. Cannot be used with `--git-gpg-signing-key`. | None |
 | `--git-use-github-ssh` | Uses SSH for every GitHub address, even ones that start with `https://`. | Off |
 
 > [!IMPORTANT]
 > With `--git-use-github-ssh`, this system needs an SSH key that GitHub knows.
 
 `--git-name` and `--git-email` replace what the GitHub account has.
+
+To make a file with your GPG key, run this where the key is now, and delete the file when you are done:
+
+```sh
+# Save one private GPG key in a file that only you can read
+(umask 077; gpg --armor --export-secret-keys <gpgKeyId> > <pathToPrivateGpgKey>)
+```
+
+A key with a password keeps it. The script never asks for that password, but gpg does when you commit. Over SSH that needs `GPG_TTY`, which the [Shell profile](#shell-profile) settings set.
 
 A signing key or GitHub over SSH from an earlier run stays on when you leave the option out.
 
@@ -417,7 +434,7 @@ curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shell-profile.sh | sh -s -- --default-zsh
 ```
 
-Adds the [Bash settings](./bashrc.bash) to `~/.bashrc`: longer history, Vim as the editor, and short commands such as `aup`. `aup` updates all packages and apps and cleans up, on any system with apt, dnf, pacman or Homebrew. It asks nothing except your sudo password, and never restarts the machine. The settings sit in a marked block, and running the script again replaces only that block.
+Adds the [Bash settings](./bashrc.bash) to `~/.bashrc`: longer history, Vim as the editor, GPG passwords asked in the terminal, and short commands such as `aup`. `aup` updates all packages and apps and cleans up, on any system with apt, dnf, pacman or Homebrew. It asks nothing except your sudo password, and never restarts the machine. The settings sit in a marked block, and running the script again replaces only that block.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
@@ -631,16 +648,16 @@ Installs updates every day at 03:00, in the system's time zone. It starts at a r
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--auto-updates-reboot-at <hour>:<minute>` | If an update needs a restart, the system restarts at this time. | `03:45` |
-| `--auto-updates-reboot-after <minuteCount>` | If an update needs a restart, the system restarts this many minutes after the update has finished, from 1 to 1440. | Not used |
+| `--auto-updates-reboot-after <minuteCount>` | Restarts the system this many minutes after the update has finished, from 1 to 1440, only when an update needs it. | `20` |
+| `--auto-updates-reboot-at <hour>:<minute>` | Restarts the system at this time instead, such as `03:45`, only when an update needs it. | Not used |
 | `--auto-updates-no-reboot` | Never restarts the system by itself. | Off |
 
 Use only one of these three options.
 
 > [!WARNING]
-> If an update needs a restart, the system restarts by itself at 03:45, and all apps stop for a short time. To stop a planned restart, run `sudo shutdown -c`.
+> The system restarts by itself 20 minutes after the update has finished, only when an update needs it. All apps then stop for a short time. To stop a planned restart, run `sudo shutdown -c`.
 
-An update that finishes after 03:45, or that runs later in the day, restarts the system at the next 03:45. With `--auto-updates-reboot-after`, an update that runs in the day also restarts the system in the day.
+An update that runs in the day, such as after the system was off at night, also restarts the system in the day. With `--auto-updates-reboot-at`, it waits for the next time you gave.
 
 It never restarts when no update needs it. Each system uses its own way:
 

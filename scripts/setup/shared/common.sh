@@ -2,7 +2,7 @@
 # Log lines, errors, run time and the state file. Also two helpers that keep files and firewall rules clean.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.3.1
+# Version: 1.4.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Lines look like [25-Dec-2026 17:05:04 UTC] [LEVEL] [script] message, with [core] for the shared parts. The loader block in
@@ -16,11 +16,44 @@ state_file=
 state_owner=
 # A script with stages keeps here where it is, such as "stage 1 of 7 (Checks)", for the last line of a run that stops.
 state_where=
+# What a run that the user stops leaves behind, as a sentence for that line. Empty when there is nothing to say.
+state_left=
+# A function that state_end runs first, for a script that keeps something on the screen, such as a status line.
+state_hook=
 state_t0=$load_t0
 verbose=0
 # The scripts run on a host and in its containers, so this says which one is meant: this machine ('name').
 this_machine=$(uname -n | tr -cd 'A-Za-z0-9._-')
 this_machine="this machine${this_machine:+ ('$this_machine')}"
+
+# The colors, all empty when there is no color. That is without a terminal, in a simple one, and with NO_COLOR, see
+# https://no-color.org. A script on Proxmox sets FEBKOSQ8_COLOR for the scripts it runs in a container, as they have no
+# terminal of their own. The state file never gets the codes: they are taken out on the way there.
+color_off='' color_bold='' color_dim='' color_red='' color_green='' color_yellow='' color_blue='' color_cyan='' color_strip=''
+color_start() {
+    if [ "${FEBKOSQ8_COLOR:-}" != 1 ]; then
+        [ -t 1 ] && [ -t 2 ] && [ -z "${NO_COLOR:-}" ] || return 0
+        case ${TERM:-dumb} in dumb) return 0 ;; esac
+    fi
+    color_esc=$(printf '\033')
+    color_off="${color_esc}[0m" color_bold="${color_esc}[1m" color_dim="${color_esc}[2m" color_red="${color_esc}[31m"
+    color_green="${color_esc}[32m" color_yellow="${color_esc}[33m" color_blue="${color_esc}[34m" color_cyan="${color_esc}[36m"
+    color_strip="s/${color_esc}\\[[0-9;]*m//g"
+}
+color_start
+
+# The same as in the loader block, with color. Only the time and the level have one.
+say_as() {
+    case $2 in
+        INFO) say_color=$color_blue ;;
+        SUCCESS) say_color=$color_green ;;
+        WARN) say_color=$color_yellow ;;
+        ERROR) say_color=$color_red ;;
+        RUN) say_color=$color_cyan ;;
+        *) say_color=$color_dim ;;
+    esac
+    printf '%s[%s]%s %s[%s]%s [%s] %s\n' "$color_dim" "$(utc_time)" "$color_off" "$say_color" "$2" "$color_off" "$1" "$3"
+}
 
 say() {
     say_as "$state_script" "$1" "$2"
@@ -131,6 +164,14 @@ has_control() {
     printf '%s\n' "$1" | LC_ALL=C grep -q "$(printf '\302')[$(printf '\200')-$(printf '\237')]"
 }
 
+# Ends this shell with the usual exit code when the terminal closes, with Ctrl-C and with a TERM signal. state_end knows these
+# codes. A subshell needs its own call.
+trap_signals() {
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+}
+
 # Usage: state_start "$@". Answers --help, reads --state-dir and --no-state-file, starts the state file and prints the title.
 state_start() {
     state_given_dir=
@@ -156,7 +197,7 @@ state_start() {
     [ "$state_off" -eq 1 ] || state_open "$@"
     # Also without a state file, as state_end prints the run time.
     trap state_end 0
-    trap 'exit 1' HUP INT TERM
+    trap_signals
     state_info
     printf '%-10s : %s\n' 'State file' "${state_file:-none}"
     if [ "$state_off" -eq 1 ]; then
@@ -191,10 +232,12 @@ state_as() {
 
 # Usage: state_add TEXT. Adds lines to the state file only.
 state_add() {
+    state_text=$1
+    [ -z "$color_strip" ] || state_text=$(printf '%s\n' "$1" | LC_ALL=C sed "$color_strip")
     if [ -n "$state_owner" ]; then
-        printf '%s\n' "$1" | state_as tee -a "$state_file" >/dev/null || :
+        printf '%s\n' "$state_text" | state_as tee -a "$state_file" >/dev/null || :
     else
-        printf '%s\n' "$1" >>"$state_file"
+        printf '%s\n' "$state_text" >>"$state_file"
     fi
 }
 
@@ -312,12 +355,23 @@ ${load_lines%?}"
     state_copy
 }
 
+# Copies what it reads to the screen and to the state file. With color, tee still writes to the screen at once, and only the
+# copy for the file goes through sed, line by line. When sed cannot write, such as on a full disk, cat keeps tee going.
+state_tee() {
+    if [ -z "$color_strip" ]; then
+        state_as tee -a "$state_file"
+    else
+        # shellcheck disable=SC2016 # The inner shell expands these.
+        { tee /dev/fd/5 5>&1 >&6 | state_as sh -c 'LC_ALL=C sed -u "$2" >>"$1" || exec cat >/dev/null' sh "$state_file" "$color_strip"; } 6>&1
+    fi
+}
+
 # Copies all output from now on to the state file, through the two pipes in $state_tmp.
 state_copy() {
     # Two copies, so errors still reach the screen on stderr.
-    (trap '' HUP INT TERM && state_as tee -a "$state_file") <"$state_tmp/out" &
+    (trap '' HUP INT TERM && state_tee) <"$state_tmp/out" &
     state_tee_out=$!
-    (trap '' HUP INT TERM && state_as tee -a "$state_file" >&2) <"$state_tmp/err" &
+    (trap '' HUP INT TERM && state_tee >&2) <"$state_tmp/err" &
     state_tee_err=$!
     exec 3>&1 4>&2 >"$state_tmp/out" 2>"$state_tmp/err"
     state_copying=1
@@ -347,18 +401,24 @@ state_flush() {
 # Usage: state_end [EXIT_CODE]. Runs on exit: prints the run time and closes the state file.
 state_end() {
     state_rc=${1:-$?}
-    if [ "$state_rc" -eq 0 ]; then
-        state_line=$(say_as core SUCCESS "Finished in '$(took "$state_t0")'.")
-    else
-        state_line=$(say_as core ERROR "Failed after '$(took "$state_t0")', exit code '$state_rc'${state_where:+, in $state_where}.")
-    fi
+    [ -z "$state_hook" ] || "$state_hook"
+    state_stopped="after '$(took "$state_t0")'${state_where:+, in $state_where}.${state_left:+ $state_left}"
+    case $state_rc in
+        0) state_line=$(say_as core SUCCESS "Finished in '$(took "$state_t0")'.") ;;
+        129) state_line=$(say_as core WARN "A closed terminal stopped this $state_stopped") ;;
+        130) state_line=$(say_as core WARN "You stopped this with Ctrl-C $state_stopped") ;;
+        143) state_line=$(say_as core WARN "A TERM signal stopped this $state_stopped") ;;
+        *) state_line=$(say_as core ERROR "Failed after '$(took "$state_t0")', exit code '$state_rc'${state_where:+, in $state_where}.") ;;
+    esac
     if [ -n "$state_file" ]; then
         state_stop
-        say_as core INFO "State file: $state_file" | state_as tee -a "$state_file"
-        state_add "$(printf '%s\n\nExit code: %s\nEnd: %s\nRun time: %s' "$state_line" "$state_rc" \
+        # A closed terminal takes no more text, but the state file still gets its last lines.
+        state_path=$(say_as core INFO "State file: $state_file")
+        printf '%s\n' "$state_path" || :
+        state_add "$(printf '%s\n%s\n\nExit code: %s\nEnd: %s\nRun time: %s' "$state_path" "$state_line" "$state_rc" \
             "$(utc_time)" "$(took "$state_t0")")"
     fi
-    if [ "$state_rc" -eq 0 ]; then printf '%s\n' "$state_line"; else printf '%s\n' "$state_line" >&2; fi
+    if [ "$state_rc" -eq 0 ]; then printf '%s\n' "$state_line"; else printf '%s\n' "$state_line" >&2 || :; fi
 }
 
 # The checks of the machine, before the first question or change. A script calls machine_start, then for each check

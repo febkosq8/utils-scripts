@@ -27,12 +27,14 @@ This repository is a public collection of utilities and scripts for setup, maint
 
 ## Shared code for the setup scripts
 
-- Code that two or more scripts in `scripts/setup/` need lives once, in `scripts/setup/shared/`: `common.sh` (log lines, errors, state file), `questions.sh` (questions and checks) and `keys.sh` (SSH keys and GitHub). `login-summary.sh` stands alone and loads nothing.
+- Code that two or more scripts in `scripts/setup/` need lives once, in `scripts/setup/shared/`: `common.sh` (log lines, errors, state file), `questions.sh` (questions and checks), `keys.sh` (SSH keys and GitHub) and `gpg.sh` (GPG keys). `login-summary.sh` stands alone and loads nothing.
 - A script in `scripts/setup/` works on `apt`, `dnf` and `pacman` systems, or says in its machine checks why it cannot. Use only packages from a source the system trusts, and call `enable_epel` before you install a package that RHEL-like systems only have in EPEL.
 - Each script has the same loader block. `main` starts with `load_shared` and the files it needs, in that order. Change the block in all scripts at once.
 - The loader downloads from `main`, never from a local folder. Keep the last line of a shared file as it is, because the loader checks it.
 - Raise `# Version:` in a shared file when you change it, and `version` in a script when you change that.
-- A function in a shared file replaces one with the same name in a script, so do not reuse a name.
+- A function in a shared file replaces one with the same name in a script, so do not reuse a name. Only `say_as` is there twice on purpose, as `common.sh` adds the colors.
+- Print a color only with the `$color_...` values of `common.sh`. They are empty without a terminal, and their codes never reach the state file.
+- An option that turns off what is on by default has the name of the option that turns it on, with `--no-` in front. Both together are an error.
 - State files go in the home folder of the user who ran the script, also with `sudo`. Root never writes, links or deletes there itself, as a planted link could hit any file: use `state_as`. For any other file in a user's home folder, use `user_write` or `runuser`.
 - `proxmox/ubuntu-container.sh` never waits after the user confirms. Something only the user can do goes in its to-do script with `todo_add`, which root runs, so it stays in a folder that only root can change and holds no secret.
 - Start every command that changes the system with `run`, so it is shown before it runs. Use `show_write` before the script writes a file itself, `show_command` when the output of the command goes somewhere else, and `show_read` for a command that only reads. Leave out temporary files. Never give these a key, a password, a token or an address that can hold one: show a placeholder such as `'<privateKey>'` with `say RUN`.

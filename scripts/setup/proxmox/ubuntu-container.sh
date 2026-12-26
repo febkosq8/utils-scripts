@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.1'
+version='1.6.0'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
@@ -17,15 +17,18 @@ usage='ubuntu-container.sh --user <userName> [--id <containerId>] [--hostname <h
   [--dns <dnsAddress>] [--privileged] [--start-on-boot|--no-start-on-boot]
   [--github-user <githubNameOrUrl>] [--add-file-public-ssh-keys <pathToPublicKeys>] [--add-github-user-public-ssh-keys]
   [--add-url-public-ssh-keys <urlToPublicKeys>] [--add-febkosq8-public-ssh-keys]
-  [--add-private-ssh-key <pathToPrivateKey>] [--passwordless-sudo] [--timezone <area>/<city>] [--ssh-port <sshPort>]
+  [--add-private-ssh-key <pathToPrivateKey>] [--passwordless-sudo|--no-passwordless-sudo] [--timezone <area>/<city>] [--ssh-port <sshPort>]
   [--ssh-allow-root-login] [--ssh-allow-password-login] [--ssh-max-login-tries <tryCount>]
   [--ssh-block-forwarding|--ssh-allow-x11-forwarding] [--skip <stepName>]
   [--firewall-allow-ports <port>,<port>] [--firewall-interface <interfaceName>] [--firewall-forward-tailscale]
   [--fail2ban-ban-after-failed-logins <failedLoginCount>] [--fail2ban-ban-duration <banDuration>] [--fail2ban-never-ban <addressOrRange>]
+  [--no-fail2ban-never-ban-host]
   [--auto-updates-reboot-at <hour>:<minute>|--auto-updates-reboot-after <minuteCount>|--auto-updates-no-reboot]
   [--tailscale] [--tailscale-routes <networkRange>,<networkRange>] [--tailscale-exit-node] [--tailscale-accept-routes]
-  [--docker] [--docker-without-sudo] [--node] [--node-version <nodeVersion>] [--pnpm] [--pm2] [--cloudflared] [--zsh]
-  [--git] [--git-name <gitName>] [--git-email <gitEmail>] [--git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
+  [--docker] [--docker-without-sudo|--no-docker-without-sudo] [--node] [--node-version <nodeVersion>] [--pnpm|--no-pnpm] [--pm2]
+  [--cloudflared] [--zsh|--no-zsh]
+  [--git] [--git-name <gitName>] [--git-email <gitEmail>] [--git-add-private-gpg-key <pathToPrivateGpgKey>]
+  [--git-use-github-ssh|--no-git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
   --add-febkosq8-public-ssh-keys lets Febkosq8 log in as the user, with the SSH keys Febkosq8 owns.'
 
 base_url='https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup'
@@ -33,6 +36,8 @@ skippable='harden-ssh firewall fail2ban shell-profile login-messages quiet-messa
 temp_sudo=/etc/sudoers.d/99-ubuntu-container-setup
 # Holds the private SSH keys inside the container until create-user.sh has copied them.
 temp_key_dir=/root/99-ubuntu-container-setup-key
+# The same for the GPG key and git.sh. That runs as the user, who cannot enter /root.
+temp_gpg_dir=/var/lib/99-ubuntu-container-setup-gpg-key
 # Where the scripts run as root inside the container keep their state files.
 root_state=/root/.local/state/febkosq8-utils-scripts
 febkosq8_keys='github.com/febkosq8/utils-scripts/blob/main/scripts/ssh/ssh-keys.pub'
@@ -248,7 +253,7 @@ needs_script() {
 }
 
 # Usage: check_picks SCRIPTS. An option for a script that does not run would do nothing. This also runs in a subshell, so
-# what it sets is gone afterwards.
+# what it sets is gone afterwards. An option that turns something off, which gives a 0, is fine without its script.
 check_picks() {
     set_picks "$1"
     {
@@ -273,14 +278,14 @@ check_picks() {
         needs_script "$runs" "$need" --fail2ban-never-ban "$never_ban"
         needs_script "$runs" "$need" --fail2ban-ban-after-failed-logins "$ban_after"
         needs_script "$runs" "$need" --fail2ban-ban-duration "$ban_time"
-        needs_script "$(count_kept shell-profile)" 'the shell-profile step' --zsh "$zsh"
+        needs_script "$(count_kept shell-profile)" 'the shell-profile step' --zsh "${zsh#0}"
         runs=$(count_kept auto-updates) need='the auto-updates step'
         needs_script "$runs" "$need" --auto-updates-reboot-at "$reboot_at"
         needs_script "$runs" "$need" --auto-updates-reboot-after "$reboot_after"
         needs_script "$runs" "$need" --auto-updates-no-reboot "$no_reboot"
-        needs_script "$docker" 'Docker. The option is --docker' --docker-without-sudo "$docker_no_sudo"
+        needs_script "$docker" 'Docker. The option is --docker' --docker-without-sudo "${docker_no_sudo#0}"
         needs_script "$node" 'Node.js. The option is --node' --node-version "$node_version"
-        needs_script "$git" 'Git. The option is --git' --git-use-github-ssh "$github_ssh"
+        needs_script "$git" 'Git. The option is --git' --git-use-github-ssh "${github_ssh#0}"
     } | head -n 1
 }
 
@@ -406,6 +411,19 @@ setting() {
     fi
 }
 
+# Usage: on_off VALUE. Prints on for 1, off for 0, and nothing for a setting that no option gave.
+on_off() {
+    case $1 in 1) echo on ;; 0) echo off ;; esac
+}
+
+# Usage: host_addresses. Lists the IPv4 addresses this host has on the bridge of the container, and on the interface of its
+# default route. The host logs in to a container on another network from the second one.
+host_addresses() {
+    for value in "$bridge" "$(ip route show default 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { sub(/@.*/, "", $(i + 1)); print $(i + 1); exit } }')"; do
+        [ -z "$value" ] || ip -br -4 addr show dev "$value" 2>/dev/null || :
+    done | awk '{ for (i = 3; i <= NF; i++) if (sub(/\/.*/, "", $i) && !seen[$i]++) print $i }'
+}
+
 # Usage: settings_of SCRIPT. Sets $settings_title, $settings_rows, $settings_words (the values of the rows), $settings_on (what is
 # ticked at first) and $settings_check. No rows means that there is nothing to ask.
 settings_of() {
@@ -429,7 +447,7 @@ settings_of() {
         firewall)
             ! skipped firewall || return 0
             settings_title='Firewall settings'
-            setting 'Open ports' "$open_ports" none 'Change the ports to open, next to SSH'
+            setting 'Extra ports' "$open_ports" none 'Lets others reach an app, such as a website'
             [ "$tailscale" -eq 1 ] || return 0
             setting 'SSH over Tailscale' "$( [ -z "$interfaces" ] || case " $interfaces " in *' tailscale0 '*) echo on ;; *) echo off ;; esac)" on 'Tailscale devices can use SSH'
             setting 'Forward Tailscale' "${forward:+on}" off 'Its devices reach your main network'
@@ -439,7 +457,7 @@ settings_of() {
             settings_title='Fail2Ban settings'
             setting 'Failed logins' "$ban_after" 3 'Change how many lead to a ban'
             setting 'Ban time' "$ban_time" 1h 'Change how long a ban lasts'
-            setting 'Never ban' "${never_ban# }" none 'Change the addresses it never bans' ;;
+            setting 'Never ban' "${never_ban# }" "$(note_list "$never_ban_host")" 'Add more addresses' ;;
         tailscale)
             [ "$tailscale" -eq 1 ] || return 0
             settings_title='Tailscale settings'
@@ -449,30 +467,39 @@ settings_of() {
         docker)
             [ "$docker" -eq 1 ] || return 0
             settings_title='Docker settings'
-            setting 'Docker without sudo' "${docker_no_sudo:+on}" off "Gives $user root power" ;;
+            setting 'Docker without sudo' "$(on_off "$docker_no_sudo")" on "Gives $user root power"
+            settings_on=Docker ;;
         node)
             [ "$node" -eq 1 ] || return 0
             settings_title='Node.js settings'
             setting 'Version' "$node_version" 'lts/*' 'Change the Node.js version'
-            setting 'pnpm' "${pnpm:+on}" off 'Installs Node.js packages, faster than npm'
-            setting 'PM2' "${pm2:+on}" off 'Keeps Node.js apps running' ;;
+            setting 'pnpm' "$(on_off "$pnpm")" on 'Installs Node.js packages, faster than npm'
+            setting 'PM2' "${pm2:+on}" off 'Keeps Node.js apps running'
+            settings_on=pnpm ;;
         git)
             [ "$git" -eq 1 ] || return 0
             settings_title='Git settings' settings_check=check_git
             setting 'Name' "$git_name" "${profile_name:-none}" 'Change the name on commits'
             setting 'Email' "$git_email" "${profile_email:-none}" 'Change the email on commits'
-            setting 'GitHub over SSH' "${github_ssh:+on}" off 'Uses your SSH key, which GitHub must know'
-            [ -n "$profile_name" ] || settings_on='Name Email' ;;
+            [ -n "$profile_name" ] || settings_on='Name Email'
+            # Without a key, Git could not reach GitHub at all.
+            if [ -n "$private_keys" ]; then
+                setting 'GitHub over SSH' "$(on_off "$github_ssh")" on 'Uses your SSH key, which GitHub must know'
+                settings_on="$settings_on GitHub"
+            else
+                setting 'GitHub over SSH' "$(on_off "$github_ssh")" off 'Needs a private SSH key, and none is copied'
+            fi ;;
         shell-profile)
             ! skipped shell-profile || return 0
             settings_title='Shell settings'
-            setting 'zsh' "${zsh:+on}" off "Makes zsh the shell of $user, not Bash" ;;
+            setting 'zsh' "$(on_off "$zsh")" on "Makes zsh the shell of $user, not Bash"
+            settings_on=zsh ;;
         auto-updates)
             ! skipped auto-updates || return 0
             settings_title='Automatic update settings' settings_check=check_restart
-            setting 'Restart by itself when an update needs it' "${no_reboot:+off}${reboot_at:+on}${reboot_after:+on}" on 'Apps stop briefly'
-            [ -n "$no_reboot$reboot_after" ] || setting 'Change the restart time' "$reboot_at" 03:45 'You type the time'
-            [ -n "$no_reboot$reboot_at" ] || setting 'Restart some minutes after the update instead' "$reboot_after" off 'You type how many' Wait
+            setting 'Restart' "${no_reboot:+off}${reboot_at:+on}${reboot_after:+on}" on 'Only when an update needs it. Apps stop briefly'
+            [ -n "$no_reboot$reboot_at" ] || setting 'Wait' "${reboot_after:+$reboot_after min}" '20 min' 'Change the minutes after the update has finished'
+            [ -n "$no_reboot$reboot_after" ] || setting 'Fixed time' "$reboot_at" off 'Restart at a set time instead, such as 03:45'
             settings_on=Restart ;;
     esac
 }
@@ -488,7 +515,7 @@ check_git() {
 check_restart() {
     case " $1 " in
         *' Restart '*) ;;
-        *' Change '*|*' Wait '*) echo "Without a restart, its time does nothing. Tick the restart too, or only untick its time." ;;
+        *' Wait '*|*' Fixed '*) echo "Without a restart, its time does nothing. Tick Restart too, or untick Wait and Fixed time." ;;
     esac
 }
 
@@ -506,34 +533,36 @@ settings_set() {
             harden-ssh:X11:1)
                 # Both can be ticked, such as with [A]. The safe one wins.
                 if [ -z "$block_forwarding" ]; then allow_x11=1; else log "SSH forwarding is blocked, so X11 forwarding stays off."; fi ;;
-            firewall:Open:1) ask "Ports to open, separated by commas, such as 80,443,51820/udp. Leave empty for none" '' check_open_ports; open_ports=$answer ;;
+            firewall:Extra:1) ask "Ports that other devices can reach, such as 80 for a website. Put commas between them, and /udp behind a UDP one, such as 80,443,51820/udp. Leave empty for none" '' check_open_ports; open_ports=$answer ;;
             firewall:SSH:) interfaces=' eth0' ;;
             firewall:Forward:*) forward=$on ;;
             fail2ban:Failed:1) ask "Failed logins before a ban" 3 check_failed_logins; ban_after=$answer ;;
             fail2ban:Ban:1) ask "Ban time, such as 30m, 1h or 7d" 1h check_duration; ban_time=$answer ;;
-            fail2ban:Never:1) ask "Addresses to never ban, separated by spaces. Leave empty for none" '' check_addresses; never_ban=$answer ;;
+            fail2ban:Never:1)
+                also=
+                [ -z "$never_ban_host" ] || also='. They come on top of this Proxmox host'
+                ask "Addresses to never ban, separated by spaces$also. Leave empty for none" '' check_addresses; never_ban=$answer ;;
             tailscale:Subnet:1) ask "Networks to share, separated by commas. Leave empty for none" '' check_routes; routes=$answer ;;
             tailscale:Exit:*) exit_node=$on ;;
             tailscale:Accept:*) accept_routes=$on ;;
-            docker:Docker:*) docker_no_sudo=$on ;;
+            docker:Docker:*) docker_no_sudo=${on:-0} ;;
             node:Version:1) ask "Node.js version. lts/* is the newest long-term version" 'lts/*' check_version; node_version=$answer ;;
-            node:pnpm:*) pnpm=$on ;;
+            node:pnpm:*) pnpm=${on:-0} ;;
             node:PM2:*) pm2=$on ;;
             git:Name:) git_name=$profile_name ;;
             git:Name:1) ask "Name for Git commits" "$profile_name" check_git_name; git_name=$answer ;;
             git:Email:) git_email=$profile_email ;;
             git:Email:1) ask "Email for Git commits" "$profile_email" check_git_email; git_email=$answer ;;
-            git:GitHub:*) github_ssh=$on ;;
-            shell-profile:zsh:*) zsh=$on ;;
+            git:GitHub:*) github_ssh=${on:-0} ;;
+            shell-profile:zsh:*) zsh=${on:-0} ;;
             auto-updates:Restart:) no_reboot=1 ;;
-            auto-updates:Change:1) ask "Restart time as <hour>:<minute>" 03:45 check_time; reboot_at=$answer ;;
             auto-updates:Wait:1)
                 # Both can be ticked, such as with [A]. A fixed time at night is the safe one, so that wins.
-                if [ -z "$reboot_at" ]; then
-                    ask "Minutes between the update and the restart, from 1 to 1440" 20 check_minutes; reboot_after=$answer
-                else
-                    log "The restart has a fixed time, so it does not wait some minutes after the update."
-                fi ;;
+                case " $3 " in
+                    *' Fixed '*) log "The restart has a fixed time, so it does not wait some minutes after the update." ;;
+                    *) ask "Minutes between the end of an update that needs a restart and the restart, from 1 to 1440" 20 check_minutes; reboot_after=$answer ;;
+                esac ;;
+            auto-updates:Fixed:1) ask "Time of the restart when an update needs one, as <hour>:<minute>" 03:45 check_time; reboot_at=$answer ;;
         esac
     done
 }
@@ -555,6 +584,109 @@ ask_settings() {
         tick "$settings_title ($settings_at of $settings_count)" "$settings_on" "$table_body" "$settings_check" "$table_head" "$settings_words"
         settings_set "$script" "$settings_words" "$answer"
     done
+}
+
+# Usage: gpg_as USER COMMAND... Runs a command as USER of this host, with the keyring of USER.
+gpg_as() {
+    gpg_owner=$1
+    shift
+    set -- env -u GNUPGHOME HOME="$(home_of "$gpg_owner")" "$@"
+    if [ "$gpg_owner" = root ]; then "$@"; else runuser -u "$gpg_owner" -- "$@"; fi
+}
+
+# Lists the private GPG keys that can sign, in the keyrings of root and the login users. The lines are for table_rows
+# 'User|ID|Password|Expires|Name'. This starts no gpg-agent, and asks for no password.
+gpg_keys_find() {
+    for gpg_user in root $(login_users | grep -vx root); do
+        gpg_keys=$(home_of "$gpg_user")/.gnupg/private-keys-v1.d
+        [ -d "$gpg_keys" ] || continue
+        gpg_as "$gpg_user" gpg --batch --no-auto-check-trustdb --list-keys --with-colons --with-keygrip 2>/dev/null </dev/null | gpg_rows |
+            while IFS=$(printf '\t') read -r look_id look_state look_ends look_grips look_name; do
+                [ "$look_state" = ok ] || continue
+                for look_grip in $look_grips; do
+                    look_locked=$(gpg_as "$gpg_user" cat "$gpg_keys/$look_grip.key" 2>/dev/null </dev/null | gpg_locked)
+                    [ -n "$look_locked" ] || continue
+                    printf '%s\t%s\t%s\t%s\t%s\n' "$gpg_user" "$look_id" "$look_locked" "$(gpg_time "$look_ends")" "$look_name"
+                    break
+                done
+            done
+    done
+}
+
+# Usage: gpg_take FILE. Checks the key in FILE and copies it to $gpg_dir, which only root can enter. If it is wrong, $problem
+# says why.
+gpg_take() {
+    gpg_read "$1"
+    [ -z "$problem" ] || return 0
+    [ -n "$gpg_dir" ] || gpg_dir=$(mktemp -d)
+    (umask 077 && cat <"$1" >"$gpg_dir/key") || problem="Could not copy '$1'."
+}
+
+# Stops the gpg-agent that gpg_export started for the user in $gpg_stop.
+gpg_agent_stop() {
+    [ -n "$gpg_stop" ] || return 0
+    gpg_as "$gpg_stop" gpgconf --kill gpg-agent >/dev/null 2>&1 </dev/null || :
+    gpg_stop=
+}
+
+# Usage: gpg_export USER ID PASSWORD. Does the same for a key in the keyring of USER. PASSWORD is yes when the key has one. Then
+# gpg itself asks for it in this terminal, and protects the copy with it too.
+gpg_export() {
+    [ -n "$gpg_dir" ] || gpg_dir=$(mktemp -d)
+    [ "$3" = no ] || log "gpg asks for the password of key '$2', unless it still remembers it. The copy keeps the same password."
+    show_read gpg --armor --export-secret-keys "$2"
+    state_flush
+    # An agent that was not there before would stay, and remember the password for a while.
+    gpg_agent=$(gpg_as "$1" gpg-connect-agent --no-autostart 'GETINFO pid' /bye 2>/dev/null </dev/null | grep '^OK') || :
+    [ -n "$gpg_agent" ] || gpg_stop=$1
+    # With loopback, gpg uses this terminal. The usual window of the agent cannot open the terminal of another user.
+    (umask 077 && gpg_as "$1" gpg --pinentry-mode loopback --armor --export-secret-keys "$2" </dev/null >"$gpg_dir/key") || :
+    gpg_agent_stop
+    gpg_read "$gpg_dir/key"
+    [ -z "$problem" ] || problem="Could not get key '$2' from the keyring of '$1'.$([ "$3" = no ] || echo ' Was the password right?')"
+}
+
+# Asks for the GPG key that signs the user's commits. The copy is made now, as nothing can ask once the container is being made.
+ask_gpg_key() {
+    can_ask || return 0
+    if ! gpg_ready; then
+        log "GnuPG is not on $this_machine, so there is no GPG key to copy for signed commits."
+        return 0
+    fi
+    ask_yes "Copy a GPG key to sign your commits?" n
+    [ "$answer" -eq 1 ] || return 0
+    log "Looking for private GPG keys of the users on $this_machine."
+    keys_found=$(gpg_keys_find)
+    [ -n "$keys_found" ] || log "Found no private GPG key to choose from."
+    while :; do
+        answer='file'
+        if [ -n "$keys_found" ]; then
+            table_rows 'User|ID|Password|Expires|Name' "$keys_found"
+            choose_table "GPG key to copy" key1 "$(printf '%s\n' "$table_body" | awk '{ print "key" NR "\t" $0 }')
+file	A key file" "$table_head"
+        fi
+        if [ "$answer" = file ]; then
+            ask "Private GPG key file. Leave empty for none" '' check_gpg_file
+            gpg_file=$answer
+            [ -n "$gpg_file" ] || return 0
+            gpg_take "$gpg_file"
+        else
+            IFS=$(printf '\t') read -r gpg_user gpg_id gpg_password _ <<EOF
+$(printf '%s\n' "$keys_found" | sed -n "${answer#key}p")
+EOF
+            gpg_export "$gpg_user" "$gpg_id" "$gpg_password"
+        fi
+        [ -n "$problem" ] || return 0
+        gpg_id='' gpg_file=''
+        say ERROR "$problem" >&2
+    done
+}
+
+# Runs at every end of the run.
+run_ended() {
+    status_stop
+    gpg_agent_stop
+    [ -z "$gpg_dir" ] || rm -rf "$gpg_dir"
 }
 
 # Lists the network bridges of this host, without the ones Proxmox makes for its firewall.
@@ -744,7 +876,12 @@ in_container() {
     # pct passes on this host's language settings, which a new container lacks. C.UTF-8 is always there.
     # It passes on the umask too. With 077, users in the container could not read the settings files the steps write.
     # And it passes on SUDO_USER, who is a user of this host. The steps would take that for a user in the container.
-    (umask 022 && pct exec "$id" -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 "$@" </dev/null)
+    # The steps have no terminal, so FEBKOSQ8_COLOR tells them that this one shows color.
+    in_code=0
+    (umask 022 && pct exec "$id" -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 ${color_off:+FEBKOSQ8_COLOR=1} "$@" </dev/null) || in_code=$?
+    # Without a state file, pct can hand Ctrl-C to the command in the container only. Its exit code then says so.
+    [ "$in_code" -ne 130 ] || exit 130
+    return "$in_code"
 }
 
 # The same as in_container, for a command that changes something. It is shown first.
@@ -762,14 +899,10 @@ stage_start() {
     stage_t0=$(date +%s)
     stage_where
     stage_head="=== Stage $stage_number of $stage_count: $stage_name ==="
-    if [ "$stage_steps" = '' ] && status_size; then
-        # The questions come before the status line, so these stages only show their title.
-        printf '\n%s\n' "$stage_head"
-        return 0
-    fi
     status_start
-    stage_say "
-$stage_head   Total time: $(took "$state_t0")"
+    # On the screen too when only the state file gets the title.
+    printf '\n'
+    stage_say "$color_bold$stage_head$color_off   Total time: $(took "$state_t0")"
     [ "$stage_steps" != 0 ] || stage_say "$(log "This stage has nothing to run.")"
 }
 
@@ -933,7 +1066,7 @@ root_step() {
     # shellcheck disable=SC2016 # The container's shell expands these.
     in_container sh -c 'f=$(mktemp) || exit 1
 curl -fsSL "$1" -o "$f" || { rm -f "$f"; echo "Could not download $1" >&2; exit 1; }
-shift; sh "$f" "$@"; rc=$?; rm -f "$f"; exit $rc' sh "$base_url/$script" "$@" ||
+trap : INT; shift; sh "$f" "$@"; rc=$?; rm -f "$f"; exit $rc' sh "$base_url/$script" "$@" ||
         step_failed "${state_given_dir:-$root_state}"
     success "'$step' finished in '$(took "$step_t0")'."
     steps_done="$steps_done $step"
@@ -962,7 +1095,7 @@ user_step() {
     in_container runuser -u "$user" -- env HOME="$user_home" USER="$user" LOGNAME="$user" SHELL=/bin/bash XDG_STATE_HOME="$user_home/.local/state" sh -c 'cd "$HOME" || exit 1
 f=$(mktemp) || exit 1
 curl -fsSL "$1" -o "$f" || { rm -f "$f"; echo "Could not download $1" >&2; exit 1; }
-shift; sh "$f" "$@"; rc=$?; rm -f "$f"; exit $rc' sh "$base_url/$script" "$@" ||
+trap : INT; shift; sh "$f" "$@"; rc=$?; rm -f "$f"; exit $rc' sh "$base_url/$script" "$@" ||
         step_failed "$user_state"
     cleanup
     success "'$step' finished in '$(took "$step_t0")'."
@@ -994,7 +1127,7 @@ done'; then
 
 # Prints the README's command with every setting this run used, except the ID, a random host name and a fixed address.
 rerun_command() {
-    # --defaults answers no to what is off here, as most of those options have no "off" form.
+    # --defaults answers no to what is off here. What is on by default has a --no- option for that.
     set -- --defaults --user "$user"
     [ "$hostname" = "$default_hostname" ] || set -- "$@" --hostname "$hostname"
     set -- "$@" --ubuntu "$ubuntu" --template-storage "$template_storage" --storage "$storage" --disk "$disk" \
@@ -1022,7 +1155,7 @@ rerun_command() {
     done <<EOF
 $private_keys
 EOF
-    [ "$passwordless" -eq 0 ] || set -- "$@" --passwordless-sudo
+    if [ "$passwordless" -eq 1 ]; then set -- "$@" --passwordless-sudo; else set -- "$@" --no-passwordless-sudo; fi
     set -- "$@" ${timezone:+--timezone "$timezone"} ${ssh_port:+--ssh-port "$ssh_port"}
     [ "$allow_root" -eq 0 ] || set -- "$@" --ssh-allow-root-login
     [ "$allow_password" -eq 0 ] || set -- "$@" --ssh-allow-password-login
@@ -1033,18 +1166,25 @@ EOF
     for value in $interfaces; do set -- "$@" --firewall-interface "$value"; done
     set -- "$@" ${forward:+--firewall-forward-tailscale} ${ban_after:+--fail2ban-ban-after-failed-logins "$ban_after"} ${ban_time:+--fail2ban-ban-duration "$ban_time"}
     for value in $never_ban; do set -- "$@" --fail2ban-never-ban "$value"; done
+    # Another run looks up the address of its own host.
+    [ "$never_ban_host_on" -eq 1 ] || skipped fail2ban || set -- "$@" --no-fail2ban-never-ban-host
     set -- "$@" ${reboot_at:+--auto-updates-reboot-at "$reboot_at"} ${reboot_after:+--auto-updates-reboot-after "$reboot_after"} ${no_reboot:+--auto-updates-no-reboot}
     [ "$tailscale" -eq 0 ] || set -- "$@" --tailscale ${routes:+--tailscale-routes "$routes"} ${exit_node:+--tailscale-exit-node} ${accept_routes:+--tailscale-accept-routes}
     [ "$docker" -eq 0 ] || set -- "$@" --docker
-    [ "$docker_no_sudo" -eq 0 ] || set -- "$@" --docker-without-sudo
+    case $docker$docker_no_sudo in 11) set -- "$@" --docker-without-sudo ;; 10) set -- "$@" --no-docker-without-sudo ;; esac
     [ "$node" -eq 0 ] || set -- "$@" --node
     set -- "$@" ${node_version:+--node-version "$node_version"}
-    [ "$pnpm" -eq 0 ] || set -- "$@" --pnpm
+    case $node$pnpm in 11) set -- "$@" --pnpm ;; 10) set -- "$@" --no-pnpm ;; esac
     [ "$pm2" -eq 0 ] || set -- "$@" --pm2
     [ "$cloudflared" -eq 0 ] || set -- "$@" --cloudflared
-    [ "$zsh" -eq 0 ] || set -- "$@" --zsh
+    if [ "$zsh" -eq 1 ]; then set -- "$@" --zsh; elif ! skipped shell-profile; then set -- "$@" --no-zsh; fi
     [ "$git" -eq 0 ] || set -- "$@" --git --git-name "$git_name" --git-email "$git_email"
-    [ "$github_ssh" -eq 0 ] || set -- "$@" --git-use-github-ssh
+    case $gpg_file in
+        '') ;;
+        /*) set -- "$@" --git-add-private-gpg-key "$gpg_file" ;;
+        *) set -- "$@" --git-add-private-gpg-key "$PWD/$gpg_file" ;;
+    esac
+    case $git$github_ssh in 11) set -- "$@" --git-use-github-ssh ;; 10) set -- "$@" --no-git-use-github-ssh ;; esac
     [ "$verbose" -eq 0 ] || set -- "$@" --verbose
     [ -z "$state_given_dir" ] || set -- "$@" --state-dir "$state_given_dir"
     [ "$state_off" -eq 0 ] || set -- "$@" --no-state-file
@@ -1120,17 +1260,19 @@ given_rows() {
     [ -z "$max_tries" ] || "$1" 'Login tries' "$max_tries"
     [ -z "$block_forwarding" ] || "$1" 'SSH forwarding' blocked
     [ -z "$allow_x11" ] || "$1" 'X11 forwarding' yes
-    [ -z "$open_ports" ] || "$1" 'Open ports' "$(note_list "$(printf '%s\n' "$open_ports" | tr , ' ')")"
+    [ -z "$open_ports" ] || "$1" 'Extra ports' "$(note_list "$(printf '%s\n' "$open_ports" | tr , ' ')")"
     [ -z "$interfaces" ] || "$1" 'SSH allowed on' "$(note_list "$interfaces")"
     [ -z "$forward" ] || "$1" 'Main network' 'open to Tailscale devices'
     [ -z "$ban_after" ] || "$1" 'Ban after' "$ban_after failed logins"
     [ -z "$ban_time" ] || "$1" 'Ban time' "$ban_time"
-    [ -z "$never_ban" ] || "$1" 'Never banned' "$(note_list "$never_ban")"
+    [ -z "$never_ban_host$never_ban" ] ||
+        "$1" 'Never banned' "${never_ban_host:+$(note_list "$never_ban_host") (this Proxmox host)}${never_ban_host:+${never_ban:+, }}${never_ban:+$(note_list "$never_ban")}"
     [ -z "$routes" ] || "$1" 'Shared networks' "$(note_list "$(printf '%s\n' "$routes" | tr , ' ')")"
     [ -z "$exit_node" ] || "$1" 'Exit node' yes
     [ -z "$accept_routes" ] || "$1" 'Accept routes' yes
-    restart="at ${reboot_at:-03:45}, when an update needs it"
-    [ -z "$reboot_after" ] || restart="$reboot_after minutes after an update that needs it"
+    # auto-updates.sh has the same 20 as its default.
+    restart="${reboot_after:-20} minutes after the update, only when an update needs it"
+    [ -z "$reboot_at" ] || restart="at $reboot_at, only when an update needs it"
     [ -z "$no_reboot" ] || restart=never
     skipped auto-updates || "$1" 'Update restart' "$restart"
     [ "$docker_no_sudo" -eq 0 ] || "$1" 'Docker no sudo' "$user"
@@ -1179,6 +1321,7 @@ note_text() {
         note_row 'Public SSH keys' "$(key_sources source_link)"
         note_row 'Private SSH keys' "$(note_html "$private_shown")"
         note_row Git "$(note_html "${git_as:-not set up}")"
+        [ -z "$gpg_id" ] || note_row 'GPG key' "$(note_html "$gpg_id, $gpg_name")"
         note_row 'Root login' "$root_login"
         note_row 'Password login' "$password_login"
         given_rows note_row
@@ -1192,6 +1335,8 @@ note_text() {
     {
         [ "$ip" = dhcp ] ||
             printf 'This container has a fixed address. Add <code>--ip</code> with a free one and <code>--gateway</code>, or the new one uses DHCP.\n\n'
+        [ -z "$gpg_id" ] || [ -n "$gpg_file" ] ||
+            printf 'The GPG key came from a keyring on this host, so the command leaves it out. Add <code>--git-add-private-gpg-key</code> with a key file.\n\n'
         # shellcheck disable=SC2016 # The backticks are Markdown.
         printf '```sh\n%s\n```\n' "$(rerun_command)"
     } | note_fold 'Make another one like it'
@@ -1370,13 +1515,20 @@ todo_show() {
     fi
 }
 
-# Removes the temporary sudo rule and the copies of the private keys. If that fails, the next call tries again. The last one is on exit.
+# Removes the temporary sudo rule and the copies of the private keys and the GPG key. If that fails, the next call tries again. The last one is on exit.
 cleanup() {
     if [ "$temp_key_added" -eq 1 ]; then
         if run_in_container rm -rf "$temp_key_dir"; then
             temp_key_added=0
         else
             warn "Could not remove '$temp_key_dir' inside container '$id'. It has private SSH keys, so remove it yourself."
+        fi
+    fi
+    if [ "$temp_gpg_added" -eq 1 ]; then
+        if run_in_container rm -rf "$temp_gpg_dir"; then
+            temp_gpg_added=0
+        else
+            warn "Could not remove '$temp_gpg_dir' inside container '$id'. It has the GPG key, so remove it yourself."
         fi
     fi
     [ "$temp_sudo_added" -eq 1 ] || return 0
@@ -1388,19 +1540,19 @@ cleanup() {
 }
 
 main() {
-    load_shared common.sh questions.sh keys.sh
+    load_shared common.sh questions.sh keys.sh gpg.sh
     start_masked "$@"
     defaults=0
     id='' hostname='' ubuntu='' template_storage='' storage='' disk='' cores='' memory='' swap=''
     bridge='' vlan='' ip='' gateway='' privileged='' onboot=''
     user='' key_file='' github_user='' add_github=0 github='' github_keys='' url_from='' url='' url_keys='' add_febkosq8_ssh_keys='' private_keys='' passwordless='' timezone='' ssh_port='' allow_root='' allow_password='' skip=''
     tailscale='' docker='' node='' pnpm='' pm2='' cloudflared='' zsh='' git='' git_name='' git_email='' profile_name='' profile_email=''
-    dns='' docker_no_sudo='' node_version='' github_ssh=''
+    dns='' docker_no_sudo='' node_version='' github_ssh='' gpg_file='' gpg_id='' gpg_name='' gpg_dir='' gpg_stop=''
     max_tries='' block_forwarding='' allow_x11='' open_ports='' interfaces='' forward='' ban_after='' ban_time='' never_ban=''
-    routes='' exit_node='' accept_routes='' reboot_at='' reboot_after='' no_reboot=''
+    routes='' exit_node='' accept_routes='' reboot_at='' reboot_after='' no_reboot='' never_ban_host='' never_ban_host_on=1 turned_off=''
     while [ $# -gt 0 ]; do
         case $1 in
-            --id|--hostname|--ubuntu|--template-storage|--storage|--disk|--cores|--memory|--swap|--bridge|--vlan|--ip|--gateway|--dns|--github-user|--add-file-public-ssh-keys|--add-url-public-ssh-keys|--add-private-ssh-key|--user|--timezone|--ssh-port|--skip|--ssh-max-login-tries|--firewall-allow-ports|--firewall-interface|--fail2ban-never-ban|--fail2ban-ban-after-failed-logins|--fail2ban-ban-duration|--tailscale-routes|--auto-updates-reboot-at|--auto-updates-reboot-after|--node-version|--git-name|--git-email)
+            --id|--hostname|--ubuntu|--template-storage|--storage|--disk|--cores|--memory|--swap|--bridge|--vlan|--ip|--gateway|--dns|--github-user|--add-file-public-ssh-keys|--add-url-public-ssh-keys|--add-private-ssh-key|--user|--timezone|--ssh-port|--skip|--ssh-max-login-tries|--firewall-allow-ports|--firewall-interface|--fail2ban-never-ban|--fail2ban-ban-after-failed-logins|--fail2ban-ban-duration|--tailscale-routes|--auto-updates-reboot-at|--auto-updates-reboot-after|--node-version|--git-name|--git-email|--git-add-private-gpg-key)
                 [ $# -ge 2 ] || fail "$1 needs a value."
                 case $1 in
                     --id) id=$2 ;;
@@ -1438,9 +1590,10 @@ main() {
                     --skip) skip="$skip $2" ;;
                     --git-name) git_name=$2 git=1 ;;
                     --git-email) git_email=$2 git=1 ;;
+                    --git-add-private-gpg-key) gpg_file=$2 git=1 ;;
                 esac
                 shift 2 ;;
-            --add-private-ssh-key=*) fail "Put a space, not =, between --add-private-ssh-key and the file." ;;
+            --add-private-ssh-key=*|--git-add-private-gpg-key=*) fail "Put a space, not =, between ${1%%=*} and the file." ;;
             --ssh-allow-root-login) allow_root=1; shift ;;
             --ssh-allow-password-login) allow_password=1; shift ;;
             --ssh-block-forwarding) block_forwarding=1; shift ;;
@@ -1465,18 +1618,21 @@ main() {
             --cloudflared) cloudflared=1; shift ;;
             --git) git=1; shift ;;
             --zsh) zsh=1; shift ;;
+            --no-passwordless-sudo|--no-docker-without-sudo|--no-pnpm|--no-zsh|--no-git-use-github-ssh) turned_off="$turned_off $1"; shift ;;
+            --no-fail2ban-never-ban-host) never_ban_host_on=0; shift ;;
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
             --no-state-file) shift ;;
             *)
                 # The unknown option can then be a line of the key.
-                [ "$mask_on" -eq 0 ] || fail "The value of --add-private-ssh-key is not a file."
+                [ "$mask_on" -eq 0 ] || fail "The value of --add-private-ssh-key or --git-add-private-gpg-key is not a file."
                 usage >&2; fail "Unknown option: '$1'" ;;
         esac
     done
 
-    stage_count=7 stage_number=0 stage_name='' stage_table='' status_pid=''
+    state_left='Nothing was created.'
+    stage_count=7 stage_number=0 stage_name='' stage_table='' status_pid='' state_hook=run_ended
     stage_start Checks
     machine_start
     machine_root "on the Proxmox host"
@@ -1539,6 +1695,16 @@ main() {
     host_timezone=$(timedatectl show --property=Timezone --value 2>/dev/null || true)
 
     # The options, before any question.
+    for value in $turned_off; do
+        case $value in
+            --no-passwordless-sudo) turned_on=$passwordless passwordless=0 ;;
+            --no-docker-without-sudo) turned_on=$docker_no_sudo docker_no_sudo=0 ;;
+            --no-pnpm) turned_on=$pnpm pnpm=0 ;;
+            --no-zsh) turned_on=$zsh zsh=0 ;;
+            --no-git-use-github-ssh) turned_on=$github_ssh github_ssh=0 ;;
+        esac
+        [ "$turned_on" != 1 ] || fail "--${value#--no-} and $value cannot be used together. Choose one."
+    done
     check_given check_id "$id"
     check_given check_hostname "$hostname"
     check_given check_ubuntu "$ubuntu"
@@ -1556,6 +1722,8 @@ main() {
     check_given check_skip "${skip# }"
     check_given check_key_file "$key_file"
     private_keys_check "$private_keys"
+    [ -z "$problem" ] || fail "$problem"
+    [ -z "$gpg_file" ] || gpg_take "$gpg_file"
     [ -z "$problem" ] || fail "$problem"
     check_given check_timezone "$timezone"
     check_given check_ssh_port "$ssh_port"
@@ -1608,7 +1776,7 @@ main() {
         fi
     fi
     [ -n "$storage" ] || { choose_storage "Storage for the disk" "$(pick_default "$disk_storages" local-lvm)" "$disk_rows"; storage=$answer; }
-    [ -n "$disk" ] || { ask "Disk size in GB" 8 check_disk; disk=$answer; }
+    [ -n "$disk" ] || { ask "Disk size in GB" 15 check_disk; disk=$answer; }
     [ -n "$cores" ] || { ask "CPU cores" 2 check_cores; cores=$answer; }
     [ -n "$memory" ] || { ask "Memory in MB" 2048 check_memory; memory=$answer; }
     [ -n "$swap" ] || { ask "Swap in MB. 0 for none" 1024 check_swap; swap=$answer; }
@@ -1705,7 +1873,10 @@ main() {
     github_user=${github_user:-$github}
     [ -n "$private_keys" ] || ask_private_keys "$user"
     private_shown=$(printf '%s\n' "${private_keys:-none}" | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')
-    [ -n "$passwordless" ] || { ask_yes "Let '$user' use sudo without a password?" n; passwordless=$answer; }
+    [ "$git" -eq 0 ] || [ -n "$gpg_id" ] || ask_gpg_key
+    [ -z "$gpg_id" ] || warn "Anyone with root in the container gets the file of GPG key '$gpg_id'.$(if [ "$gpg_password" = yes ]; then echo ' Its password still protects it.'; else echo ' It has no password, so they can sign as you.'; fi)"
+    # On by default, as the owner of this repository chose for these containers. create-user.sh by itself keeps it off.
+    [ -n "$passwordless" ] || { ask_yes "Let '$user' use sudo without a password?" y; passwordless=$answer; }
     [ -n "$timezone" ] || { ask "Time zone" "$host_timezone" check_timezone; timezone=$answer; }
 
     # The GitHub account fills in what no option gave.
@@ -1718,10 +1889,28 @@ main() {
             [ -n "$git_given" ] || can_ask || git=0
         fi
     fi
+    # Failed logins from this host must not lock it out. Other addresses come on top of these.
+    if [ "$never_ban_host_on" -eq 1 ] && ! skipped fail2ban; then
+        never_ban_host=$(host_addresses | paste -sd ' ' -)
+        if [ -n "$never_ban_host" ]; then
+            log "Fail2Ban never bans this Proxmox host: '$(note_list "$never_ban_host")'.${never_ban:+ The addresses you gave come on top.}"
+        else
+            warn "Found no address of this Proxmox host, so Fail2Ban can ban it."
+        fi
+    fi
     ask_settings
+    # An address of this host that was given as well needs no second mention.
+    others=
+    for value in $never_ban; do
+        case " $never_ban_host " in *" $value "*) ;; *) others="$others $value" ;; esac
+    done
+    never_ban=$others
     skipped harden-ssh || ssh_port=${ssh_port:-22}
-    allow_root=${allow_root:-0} allow_password=${allow_password:-0}
-    docker_no_sudo=${docker_no_sudo:-0} pnpm=${pnpm:-0} pm2=${pm2:-0} zsh=${zsh:-0} github_ssh=${github_ssh:-0}
+    allow_root=${allow_root:-0} allow_password=${allow_password:-0} pm2=${pm2:-0}
+    # The same defaults as in the settings tables, for a setting that had no question. GitHub over SSH needs a key.
+    docker_no_sudo=${docker_no_sudo:-$docker} pnpm=${pnpm:-$node} zsh=${zsh:-$(count_kept shell-profile)}
+    [ -n "$github_ssh" ] || [ -z "$private_keys" ] || github_ssh=$git
+    github_ssh=${github_ssh:-0}
     root_login=no password_login=no
     [ "$allow_root" -eq 0 ] || root_login='with a key'
     if [ "$allow_password" -eq 1 ]; then
@@ -1760,11 +1949,13 @@ main() {
         'Sudo password' "$( [ "$passwordless" -eq 1 ] && echo 'not needed' || echo needed)" \
         'Time zone' "${timezone:-unchanged}" 'SSH port' "${ssh_port:-unchanged}" \
         'Root login' "$root_login" 'Password login' "$password_login"
+    [ -z "$gpg_id" ] || summary_row 'GPG key' "$gpg_id, $gpg_name"
     given_rows summary_row
     summary_row 'Skipped steps' "$(note_list "$skip")"
     summary_row Extras "$(note_list "$extras")"
-    printf '\n'
     if can_ask; then
+        # Without a question, the next stage brings the empty line.
+        printf '\n'
         ask_yes "Create the container?" y
         [ "$answer" -eq 1 ] || fail "Stopped. Nothing was created."
     fi
@@ -1772,6 +1963,7 @@ main() {
     work_dir=$(mktemp -d)
     temp_sudo_added=0
     temp_key_added=0
+    temp_gpg_added=0
     user_state=
     steps_done=
     address=
@@ -1809,10 +2001,12 @@ main() {
         [ -z "$url" ] || keys_new "$url_keys" "$work_dir/keys" >>"$work_dir/keys"
         set -- "$@" --ssh-public-keys "$work_dir/keys"
     fi
+    # Stopped at this point, Proxmox can have made the container already, or a part of it.
+    state_left="Container '$id' may be there already. To check, run on this host: pct config $id"
     # With a umask of 077, Proxmox makes the container's /etc unreadable to its network service.
     (umask 022 && run "$@") || fail "Proxmox did not create the container."
     todo_path
-    unfinished=1
+    unfinished=1 state_left=
     stage_step 'container start'
     # An old to-do script is for a container that had this ID before.
     [ ! -e "$todo_file" ] || show_command rm -f "$todo_file"
@@ -1883,6 +2077,18 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
         root_step latest-git.sh
         set -- --defaults --git-name "$git_name" --git-email "$git_email"
         [ "$github_ssh" -eq 0 ] || set -- "$@" --git-use-github-ssh
+        if [ -n "$gpg_id" ]; then
+            # The folder belongs to root until the key is in it, so the user cannot send the key somewhere else.
+            step='GPG key copy'
+            stage_where "$step"
+            temp_gpg_added=1
+            run_in_container mkdir -m 700 "$temp_gpg_dir" &&
+                run pct push "$id" "$gpg_dir/key" "$temp_gpg_dir/key" --perms 0600 &&
+                run_in_container chown -R "$user:" "$temp_gpg_dir" ||
+                fail "Could not copy the GPG key into container '$id'."
+            rm -rf "$gpg_dir"
+            set -- "$@" --git-add-private-gpg-key "$temp_gpg_dir/key"
+        fi
         user_step git.sh "$@"
     fi
 
@@ -1903,7 +2109,7 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
     fi
     if ! skipped fail2ban; then
         set -- --defaults ${ban_after:+--fail2ban-ban-after-failed-logins "$ban_after"} ${ban_time:+--fail2ban-ban-duration "$ban_time"}
-        for value in $never_ban; do set -- "$@" --fail2ban-never-ban "$value"; done
+        for value in $never_ban_host $never_ban; do set -- "$@" --fail2ban-never-ban "$value"; done
         root_step fail2ban.sh "$@"
     fi
 

@@ -16,6 +16,7 @@ Adds Febkosq8's public SSH keys to the current user's OpenSSH `authorized_keys` 
 ## Linux
 
 - Prerequisites: `sh`, `awk`, `curl`, and `mktemp`.
+- When `authorized_keys` is a link, as for root on Proxmox, the link stays and the file it leads to gets the keys. The link, that file and `.ssh` must belong to the user who runs the script. In a Proxmox cluster all nodes share that file, so the keys work for root on every node.
 
 Download and run the current script from `main`:
 

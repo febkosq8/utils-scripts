@@ -2,7 +2,7 @@
 # Questions, lists to choose from, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.3.1
+# Version: 1.4.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
@@ -31,6 +31,17 @@ check_given() {
     [ -z "$2" ] || check "$1" "$2"
 }
 
+# Reads the rest of a pasted key and drops it, so that no line of it answers a question or gets into an error. It stops after a
+# second without input, as a paste can lack its last line. It has a shell of its own, which puts the terminal back at every end.
+# shortcut: a paste that pauses for over a second gets through. Read on to the END line too if a slow connection needs it.
+paste_drop() (
+    paste_tty=$(stty -g </dev/tty) || exit 1
+    trap 'stty "$paste_tty" </dev/tty' 0
+    trap_signals
+    stty -icanon -echo min 0 time 10 </dev/tty || exit 1
+    while [ "$(dd bs=1024 count=1 </dev/tty | wc -c)" -gt 0 ]; do :; done
+) 2>/dev/null
+
 # Usage: ask QUESTION DEFAULT CHECK. Asks again until CHECK finds nothing wrong. The reply goes into $answer.
 ask() {
     if ! can_ask; then
@@ -44,7 +55,12 @@ ask() {
         if [ "$3" = check_yes ]; then printf '%s: ' "$1"; else printf '%s%s: ' "$1" "${2:+ [$2]}"; fi >/dev/tty
         read -r answer </dev/tty || fail "The terminal sent no more input."
         answer=${answer:-$2}
-        find_problem "$3" "$answer"
+        case $answer in
+            *-----BEGIN*)
+                paste_drop || fail "A key was pasted, and the rest of it could not be skipped. Give the path of a key file, not the key itself."
+                problem="That is a key, not an answer, so all of the paste was dropped. For a key, give the full path of its file." ;;
+            *) find_problem "$3" "$answer" ;;
+        esac
         [ -n "$problem" ] || break
         say ERROR "$problem" >&2
     done
@@ -128,7 +144,8 @@ choose() {
 # its first column, and the other columns move to the right when it needs the room. Without a header there are no columns, so
 # the mark is at the end. A row that wraps would break the redraw, so it is cut to fit.
 choose_rows() {
-    printf '%s\n%s\n' "$list_head" "$tick_entries" | awk -v at="$tick_at" -v first="${choose_default:-0}" -v room=$((tick_width + 20)) '
+    printf '%s\n%s\n' "$list_head" "$tick_entries" | awk -v at="$tick_at" -v first="${choose_default:-0}" -v room=$((tick_width + 20)) \
+        -v bold="$color_bold" -v dim="$color_dim" -v cyan="$color_cyan" -v off="$color_off" '
         NR == 1 { if (match($0, /  +/)) column = RSTART + RLENGTH - 1 }
         {
             # A row such as "Another port" has no other columns, and can be longer than the first one.
@@ -144,9 +161,12 @@ choose_rows() {
             if (width < column) width = column
             for (n = 1; n <= NR; n++) {
                 text = substr(rest[n] == "" ? name[n] : sprintf("%-" width "s", name[n]) rest[n], 1, room)
-                if (n == 1) { if (text != "") printf "%" (at > 0 ? 4 : 5) "s%s\n", "", text }
+                # The color comes after the cut, as its codes take no room.
+                if (first > 0 && n == first + 1 && (mark = index(text, " (default)")))
+                    text = substr(text, 1, mark) dim "(default)" off substr(text, mark + 10)
+                if (n == 1) { if (text != "") printf "%" (at > 0 ? 4 : 5) "s%s\n", "", bold text off }
                 else if (at == 0) printf "%3d) %s\n", n - 1, text
-                else printf "%3s %s\n", (n - 1 == at ? ">" : ""), text
+                else printf "%s %s\n", (n - 1 == at ? cyan "  >" off : "   "), text
             }
         }'
 }
@@ -226,15 +246,16 @@ tick() {
 }
 
 # Usage: tick_start HELP_LINES. Lets the script read single keys. Returns 1 when this terminal cannot do that, or is too
-# small for the list with its question and HELP_LINES lines of help.
+# small for the list with its question and HELP_LINES lines of help. A status line on the last row, as in
+# proxmox/ubuntu-container.sh, takes a row too.
 tick_start() {
     case ${TERM:-dumb} in dumb|unknown) return 1 ;; esac
     tick_size=$(stty size </dev/tty 2>/dev/null) && tick_tty=$(stty -g </dev/tty 2>/dev/null) || return 1
     # Some terminals, such as serial ones, report a size of 0.
-    [ "${tick_size% *}" -eq 0 ] || [ "${tick_size% *}" -gt $((tick_lines + 1 + $1)) ] || return 1
+    [ "${tick_size% *}" -eq 0 ] || [ "${tick_size% *}" -gt $((tick_lines + 1 + $1 + ${status_pid:+1}+0)) ] || return 1
     [ "${tick_size#* }" -eq 0 ] || [ "${tick_size#* }" -gt 26 ] || return 1
+    # The signals end the script through this too, as set in state_start.
     trap 'state_rc=$?; tick_restore; state_end "$state_rc"' 0
-    trap 'exit 1' HUP INT TERM
     # A read ends after a second without a key, so a signal never has to wait for one.
     if ! stty -icanon -echo min 0 time 10 susp undef </dev/tty 2>/dev/null; then
         tick_restore
@@ -244,9 +265,10 @@ tick_start() {
     printf '\033[?25l' >/dev/tty
 }
 
-# Puts the terminal back as it was, with the cursor visible.
+# Puts the terminal back as it was, with the cursor visible. It has a shell of its own, as bash keeps text that a closed terminal
+# did not take, and would print it later in another place.
 tick_restore() {
-    { stty "$tick_tty" </dev/tty && printf '\033[?25h' >/dev/tty; } 2>/dev/null || :
+    (stty "$tick_tty" </dev/tty && printf '\033[?25h' >/dev/tty) 2>/dev/null || :
 }
 
 # Prints the rows: numbered when tick_at is 0, or else with a pointer at row tick_at. A row that wraps would break the
@@ -254,17 +276,21 @@ tick_restore() {
 tick_rows() {
     tick_n=0
     tick_room=$((tick_width + 17))
-    [ -z "$list_head" ] || printf '%8s%.*s\n' '' "$tick_room" "$list_head"
+    [ -z "$list_head" ] || printf '%8s%s%.*s%s\n' '' "$color_bold" "$tick_room" "$list_head" "$color_off"
     # shellcheck disable=SC2086 # One word for each row.
     set -- $tick_values
     while IFS= read -r tick_text; do
         tick_n=$((tick_n + 1))
         tick_name=$1
         shift
-        tick_mark=' ' tick_head=' '
-        case $tick_on in *" $tick_name "*) tick_mark=x ;; esac
-        if [ "$tick_at" -eq 0 ]; then tick_head="$tick_n)"; elif [ "$tick_at" -eq "$tick_n" ]; then tick_head='>'; fi
-        printf '%3s [%s] %.*s\n' "$tick_head" "$tick_mark" "$tick_room" "${tick_text%%"$tick_tab"*}"
+        tick_mark=' ' tick_head='   '
+        case $tick_on in *" $tick_name "*) tick_mark=${color_cyan}x$color_off ;; esac
+        if [ "$tick_at" -eq 0 ]; then
+            tick_head=$(printf '%3s' "$tick_n)")
+        elif [ "$tick_at" -eq "$tick_n" ]; then
+            tick_head="$color_cyan  >$color_off"
+        fi
+        printf '%s [%s] %.*s\n' "$tick_head" "$tick_mark" "$tick_room" "${tick_text%%"$tick_tab"*}"
         case $tick_text in
             *"$tick_tab"*) printf '%*s%.*s\n' $((tick_column + 9)) '' $((tick_room - tick_column - 1)) "${tick_text#*"$tick_tab"}" ;;
         esac
@@ -304,11 +330,16 @@ tick_keys() {
     else
         printf '%.*s\n' "$tick_width" '[Up/Down] Move   [Enter] Accept'
     fi >/dev/tty
+    tick_up=
     while :; do
         tick_width=$(stty size </dev/tty 2>/dev/null | cut -d ' ' -f 2)
         [ "${tick_width:-0}" -gt 26 ] || tick_width=80
         tick_width=$((tick_width - 26))
-        "$2" >/dev/tty
+        # In one go, as a status line can be drawn at the same time.
+        tick_screen=$("$2")
+        printf '%s%s\n' "$tick_up" "$tick_screen" >/dev/tty
+        # For the next time: up to the first row, and take the old rows out. What is on the rows below stays.
+        tick_up=$(printf '\033[%sA\r\033[%sM' "$tick_lines" "$tick_lines")
         while :; do
             # The x keeps a new line, which $() would drop. Without a key, only the x comes back.
             tick_key=$(dd bs=1 count=1 </dev/tty 2>/dev/null && echo x) || fail "The terminal was closed."
@@ -331,8 +362,6 @@ tick_keys() {
             tick_seq=
             break
         done
-        # Up to the first row, then clear from there down.
-        printf '\033[%sA\r\033[J' "$tick_lines" >/dev/tty
     done
 }
 

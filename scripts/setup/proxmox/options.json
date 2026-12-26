@@ -79,7 +79,7 @@
           "valueName": "<sizeInGb>",
           "group": "Container",
           "description": "The disk size in GB.",
-          "default": 8,
+          "default": 15,
           "min": 1
         },
         {
@@ -259,9 +259,22 @@
           "flag": "--passwordless-sudo",
           "type": "boolean",
           "group": "Setup",
-          "description": "sudo never asks the user for a password.",
-          "default": false,
+          "description": "sudo never asks the user for a password. This is already the default; the flag only skips the question.",
+          "default": true,
+          "conflicts": [
+            "--no-passwordless-sudo"
+          ],
           "warning": "Any program the user runs can then become root."
+        },
+        {
+          "flag": "--no-passwordless-sudo",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "sudo asks the user for a password, which you choose at the end.",
+          "default": false,
+          "conflicts": [
+            "--passwordless-sudo"
+          ]
         },
         {
           "flag": "--timezone",
@@ -385,10 +398,17 @@
           "type": "string",
           "valueName": "<addressOrRange>",
           "group": "Setup",
-          "description": "Fail2Ban never bans this address or range. Repeat it for more. Needs the fail2ban step.",
-          "default": "none",
+          "description": "Fail2Ban never bans this address or range, on top of the Proxmox host. Repeat it for more. Needs the fail2ban step.",
+          "default": "only the addresses of the Proxmox host, on the container's bridge and on its default route",
           "repeatable": true,
           "example": "192.168.1.0/24"
+        },
+        {
+          "flag": "--no-fail2ban-never-ban-host",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "Fail2Ban can ban the Proxmox host too.",
+          "default": false
         },
         {
           "flag": "--fail2ban-ban-after-failed-logins",
@@ -414,8 +434,8 @@
           "type": "string",
           "valueName": "<hour>:<minute>",
           "group": "Setup",
-          "description": "When an update needs a restart, the container restarts by itself at this time. Needs the auto-updates step.",
-          "default": "03:45",
+          "description": "The container restarts by itself at this time instead of some minutes after the update, only when an update needs it. Needs the auto-updates step.",
+          "default": "none",
           "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
           "example": "04:30",
           "conflicts": [
@@ -428,11 +448,11 @@
           "type": "number",
           "valueName": "<minuteCount>",
           "group": "Setup",
-          "description": "When an update needs a restart, the container restarts this many minutes after the update has finished, instead of at a fixed time. Needs the auto-updates step.",
-          "default": "none",
+          "description": "The container restarts by itself this many minutes after the update has finished, only when an update needs it. Needs the auto-updates step.",
+          "default": 20,
           "min": 1,
           "max": 1440,
-          "example": "20",
+          "example": "60",
           "conflicts": [
             "--auto-updates-reboot-at",
             "--auto-updates-no-reboot"
@@ -499,12 +519,25 @@
           "flag": "--docker-without-sudo",
           "type": "boolean",
           "group": "Extras",
-          "description": "The user can run Docker without sudo.",
-          "default": false,
+          "description": "The user can run Docker without sudo. This is already on with --docker; the flag only skips the question.",
+          "default": "on with --docker",
           "requires": [
             "--docker"
           ],
+          "conflicts": [
+            "--no-docker-without-sudo"
+          ],
           "warning": "This gives the user root power."
+        },
+        {
+          "flag": "--no-docker-without-sudo",
+          "type": "boolean",
+          "group": "Extras",
+          "description": "The user needs sudo to run Docker.",
+          "default": false,
+          "conflicts": [
+            "--docker-without-sudo"
+          ]
         },
         {
           "flag": "--node",
@@ -526,10 +559,23 @@
           "flag": "--pnpm",
           "type": "boolean",
           "group": "Extras",
-          "description": "Also installs pnpm.",
-          "default": false,
+          "description": "Also installs pnpm. This is already on with --node or --pm2.",
+          "default": "on with --node or --pm2",
           "implies": [
             "--node"
+          ],
+          "conflicts": [
+            "--no-pnpm"
+          ]
+        },
+        {
+          "flag": "--no-pnpm",
+          "type": "boolean",
+          "group": "Extras",
+          "description": "Installs Node.js without pnpm.",
+          "default": false,
+          "conflicts": [
+            "--pnpm"
           ]
         },
         {
@@ -560,8 +606,21 @@
           "flag": "--zsh",
           "type": "boolean",
           "group": "Extras",
-          "description": "Installs zsh and makes it the user's default shell. Needs the shell-profile step.",
-          "default": false
+          "description": "Installs zsh and makes it the user's default shell. This is already the default, unless you skip the shell-profile step, which it needs.",
+          "default": true,
+          "conflicts": [
+            "--no-zsh"
+          ]
+        },
+        {
+          "flag": "--no-zsh",
+          "type": "boolean",
+          "group": "Extras",
+          "description": "Keeps Bash as the user's shell.",
+          "default": false,
+          "conflicts": [
+            "--zsh"
+          ]
         },
         {
           "flag": "--git-name",
@@ -586,11 +645,37 @@
           "default": "the email of --github-user, or else none"
         },
         {
+          "flag": "--git-add-private-gpg-key",
+          "type": "string",
+          "valueName": "<pathToPrivateGpgKey>",
+          "group": "Extras",
+          "description": "Copies the private GPG key in this file from the host to the user's keyring in the container, and signs every commit with it. A key with a password keeps it. The host needs GnuPG.",
+          "implies": [
+            "--git"
+          ],
+          "default": "none",
+          "example": "/root/my-key.asc",
+          "warning": "Anyone with root in the container gets the key file."
+        },
+        {
           "flag": "--git-use-github-ssh",
           "type": "boolean",
           "group": "Extras",
           "description": "Git uses SSH for every GitHub address. The user then needs an SSH key that GitHub knows, for example from --add-private-ssh-key. Needs --git.",
-          "default": false
+          "default": "on with --git and --add-private-ssh-key, or else off",
+          "conflicts": [
+            "--no-git-use-github-ssh"
+          ]
+        },
+        {
+          "flag": "--no-git-use-github-ssh",
+          "type": "boolean",
+          "group": "Extras",
+          "description": "Git uses each GitHub address as it is.",
+          "default": false,
+          "conflicts": [
+            "--git-use-github-ssh"
+          ]
         },
         {
           "flag": "--defaults",

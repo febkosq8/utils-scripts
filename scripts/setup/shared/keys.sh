@@ -2,7 +2,7 @@
 # Reads SSH keys and names from GitHub, the web and this machine. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.3.1
+# Version: 1.3.2
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Usage: github_name VALUE. Prints the account name in a name or github.com address, or nothing if it is neither.
@@ -251,7 +251,7 @@ private_key_read() {
         cat "$2/made" >"$2/pub"
 }
 
-# Usage: start_masked "$@". Runs state_start, which writes all options to the state file. When the value for the private key
+# Usage: start_masked "$@". Runs state_start, which writes all options to the state file. When the value for a private key
 # is not a file, it can be the key itself. Without quotes, a key is many values. So then no later value is written either.
 start_masked() {
     mask_left=$#
@@ -260,9 +260,9 @@ start_masked() {
     while [ "$mask_left" -gt 0 ]; do
         mask_arg=$1
         shift
-        [ "$mask_prev" != --add-private-ssh-key ] || [ -e "$mask_arg" ] || mask_on=1
+        case $mask_prev in --add-private-ssh-key|--git-add-private-gpg-key) [ -e "$mask_arg" ] || mask_on=1 ;; esac
         case $mask_on:$mask_prev:$mask_arg in
-            *:*:--add-private-ssh-key=*) mask_on=1; set -- "$@" '--add-private-ssh-key=[not a file]' ;;
+            *:*:--add-private-ssh-key=*|*:*:--git-add-private-gpg-key=*) mask_on=1; set -- "$@" "${mask_arg%%=*}=[not a file]" ;;
             0:*|1:--state-dir:*|1:*:--[a-z]*) set -- "$@" "$mask_arg" ;;
             *) set -- "$@" '[not a file]' ;;
         esac
@@ -277,7 +277,7 @@ check_private_key() {
     [ -n "$1" ] || return 0
     key_dir=$(mktemp -d)
     trap 'rm -rf "$key_dir"' 0
-    trap 'exit 1' HUP INT TERM
+    trap_signals
     private_key_read "$1" "$key_dir"
 }
 
@@ -327,7 +327,7 @@ root_login_key() {
 private_keys_look() {
     key_dir=$(mktemp -d)
     trap 'rm -rf "$key_dir"' 0
-    trap 'exit 1' HUP INT TERM
+    trap_signals
     private_keys_read "$1" "$key_dir"
     [ -z "$problem" ] || { printf '%s\n' "$problem"; exit 1; }
     for key_part in "$key_dir"/id_*; do
@@ -355,7 +355,7 @@ private_keys_check() {
 private_keys_find() {
     key_dir=$(mktemp -d)
     trap 'rm -rf "$key_dir"' 0
-    trap 'exit 1' HUP INT TERM
+    trap_signals
     for key_user in root $(login_users | grep -vx root); do
         key_home=$(home_of "$key_user")
         # A link could lead to the keys of someone else.
