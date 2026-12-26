@@ -114,7 +114,7 @@ Each run writes a state file on the host, and each step writes its own inside th
 | `--add-private-ssh-key <pathToPrivateKey>` | Copies this private SSH key from the host to the user's `~/.ssh`, so the user can sign in to other places, such as GitHub. Repeat it for a key of another type. | `<none>` |
 | `--passwordless-sudo` | `sudo` never asks the user for a password. | On |
 | `--no-passwordless-sudo` | `sudo` asks the user for a password, which you choose [at the end](#what-is-left-to-do). | Off |
-| `--timezone <area>/<city>` | The time zone. | Same as the host |
+| `--timezone <area>/<city>` | The time zone. If the container does not know it, its own stays. | Same as the host |
 | `--ssh-port <sshPort>` | The SSH port. Needs the `harden-ssh` step. | `22` |
 | `--ssh-allow-root-login` | Root can log in over SSH too, with an SSH key. With `--ssh-allow-password-login`, a password also works, once you set one for root. | Off |
 | `--ssh-allow-password-login` | Users can log in over SSH with a password too. | Off |
@@ -148,6 +148,7 @@ Each run writes a state file on the host, and each step writes its own inside th
 | `--zsh` | Installs zsh and makes it the user's default shell. Needs the `shell-profile` step. | On, unless you skip that step |
 | `--no-zsh` | Keeps Bash as the user's shell. | Off |
 | `--git` | Installs the newest Git from the Git team, and sets it up for the user. Needs a name and email. | On with `--github-user`, `--git-name`, `--git-email` or `--git-add-private-gpg-key`, or else off |
+| `--no-git` | Leaves Git out, also when `--github-user` is there for its SSH keys. | Off |
 | `--git-name <gitName>` | The name on the user's commits, and the full name of the user's account if that can hold it. Includes `--git`. | The GitHub account's with `--github-user`, or else the GPG key's, or else none |
 | `--git-email <gitEmail>` | The email on the user's commits. Includes `--git`. | The GitHub account's with `--github-user`, or the GPG key's when they differ, or else none |
 | `--git-add-private-gpg-key <pathToPrivateGpgKey>` | Copies the private GPG key in this file from the host to the user's keyring, and signs every commit with it. The host needs GnuPG. Includes `--git`. | `<none>` |
@@ -169,9 +170,9 @@ Public keys let someone log in to the container. The private key lets your user 
 
 Without the option, the script offers to list the private keys in the `~/.ssh` of root and the login users on the host, by path and public key. A key that can log in to the host as root has a note in the list, and you get a warning if you choose it, because whoever gets it in the container then controls the host. A key with a passphrase is checked only as far as possible without that passphrase.
 
-Without `--github-user`, the script asks if it should import from your GitHub profile. To suggest your account, it first runs `ssh -T git@github.com` on the host as root, once for each private key directly in root's `~/.ssh`, whatever its file name. GitHub then says which account the key belongs to. This changes nothing, and a key with a passphrase is left out. If the keys belong to several accounts, you pick one from a table, or Other to type a name. If no key gives an account, the script says why and looks in root's Git settings. If those have no GitHub name either, it suggests none. You confirm the profile before it is used.
+Without `--github-user`, the script asks if it should import from your GitHub profile. To suggest your account, it first runs `ssh -T git@github.com` on the host as root, once for each private key directly in the `~/.ssh` of root and the login users, whatever its file name. These are the same keys that it later offers to copy. GitHub then says which account the key belongs to. This changes nothing, and a key with a passphrase is left out. If the keys belong to several accounts, you pick one from a table, or Other to type a name. If no key gives an account, the script says why and looks in the Git settings of root, then of each login user, and takes the first GitHub name. Without one, it suggests none. You confirm the profile before it is used.
 
-With `--github-user`, Git gets the public name and email of that GitHub account, or its noreply address when the email is hidden. `--git-name` and `--git-email` replace them. Without a GitHub account, they come from the GPG key, or else Git needs both.
+With `--github-user`, Git gets the public name and email of that GitHub account, or its noreply address when the email is hidden. `--git-name` and `--git-email` replace them. Without a GitHub account, they come from the GPG key, or else Git needs both. An account that you only name for its SSH keys can be someone else's, so Git gets its name and email only after your yes.
 
 With a GPG key that does not have the GitHub email, Git uses the email of the key. GitHub shows a signed commit as Verified only when its email is in the key and is a verified email of your account.
 

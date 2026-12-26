@@ -281,7 +281,7 @@
           "type": "string",
           "valueName": "<area>/<city>",
           "group": "Setup",
-          "description": "The time zone.",
+          "description": "The time zone. If the container does not know it, its own stays.",
           "default": "the same as the host",
           "example": "Europe/London"
         },
@@ -600,7 +600,23 @@
           "type": "boolean",
           "group": "Extras",
           "description": "Installs the newest Git from the Git team, and sets it up for the user. Needs a name and email, from --github-user, the GPG key, or --git-name and --git-email. This is already on with any of those.",
-          "default": false
+          "default": "on with --github-user, --git-name, --git-email or --git-add-private-gpg-key, or else off",
+          "conflicts": [
+            "--no-git"
+          ]
+        },
+        {
+          "flag": "--no-git",
+          "type": "boolean",
+          "group": "Extras",
+          "description": "Leaves Git out, also when --github-user is there for its SSH keys.",
+          "default": false,
+          "conflicts": [
+            "--git",
+            "--git-name",
+            "--git-email",
+            "--git-add-private-gpg-key"
+          ]
         },
         {
           "flag": "--zsh",

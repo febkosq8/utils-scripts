@@ -2,7 +2,7 @@
 # Reads private GPG keys, for signing Git commits. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.3.0
+# Version: 1.3.1
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Succeeds when all of gpg that these functions need is here.
@@ -12,6 +12,7 @@ gpg_ready() {
 
 # Reads "gpg --with-colons --with-keygrip" and prints a line for each key, with tabs between: the ID, ok or why it cannot sign,
 # the end time or -, the keygrips of the parts that can sign or -, the emails with spaces between or -, and the name or -.
+# In a list of private keys, a part with # in field 15 is not here, so it cannot sign.
 gpg_rows() {
     LC_ALL=C awk -F: '
         function put() {
@@ -21,9 +22,9 @@ gpg_rows() {
             put()
             id = $5; ends = $7; grips = mails = name = ""
             state = $2 == "r" ? "revoked" : $2 == "e" ? "expired" : $12 ~ /S/ ? "ok" : "other"
-            signs = $12 ~ /s/
+            signs = $12 ~ /s/ && $15 != "#"
         }
-        $1 == "sub" || $1 == "ssb" { signs = $12 ~ /s/ && $2 !~ /^[re]/ }
+        $1 == "sub" || $1 == "ssb" { signs = $12 ~ /s/ && $2 !~ /^[re]/ && $15 != "#" }
         $1 == "grp" && signs { grips = grips (grips == "" ? "" : " ") $10 }
         $1 == "uid" && $2 !~ /^[re]/ {
             gsub(/\\x3a/, ":", $10)

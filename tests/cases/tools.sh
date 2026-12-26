@@ -7,6 +7,7 @@
 
 home_folder=$test_folder/root/home/me
 arrow_down=$'\e[B'
+arrow_up=$'\e[A'
 
 # Usage: git_setting NAME. Prints the values of a Git setting of the user, one per line.
 git_setting() {
@@ -129,6 +130,37 @@ check wrong-files "a file with two keys" shows "^gpg-two-keys: .*more than one p
 check wrong-files "a file without a key" shows "^gpg-no-key: .*no GPG key that gpg can read"
 check wrong-files "a file that is not there" shows "^gpg-not-there: There is no such private GPG key"
 
+# The lines are as the real gpg prints them: field 2 is the validity, 12 what the key can do, and 15 a # for a private part that is not
+# here. Capitals in field 12 are what the whole key can do now.
+run_function key-states git.sh '
+    # Usage: list_key NAME VALIDITY CAPABILITIES PRIVATE_PART.
+    list_key() {
+        echo "sec:$2:255:22:$1:1700000000:1893456000::u:::$3:::$4::ed25519:::0:"
+        echo "fpr:::::::::0123456789ABCDEF01234567$1:"
+        echo "grp:::::::::G$1:"
+    }
+    list_subkey() {
+        echo "ssb:$1:255:22:SUBKEY:1700000000:1893456000:::::s:::$2::ed25519::"
+        echo "grp:::::::::GSUBKEY:"
+    }
+    show_problem() {
+        echo "$1: $(signing_problem "$(gpg_rows)")."
+    }
+    list_key GOOD u scSC + | show_problem good
+    list_key EXPIRED e sc + | show_problem expired
+    list_key REVOKED r sc + | show_problem revoked
+    list_key CERTIFY u cC + | show_problem certify
+    list_key AWAY u scSC "#" | show_problem away
+    { list_key OFFLINE u cSC "#"; list_subkey u +; } | show_problem subkey
+    { list_key OFFLINE u cC "#"; list_subkey e +; } | show_problem expired-subkey'
+check key-states "a key that can sign has no problem" shows "^good: \.$"
+check key-states "an expired key" shows "^expired: GPG key 'EXPIRED' is expired, so it cannot sign"
+check key-states "a revoked key" shows "^revoked: GPG key 'REVOKED' is revoked, so it cannot sign"
+check key-states "a key that is not for signing" shows "^certify: GPG key 'CERTIFY' has no part that can sign now"
+check key-states "a key without its private part" shows "^away: The private part of GPG key 'AWAY' that signs is not on this system"
+check key-states "a subkey can sign without the private part of the main key" shows "^subkey: \.$"
+check key-states "a subkey that has expired cannot" shows "^expired-subkey: GPG key 'OFFLINE' has no part that can sign now"
+
 #@ git
 # With the real gpg, in the temp folder only.
 if ! type -P gpg >/dev/null; then
@@ -189,6 +221,17 @@ else
     run_script public git.sh --git-name A --git-email a@b.c --git-add-private-gpg-key "$test_folder/root/public.asc"
     check public "a public key: exit code 1" has_exit_code 1
     check public "the output says that it is a public key" shows "is a public GPG key"
+
+    # With another time, gpg makes a key that ended long ago.
+    make_expired_key() {
+        throwaway_gpg "" --faked-system-time 1577836800 --quick-gen-key "Fake expired <expired@example.com>" ed25519 sign 1d &&
+            throwaway_gpg "" --armor --output "$test_folder/root/expired.asc" --export-secret-keys expired@example.com &&
+            user_gpg --import "$test_folder/root/expired.asc"
+    }
+    check none "a throwaway key that has expired is in the keyring" logged make_expired_key
+    run_script expired git.sh --git-name A --git-email a@b.c --git-gpg-signing-key expired@example.com
+    check expired "a key that has expired: exit code 1" has_exit_code 1
+    check expired "the output says that it has expired" shows "is expired, so it cannot sign"
 
     check plain "Git makes a commit whose signature is good" logged commit_is_signed
     for keyring in "$throwaway_keyring" "$home_folder/.gnupg"; do
@@ -433,6 +476,45 @@ check typed "the output has the name and the end time of the key" \
 check typed "the output says nothing about a password" not shows "has a password"
 check typed "gpg can never ask" not imports_without_batch
 check typed "no line of the key is shown" not shows SECRETPART
+
+# The answers: the key, the name and the email. SSH for GitHub is on already.
+test_case "ask: git, when Git signs already"
+answer_script kept git.sh "||" --no-state-file
+check kept "exit code 0" has_exit_code 0
+check kept "Enter keeps the key" equals AAAA000000000002 "$(git_setting user.signingkey)"
+check kept "Enter keeps signing on" equals true "$(git_setting commit.gpgsign)"
+HOME=$home_folder git config --global user.signingkey gone@example.com
+run_script defaults git.sh --defaults --no-state-file
+check defaults "a key that is gone, without questions: exit code 0" has_exit_code 0
+check defaults "a warning says that it cannot sign" shows "WARN.*that cannot work. Signing key 'gone@example.com' is not on this system"
+check defaults "the key stays, as no option or answer changes it" equals gone@example.com "$(git_setting user.signingkey)"
+check defaults "signing stays on" equals true "$(git_setting commit.gpgsign)"
+HOME=$home_folder git config --global user.signingkey AAAA000000000002
+answer_script stopped git.sh "$arrow_up||" --no-state-file
+check stopped "<none>: exit code 0" has_exit_code 0
+check stopped "<none> turns signing off" equals false "$(git_setting commit.gpgsign)"
+check stopped "the output says so" shows "Git no longer signs your commits"
+
+test_case "ask: git, the GitHub user in the Git settings is the default"
+HOME=$home_folder git config --global --unset user.name
+HOME=$home_folder git config --global github.user octocat
+answer_script github-user git.sh "n||A B|" --no-state-file
+check github-user "exit code 0" has_exit_code 0
+check github-user "the output has the GitHub user" shows "Found GitHub user 'octocat' in your Git settings"
+check github-user "the import is the default" shows "Import from your GitHub profile? (Y/n)"
+
+# The answers: the key, the name and the email.
+test_case "ask: git, when Git signs with an SSH key already"
+signing_key_file=$home_folder/signing.pub
+HOME=$home_folder git config --global gpg.format ssh
+HOME=$home_folder git config --global user.signingkey "$signing_key_file"
+HOME=$home_folder git config --global commit.gpgsign true
+answer_script ssh-kept git.sh "||" --no-state-file
+check ssh-kept "exit code 0" has_exit_code 0
+check ssh-kept "Keep is the default" shows "Keep (default)  *The 'ssh' key that Git signs with now"
+check ssh-kept "Enter keeps the format" equals ssh "$(git_setting gpg.format)"
+check ssh-kept "Enter keeps the key" equals "$signing_key_file" "$(git_setting user.signingkey)"
+check ssh-kept "Enter keeps signing on" equals true "$(git_setting commit.gpgsign)"
 
 test_case "--no-state-file with questions"
 check typed "no state folder of root" not test -e "$state_folder"

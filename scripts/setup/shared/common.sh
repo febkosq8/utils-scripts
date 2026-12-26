@@ -2,7 +2,7 @@
 # Log lines, errors, run time and the state file. Also two helpers that keep files and firewall rules clean.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.11.0
+# Version: 1.12.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Lines look like [25-Dec-2026 17:05:04 UTC] [LEVEL] [script] message, with [core] for the shared parts. The loader block in
@@ -280,11 +280,12 @@ has_control() {
     printf '%s\n' "$1" | LC_ALL=C grep -q "$(printf '\302')[$(printf '\200')-$(printf '\237')]"
 }
 
-# Ends this shell with the usual exit code when the terminal closes, with Ctrl-C and with a TERM signal. state_end knows these
-# codes. A subshell needs its own call.
+# Ends this shell with the usual exit code when the terminal closes, with Ctrl-C, with Ctrl-\ and with a TERM signal. state_end
+# knows these codes. A subshell needs its own call.
 trap_signals() {
     trap 'exit 129' HUP
     trap 'exit 130' INT
+    trap 'exit 131' QUIT
     trap 'exit 143' TERM
 }
 
@@ -486,9 +487,9 @@ state_tee() {
 # Copies all output from now on to the state file, through the two pipes in $state_tmp.
 state_copy() {
     # Two copies, so errors still reach the screen on stderr.
-    (trap '' HUP INT TERM && state_tee) <"$state_tmp/out" &
+    (trap '' HUP INT QUIT TERM && state_tee) <"$state_tmp/out" &
     state_tee_out=$!
-    (trap '' HUP INT TERM && state_tee >&2) <"$state_tmp/err" &
+    (trap '' HUP INT QUIT TERM && state_tee >&2) <"$state_tmp/err" &
     state_tee_err=$!
     exec 3>&1 4>&2 >"$state_tmp/out" 2>"$state_tmp/err"
     state_copying=1
@@ -534,6 +535,7 @@ state_end() {
         1no) state_line=$(say_as core WARN "You stopped this $state_stopped") ;;
         129) state_line=$(say_as core WARN "A closed terminal stopped this $state_stopped") ;;
         130) state_line=$(say_as core WARN "You stopped this with Ctrl-C $state_stopped") ;;
+        131) state_line=$(say_as core WARN "You stopped this with Ctrl-\\ $state_stopped") ;;
         143) state_line=$(say_as core WARN "A TERM signal stopped this $state_stopped") ;;
         *) state_line=$(say_as core ERROR "Failed after '$(took "$state_t0")', exit code '$state_rc'${state_where:+, in $state_where}.") ;;
     esac
@@ -656,6 +658,57 @@ enable_epel() {
         fail "Could not add EPEL. Add it by hand first: https://docs.fedoraproject.org/en-US/epel/"
 }
 
+# Runs a command that needs root, with sudo when this script does not run as root.
+run_as_root() {
+    if [ "$(id -u)" -eq 0 ]; then run "$@"; else run sudo "$@"; fi
+}
+
+# Updates the package list of apt. dnf does that by itself, and pacman must not do it without updating the whole system.
+# DPkg::Lock::Timeout does not cover the lock of the list, so this tries again while another program holds it, such as the daily
+# timer. Any other error of apt is the exit code of this function.
+update_packages() {
+    command -v apt-get >/dev/null 2>&1 || { debug "No package list to update, as this system has no apt."; return 0; }
+    # In English, as the text of the error tells what went wrong.
+    set -- env DEBIAN_FRONTEND=noninteractive LC_ALL=C apt-get update
+    [ "$(id -u)" -eq 0 ] || set -- sudo "$@"
+    show_command "$@"
+    update_try=1
+    while :; do
+        update_rc=0
+        # Only the errors go into update_error. The rest goes to the screen right away, through 7.
+        { update_error=$("$@" 2>&1 >&7 7>&- </dev/null) || update_rc=$?; } 7>&1
+        case $update_rc:$update_error in
+            0:*) break ;;
+            *'Could not get lock'*) ;;
+            *) debug "apt-get update ended with exit code '$update_rc'."; break ;;
+        esac
+        debug "Try '$update_try' of '6': $(quoted "$update_error")"
+        [ "$update_try" -lt 6 ] || fail "Another program still uses apt after '6' tries. Wait until it is done, then run this script again."
+        [ "$update_try" -gt 1 ] || log "Another program uses apt now. Waiting for it, for up to '100' seconds."
+        update_try=$((update_try + 1))
+        sleep 20
+    done
+    [ -z "$update_error" ] || printf '%s\n' "$update_error" >&2
+    return "$update_rc"
+}
+
+# Usage: install_packages PACKAGE...
+install_packages() {
+    if command -v apt-get >/dev/null 2>&1; then
+        debug "Package manager: apt."
+        update_packages || return
+        run_as_root env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "$@" </dev/null
+    elif command -v dnf >/dev/null 2>&1; then
+        debug "Package manager: dnf."
+        run_as_root dnf install -y "$@" </dev/null
+    elif command -v pacman >/dev/null 2>&1; then
+        debug "Package manager: pacman."
+        run_as_root pacman -S --needed --noconfirm "$@" </dev/null
+    else
+        fail "This script supports apt, dnf and pacman. Install this by hand: $*"
+    fi
+}
+
 # Usage: user_write USER FILE MODE. Puts what it reads in place of FILE, in the home folder of USER. It runs as USER, never as
 # root, so a link planted there leads nowhere the user cannot write. The old FILE stays until the new one is complete.
 user_write() {
@@ -706,23 +759,100 @@ update_block() {
 # is made by hand, and is never changed or removed.
 ufw_mark='fus: '
 
+# Usage: ufw_rows [PORT...]. Reads the output of "ufw show added", and prints a row with tabs for each rule:
+#   1 the rule without its note, with limit as allow and without log, as those open the same
+#   2 the rule as UFW shows it, without its note
+#   3 the interface of an incoming rule that allows something, or -
+#   4 if that rule opens one of PORT over TCP: all for every address, some for only a few, or -
+#     closed for a deny or reject rule for one of PORT that counts everywhere
+#   5 the note
+# A rule that names no port, such as "allow in on tailscale0", counts as opening none.
+ufw_rows() {
+    awk -v wanted="$*" -v OFS='\t' '
+        !sub(/^ufw /, "") { next }
+        {
+            note = ""
+            at = index($0, " comment \047")
+            if (at) { note = substr($0, at + 10); $0 = substr($0, 1, at - 1) }
+            shown = $0
+            sub(/^limit /, "allow ")
+            sub(/^route limit /, "route allow ")
+            sub(/ log(-all)? /, " ")
+            sub(/ log(-all)?$/, "")
+            interface = opens = "-"
+            if ($1 ~ /^(allow|deny|reject)$/ && $2 != "out") {
+                addresses = "all"
+                # The short form is "allow 22/tcp", and the long one "allow in on eth0 from 192.0.2.0/24 to any port 22 proto tcp".
+                split(NF == 2 ? $2 : "", short, "/")
+                list = short[1]
+                protocol = short[2]
+                for (i = 2; i < NF; i++) {
+                    if ($i == "on") interface = $(i + 1)
+                    if ($i == "proto") protocol = $(i + 1)
+                    if ($i == "from" || ($i == "to" && $(i + 1) != "any")) addresses = "some"
+                    if ($i == "to" && ($(i + 2) == "port" || $(i + 2) == "app")) list = $(i + 3)
+                }
+                if (list == "OpenSSH" || list == "SSH") list = 22
+                # It can be a list with ranges, such as 22,8000:8010.
+                count = protocol == "udp" ? 0 : split(list, parts, ",")
+                ports_count = split(wanted, ports, " ")
+                for (i = 1; i <= count; i++) {
+                    ends = split(parts[i], range, ":")
+                    for (j = 1; j <= ports_count; j++)
+                        if (ports[j] + 0 >= range[1] + 0 && ports[j] + 0 <= range[ends] + 0) opens = addresses
+                }
+                if ($1 != "allow") {
+                    opens = opens == "all" && interface == "-" ? "closed" : "-"
+                    interface = "-"
+                }
+            }
+            print $0, shown, interface, opens, note
+        }
+    '
+}
+
+# Usage: port_is_open PORT. Succeeds when the firewall that is on lets TCP port PORT in, also when only on one interface or from some
+# addresses, and when no firewall is on. If not, $port_closed_by is ufw or firewalld, and $port_deny_rule is the UFW rule that closes
+# it, if there is one. Never call it in $(), as it shows debug lines.
+port_is_open() {
+    port_closed_by=
+    port_deny_rule=
+    if ! command -v ufw >/dev/null 2>&1; then
+        debug "UFW is not installed, so it blocks nothing."
+    else
+        # UFW can answer in the language of the system, so this asks for English.
+        show_read ufw status
+        case $(LC_ALL=C ufw status) in
+            *'Status: active'*)
+                show_read ufw show added
+                # UFW uses the first rule that fits, so one that opens the port after a rule that closes it does nothing.
+                port_rule=$(LC_ALL=C ufw show added | ufw_rows "$1" | awk -F '\t' '$4 != "-" && !found++ { print ($4 == "closed" ? "-" : "") $2 }')
+                case $port_rule in
+                    -*) port_closed_by=ufw port_deny_rule=${port_rule#-} ;;
+                    '') port_closed_by=ufw ;;
+                esac
+                debug "UFW is on. First rule for port '$1': $(quoted "${port_rule#-}")."
+                ;;
+            *) debug "UFW is not on, so it blocks nothing." ;;
+        esac
+    fi
+    if ! command -v firewall-cmd >/dev/null 2>&1 || ! firewall-cmd --quiet --state 2>/dev/null; then
+        debug "firewalld is not running, so it blocks nothing."
+    elif firewall-cmd --quiet --query-port="$1/tcp" || { [ "$1" -eq 22 ] && firewall-cmd --quiet --query-service=ssh; }; then
+        debug "firewalld is running and allows port '$1'."
+    else
+        debug "firewalld is running and does not allow port '$1'."
+        port_closed_by=firewalld
+    fi
+    [ -z "$port_closed_by" ]
+}
+
 # Usage: add_rule RULE NOTE. RULE is written the way "ufw show added" prints it. The same rule made by hand stays as it is, as
 # ufw would replace its comment. One with limit or log counts as the same too, as it opens the same.
 add_rule() {
     show_read ufw show added
-    by_hand=$(ufw show added | awk -v rule="$1" -v mark="$ufw_mark" '
-        sub(/^ufw /, "") {
-            shown = $0
-            note = ""
-            at = index($0, " comment \047")
-            if (at) { note = substr($0, at + 10); $0 = shown = substr($0, 1, at - 1) }
-            sub(/^limit /, "allow ")
-            sub(/^route limit /, "route allow ")
-            sub(/ log(-all)? to /, " to ")
-            sub(/ log(-all)?$/, "")
-            if ($0 == rule && index(note, mark) != 1) { print shown; exit }
-        }
-    ')
+    by_hand=$(ufw show added | ufw_rows |
+        awk -F '\t' -v rule="$1" -v mark="$ufw_mark" '!found && $1 == rule && index($5, mark) != 1 { print $2; found = 1 }')
     if [ -n "$by_hand" ]; then
         log "Your own rule '$by_hand' is there already. It stays as it is."
     else

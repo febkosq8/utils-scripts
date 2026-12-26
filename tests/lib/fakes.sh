@@ -114,11 +114,16 @@ build_store() {
     fake timedatectl '
         echo "timedatectl $*" >> "$TEST_FOLDER/calls"
         case "$1" in list-timezones) echo Europe/London ;; show) echo no ;; esac'
+    # On a system in another language, UFW answers in English only with LC_ALL=C.
     fake ufw '
         echo "ufw $*" >> "$TEST_FOLDER/calls"
         [ "$*" != "show added" ] || cat "$TEST_FOLDER/flag.firewall-rules" 2>/dev/null
-        [ "$1" != status ] || [ ! -f "$TEST_FOLDER/flag.firewall-on" ] || echo "Default: deny (incoming), allow (outgoing)"
-        true'
+        [ "$1" = status ] && [ -f "$TEST_FOLDER/flag.firewall-on" ] || exit 0
+        if [ "${LC_ALL-}" = C ]; then
+            printf "Status: active\nDefault: deny (incoming), allow (outgoing)\n"
+        else
+            printf "Status: Aktiv\nVoreinstellung: deny (eingehend), allow (abgehend)\n"
+        fi'
     # BSD sed needs an empty suffix after -i. GNU sed takes "-i" on its own, so it needs no fake.
     [ "$is_bsd" = 0 ] ||
         fake sed 'if [ "$1" = -i ]; then shift; exec '"$real_sed"' -i "" "$@"; else exec '"$real_sed"' "$@"; fi'

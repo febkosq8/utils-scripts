@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.2'
+version='1.5.3'
 title='VS Code setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Visual Studio Code from Microsoft'\''s package source, or its open source build on Arch.'
@@ -113,8 +113,7 @@ EOF
         # Stops the package from adding the same source a second time.
         say RUN "echo 'code code/add-microsoft-repo boolean false' | debconf-set-selections"
         echo 'code code/add-microsoft-repo boolean false' | debconf-set-selections
-        run env DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
-        run env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y code </dev/null
+        install_packages code
     elif command -v pacman >/dev/null 2>&1; then
         debug "Package manager: pacman."
         log "This is the open source build of VS Code from Arch's own packages. It leaves out Microsoft's own parts."

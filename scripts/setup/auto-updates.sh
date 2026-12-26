@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.8.2'
+version='1.8.3'
 title='Automatic updates setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on daily automatic updates at 03:00, server time. The system restarts 20 minutes after the update, only when an update needs it.'
@@ -105,8 +105,7 @@ start_timers() {
 # Debian, Ubuntu and Kali.
 updates_apt() {
     log "Installing unattended-upgrades."
-    run env DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
-    run env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y unattended-upgrades </dev/null
+    install_packages unattended-upgrades
 
     # The packaged settings already allow security updates. These lines add the other updates of the system itself.
     os_id=$(sed -n 's/^ID=//p' /etc/os-release | tr -d '"')

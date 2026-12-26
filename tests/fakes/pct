@@ -65,6 +65,9 @@ case $1 in
     hostname)
         echo 10.0.0.5
         ;;
+    timedatectl)
+        [ -f "$TEST_FOLDER/flag.no-zone" ] || echo Europe/London
+        ;;
     test)
         [ -f "$TEST_FOLDER/flag.restart-needed" ]
         ;;

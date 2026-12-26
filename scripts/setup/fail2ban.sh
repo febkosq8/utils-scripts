@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.1'
+version='1.7.2'
 title='Fail2ban setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Fail2Ban and bans addresses with too many failed SSH logins. By default for one hour, after three in ten minutes.'
@@ -76,17 +76,6 @@ load_shared() {
     load_say SUCCESS "Loaded '$#' file$load_s in '$(took "$load_t0")'."
 }
 # <--Febkosq8 loader - end-->
-
-install_packages() {
-    if command -v apt-get >/dev/null 2>&1; then
-        run env DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
-        run env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "$@" </dev/null
-    elif command -v dnf >/dev/null 2>&1; then
-        run dnf install -y "$@" </dev/null
-    else
-        run pacman -S --needed --noconfirm "$@" </dev/null
-    fi
-}
 
 check_failed_logins() {
     in_range "$1" 1 999999999 || printf "Not a number of failed logins: '%s'. Use a whole number, from 1.\n" "$1"

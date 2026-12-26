@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.9.1'
+version='1.10.0'
 title='Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Git if it is missing and sets the current user'\''s name, email and preferences.'
@@ -75,20 +75,6 @@ load_shared() {
 }
 # <--Febkosq8 loader - end-->
 
-install_packages() {
-    if command -v apt-get >/dev/null 2>&1; then
-        debug "Package manager: apt."
-        run sudo apt-get update </dev/null
-        run sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "$@" </dev/null
-    elif command -v dnf >/dev/null 2>&1; then
-        debug "Package manager: dnf."
-        run sudo dnf install -y "$@" </dev/null
-    else
-        debug "Package manager: pacman."
-        run sudo pacman -S --needed --noconfirm "$@" </dev/null
-    fi
-}
-
 check_git_name() {
     [ -n "$1" ] || echo "Give your name. The option is --git-name <gitName>."
 }
@@ -101,15 +87,106 @@ check_git_email() {
     fi
 }
 
-check_signing_key() {
-    gpg --list-secret-keys "$1" >/dev/null 2>&1 ||
-        printf "Signing key '%s' is not on this system. To import it from a file, use --git-add-private-gpg-key <pathToPrivateGpgKey>.\n" "$1"
+# Usage: signing_rows [KEY]. Prints the lines of gpg_rows for the private keys in the keyring, or only for KEY. That is anything gpg
+# takes: an ID, a fingerprint or an email.
+signing_rows() {
+    gpg --batch --list-secret-keys --with-colons --with-keygrip ${1:+-- "$1"} 2>/dev/null </dev/null | gpg_rows
 }
 
-# Lists the GPG keys that can sign: the ID, a tab and the name.
-signing_keys() {
-    gpg --list-secret-keys --with-colons 2>/dev/null |
-        awk -F: '$1 == "sec" { id = $5 } $1 == "uid" && id != "" { print id "\t" $10; id = "" }'
+# Usage: signing_row KEY. Prints the line of the key that signs for KEY. When none can, it prints the first one, or nothing.
+signing_row() {
+    signing_rows "$1" | awk -F '\t' '
+        NR == 1 { first = $0 }
+        $2 == "ok" && $4 != "-" && found == "" { found = $0 }
+        END { print (found == "" ? first : found) }'
+}
+
+# Usage: signing_problem ROW. Prints why the key in a line of gpg_rows cannot sign, or nothing when it can.
+signing_problem() {
+    printf '%s\n' "$1" | {
+        IFS=$(printf '\t') read -r row_id row_state _ row_grips _
+        case $row_state:$row_grips in
+            ok:-) printf "The private part of GPG key '%s' that signs is not on this system.\n" "$row_id" ;;
+            ok:*) ;;
+            other:*) printf "GPG key '%s' has no part that can sign now.\n" "$row_id" ;;
+            *) printf "GPG key '%s' is %s, so it cannot sign.\n" "$row_id" "$row_state" ;;
+        esac
+    }
+}
+
+check_signing_key() {
+    key_row=$(signing_row "$1")
+    if [ -n "$key_row" ]; then
+        signing_problem "$key_row"
+    else
+        printf "Signing key '%s' is not on this system. To import it from a file, use --git-add-private-gpg-key <pathToPrivateGpgKey>.\n" "$1"
+    fi
+}
+
+# Asks which GPG key signs, or keeps what is set when this run asks nothing. Sets $signing_key, or $gpg_file for a new key. $signing is
+# keep when the settings of Git must stay as they are, and off when Git must stop signing.
+ask_signing_key() {
+    signs_now=$(git config --global --bool commit.gpgsign 2>/dev/null) || :
+    key_set='' key_now=none key_rows=''
+    if [ "$signs_now" = true ]; then
+        sign_format=$(git config --global gpg.format 2>/dev/null) || sign_format=openpgp
+        key_set=$(git config --global user.signingkey 2>/dev/null) || :
+        # Without a key in the settings, Git signs with the one of the name and email.
+        key_used=${key_set:-$default_name <$default_email>}
+        debug "Git signs commits now, with key '$key_used' in the format '$sign_format'."
+        if [ "$sign_format" != openpgp ]; then
+            key_now=Keep
+            key_rows="
+Keep	The '$sign_format' key that Git signs with now"
+        else
+            find_problem check_signing_key "$key_used"
+            if [ -z "$problem" ]; then
+                key_now=$(signing_row "$key_used" | cut -f 1)
+            else
+                warn "Git signs your commits now, but that cannot work. $problem"
+                # Only an answer changes what is set.
+                can_ask || key_now=Keep
+            fi
+        fi
+    else
+        debug "Git does not sign commits now."
+    fi
+    keys_all=$(signing_rows)
+    while IFS= read -r key_row; do
+        [ -n "$key_row" ] || continue
+        problem=$(signing_problem "$key_row")
+        if [ -n "$problem" ]; then
+            debug "Not in the list: $problem"
+        else
+            key_rows="$key_rows
+$(printf '%s\n' "$key_row" | cut -f 1,6)"
+        fi
+    done <<EOF
+$keys_all
+EOF
+    problem=
+    table_rows 'Key|Name' "-	-$key_rows
+File	Import a private key from a file"
+    choose "GPG key that signs your commits" "$key_now" "$(row_values)" "$table_head"
+    case $answer in
+        none) ;;
+        Keep) signing=keep ;;
+        file)
+            install_gpg
+            ask "Private GPG key file. Leave empty for none" '' check_gpg_file
+            gpg_file=$answer
+            if [ -n "$gpg_file" ]; then
+                gpg_read "$gpg_file"
+                [ -z "$problem" ] || fail "$problem"
+            fi ;;
+        "$key_now")
+            # The setting stays as it was written, such as a fingerprint. Without one, the key gets its ID there, as the name or email can
+            # change in this run.
+            signing_key=${key_set:-$answer}
+            can_ask || [ -z "$key_set" ] || signing=keep ;;
+        *) signing_key=$answer ;;
+    esac
+    [ "$signs_now" != true ] || [ -n "$signing$signing_key$gpg_file" ] || signing=off
 }
 
 # Installs GnuPG when it is missing, as only gpg can read a GPG key.
@@ -173,7 +250,11 @@ main() {
             warn "$problem"
         fi
     elif can_ask && { [ -z "$git_name$default_name" ] || [ -z "$git_email$default_email" ]; }; then
-        ask_github_profile
+        # The same places as in ubuntu-container.sh: the GitHub user in the settings, or in the private email address of GitHub.
+        github_now=$(github_name "$(git config --global github.user 2>/dev/null ||
+            printf '%s\n' "$default_email" | sed -nE 's/^[0-9]+\+([A-Za-z0-9-]+)@users\.noreply\.github\.com$/\1/p')")
+        [ -z "$github_now" ] || log "Found GitHub user '$github_now' in your Git settings."
+        ask_github_profile "$github_now"
     elif [ -n "$github_user" ]; then
         debug "The GitHub profile was not read, as options give the name and the email."
     elif can_ask; then
@@ -183,7 +264,7 @@ main() {
     fi
     from_github=$profile_name
     # The key comes before the name and email, as it can have both.
-    gpg_id=
+    gpg_id='' signing=''
     if [ -n "$gpg_file" ]; then
         [ ! -f "$gpg_file" ] || install_gpg
         gpg_read "$gpg_file"
@@ -193,32 +274,10 @@ main() {
     elif [ -n "$signing_key" ]; then
         from_flag "GPG key that signs your commits" --git-gpg-signing-key "$signing_key"
     else
-        keys=$(signing_keys)
-        # The key that signs already is the default.
-        key_now=
-        ! can_ask || key_now=$(git config --global user.signingkey 2>/dev/null) || :
-        debug "Private GPG keys in your keyring: $(quoted "$(printf '%s\n' "$keys" | cut -f 1)")."
-        ! can_ask || debug "Key that Git signs with now: $(quoted "$key_now"). It is the default when it is in the keyring."
-        printf '%s\n' "$keys" | cut -f 1 | grep -Fxq -e "${key_now:-none}" || key_now=none
-        table_rows 'Key|Name' "-	-${keys:+
-$keys}
-File	Import a private key from a file"
-        choose "GPG key that signs your commits" "$key_now" "$(row_values)" "$table_head"
-        case $answer in
-            none) ;;
-            file)
-                install_gpg
-                ask "Private GPG key file. Leave empty for none" '' check_gpg_file
-                gpg_file=$answer
-                if [ -n "$gpg_file" ]; then
-                    gpg_read "$gpg_file"
-                    [ -z "$problem" ] || fail "$problem"
-                fi ;;
-            *) signing_key=$answer ;;
-        esac
+        ask_signing_key
     fi
     [ -z "$signing_key" ] || IFS=$(printf '\t') read -r gpg_id _ _ _ gpg_mails gpg_name <<EOF
-$(gpg --list-secret-keys --with-colons --with-keygrip "$signing_key" 2>/dev/null | gpg_rows | head -n 1)
+$(signing_row "$signing_key")
 EOF
     [ -z "$gpg_id" ] || gpg_profile
     name_flag=--git-name email_flag=--git-email
@@ -276,7 +335,12 @@ EOF
         [ "$gpg_name" != - ] || gpg_shown=$none_text
         success "GPG key '$gpg_id' of $gpg_shown is in your keyring. End time of the key: '$gpg_expires'."
     fi
-    if [ -n "$signing_key" ]; then
+    if [ "$signing" = keep ]; then
+        log "The signing settings of Git stay as they are."
+    elif [ "$signing" = off ]; then
+        run git config --global commit.gpgsign false
+        success "Git no longer signs your commits."
+    elif [ -n "$signing_key" ]; then
         run git config --global gpg.format openpgp
         run git config --global gpg.program "$(command -v gpg)"
         run git config --global user.signingkey "$signing_key"
@@ -285,7 +349,7 @@ EOF
         [ -z "$gpg_file" ] || [ "$gpg_password" = no ] ||
             log "The key has a password. gpg can only ask for it over SSH when your shell sets GPG_TTY, as the settings of shell-profile.sh do."
     else
-        debug "No GPG key was chosen, so the signing settings of Git stay as they are."
+        debug "No GPG key was chosen, and Git does not sign commits."
     fi
 
     if [ "$github_ssh" -eq 1 ]; then

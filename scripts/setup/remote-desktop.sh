@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.1'
+version='1.7.2'
 title='Remote desktop setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs xRDP, so a Linux desktop can be opened with Remote Desktop, and allows it on one network interface only.'
@@ -143,7 +143,8 @@ main() {
     if [ "$machine_ok" -eq 1 ]; then
         # xRDP listens on every interface, so only a firewall keeps other networks out.
         machine_check "is UFW on and blocking incoming traffic"
-        if command -v ufw >/dev/null 2>&1 && ufw status verbose | grep -q '^Default: deny (incoming)'; then
+        # UFW can answer in the language of the system, so this asks for English.
+        if command -v ufw >/dev/null 2>&1 && LC_ALL=C ufw status verbose | grep -q '^Default: deny (incoming)'; then
             machine_passed "UFW is on and blocks incoming traffic."
         else
             if command -v ufw >/dev/null 2>&1; then
@@ -211,15 +212,8 @@ main() {
     debug "User: $user. Desktop: $desktop ($session). Interface: $interface."
 
     log "Installing xRDP."
-    if command -v apt-get >/dev/null 2>&1; then
-        debug "Package manager: apt."
-        run env DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
-        run env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y xrdp xorgxrdp </dev/null
-    else
-        debug "Package manager: dnf."
-        enable_epel
-        run dnf install -y xrdp xorgxrdp </dev/null
-    fi
+    enable_epel
+    install_packages xrdp xorgxrdp
 
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0

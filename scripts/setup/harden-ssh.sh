@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.2'
+version='1.7.0'
 title='SSH hardening'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Moves SSH to a chosen port and lets only chosen users log in, by default only with a key. Undoes itself if SSH does not come back.'
@@ -15,6 +15,10 @@ main_config=/etc/ssh/sshd_config
 config_dir=/etc/ssh/sshd_config.d
 # sshd keeps the first value it reads, so this file must sort before the others.
 config_file="$config_dir/00-harden-ssh.conf"
+# sshd reads signs such as * ? ! @ in AllowUsers as a pattern, so a name with one of those is refused. A number could be a user ID.
+name_pattern='^([0-9.][0-9.-]*)?[A-Za-z_][A-Za-z0-9_.$-]*$'
+# What to put back when this ends too early, see undo_settings.
+undo=
 
 # The name in the log lines and of the state file.
 state_script='harden-ssh'
@@ -94,24 +98,11 @@ restart_ssh() {
 
 # The comment in the ufw command starts like the ones of firewall.sh, so that script replaces the rule later.
 check_firewall() {
-    if command -v ufw >/dev/null 2>&1; then
-        show_read ufw status
-        rules=$(ufw status)
-        debug "UFW: $(quoted "$(printf '%s\n' "$rules" | grep '^Status: ')"). Rules that allow port '$port': '$(printf '%s\n' "$rules" | grep -Ec "^$port(/tcp)?[[:space:]].*ALLOW")'."
-        if printf '%s\n' "$rules" | grep -q '^Status: active' &&
-            ! printf '%s\n' "$rules" | grep -Eq "^$port(/tcp)?[[:space:]].*ALLOW"; then
-            fail "The firewall does not allow port '$port'. Run: sudo ufw allow $port/tcp comment '${ufw_mark}SSH over every interface on port $port'"
-        fi
-    else
-        debug "UFW is not installed, so it blocks nothing."
-    fi
-    if ! command -v firewall-cmd >/dev/null 2>&1 || ! firewall-cmd --quiet --state 2>/dev/null; then
-        debug "firewalld is not running, so it blocks nothing."
-    elif ! firewall-cmd --quiet --query-port="$port/tcp"; then
-        fail "The firewall does not allow port '$port'. Run: sudo firewall-cmd --permanent --add-port=$port/tcp && sudo firewall-cmd --reload"
-    else
-        debug "firewalld is running and allows port '$port'."
-    fi
+    port_is_open "$port" || case $port_closed_by${port_deny_rule:+-rule} in
+        ufw-rule) fail "Your UFW rule '$port_deny_rule' closes port '$port', and it comes before any rule that opens it. To remove it, run: sudo ufw delete $port_deny_rule" ;;
+        ufw) fail "The firewall does not allow port '$port'. Run: sudo ufw allow $port/tcp comment '${ufw_mark}SSH over every interface on port $port'" ;;
+        *) fail "The firewall does not allow port '$port'. Run: sudo firewall-cmd --permanent --add-port=$port/tcp && sudo firewall-cmd --reload" ;;
+    esac
 }
 
 # SELinux, used by Fedora and similar systems, only lets SSH use ports marked for it.
@@ -138,6 +129,146 @@ restore() {
         debug "There was no settings file before this run, so the new one is removed."
         run rm -f "$config_file"
     fi
+}
+
+# Puts back what $undo names: file for the settings file, restart to restart SSH with it too. Sets $undo_text to what came of it.
+# A signal can stop this halfway. $undo is empty only at the end, so on_exit then does it again.
+undo_settings() {
+    undo_text="The old settings are back."
+    restore || undo_text="The old settings could not be put back. Look at '$config_file'."
+    [ "$undo" != restart ] || restart_ssh || undo_text="$undo_text SSH did not restart. Look at: systemctl status $service"
+    undo=
+}
+
+# Usage: undo_fail TEXT.
+undo_fail() {
+    undo_settings
+    fail "$1 $undo_text"
+}
+
+# Usage: on_exit EXIT_CODE. Every end of the script comes here, also Ctrl-C, Ctrl-\, a closed terminal and a TERM signal.
+on_exit() {
+    if [ -n "$undo" ]; then
+        # Nothing may stop this now, also not a terminal that takes no more text.
+        trap '' HUP INT QUIT TERM
+        set +e
+        undo_settings
+        warn "This ended before SSH was back with the new settings. $undo_text"
+    fi
+    rm -rf "$work_dir"
+    state_end "$1"
+}
+
+# Usage: read_settings [OPTION...]. Puts the settings that sshd would use in $effective.
+read_settings() {
+    show_read sshd -T "$@"
+    sshd -T "$@" > "$work_dir/effective" || return 1
+    # Some OpenSSH versions print the names with capital letters, and prohibit-password under its old name.
+    effective=$(awk '{ $1 = tolower($1); print }' "$work_dir/effective" | sed 's/^permitrootlogin without-password$/permitrootlogin prohibit-password/')
+}
+
+# Usage: setting_list NAME. Prints the values of a setting in $effective, one per line.
+setting_list() {
+    printf '%s\n' "$effective" | awk -v name="$1" '$1 == name { for (i = 2; i <= NF; i++) print $i }'
+}
+
+# Usage: refuse_setting NAME TEXT. Stops because of the setting NAME, and says where other files have it.
+refuse_setting() {
+    places=
+    for file in "$main_config" "$config_dir"/*.conf; do
+        [ -f "$file" ] && [ "$file" != "$config_file" ] || continue
+        for line_number in $(awk -v name="$1" '{ sub(/^[ \t]+/, ""); split($0, word, /[ \t=]+/) } tolower(word[1]) == name { print NR }' "$file"); do
+            places="$places${places:+, }line '$line_number' of '$file'"
+        done
+    done
+    undo_fail "$2${places:+ Look at $places.}"
+}
+
+# Usage: check_wanted LINE... Stops if sshd would not use one of these settings.
+check_wanted() {
+    for wanted in "$@"; do
+        printf '%s\n' "$effective" | grep -Fxq -e "$wanted" || refuse_setting "${wanted%% *}" "Another SSH setting overrides '$wanted'."
+    done
+}
+
+# Usage: matches PATTERNS NAME... Succeeds when one of the names matches a pattern, with * and ? as in sshd.
+matches() (
+    set -f
+    patterns=$1
+    shift
+    for pattern in $patterns; do
+        for name in "$@"; do
+            # shellcheck disable=SC2254 # It is a pattern.
+            case $name in $pattern) exit 0 ;; esac
+        done
+    done
+    exit 1
+)
+
+# Lists the users in the AllowUsers lines of other settings files. A line in a Match block of someone else replaces our list for them,
+# and "sshd -T" does not show that for the users we ask about.
+other_allow_users() {
+    for file in "$main_config" "$config_dir"/*.conf; do
+        [ ! -f "$file" ] || [ "$file" = "$config_file" ] || awk '
+            { sub(/#.*/, ""); gsub(/"/, ""); sub(/^[ \t]+/, ""); count = split($0, word, /[ \t=]+/) }
+            tolower(word[1]) == "allowusers" { for (i = 2; i <= count; i++) { sub(/@.*/, "", word[i]); if (word[i] != "") print word[i] } }' "$file"
+    done
+}
+
+# Usage: can_use_methods KEY_COUNT HAS_PASSWORD. Succeeds when AuthenticationMethods has an entry of which the user can do every part.
+# HAS_PASSWORD is 1 when the user can log in with one.
+can_use_methods() {
+    methods=$(setting_list authenticationmethods)
+    case $methods in ''|any) return 0 ;; esac
+    for method in $methods; do
+        keys_left=$1 method_works=1
+        for part in $(printf '%s\n' "$method" | tr ',' ' '); do
+            case $part in
+                # Twice publickey needs two keys.
+                publickey) keys_left=$((keys_left - 1)); [ "$keys_left" -ge 0 ] || method_works=0 ;;
+                password) [ "$2" -eq 1 ] || method_works=0 ;;
+                *) method_works=0 ;;
+            esac
+        done
+        [ "$method_works" -eq 0 ] || return 0
+    done
+    return 1
+}
+
+# Usage: check_login USER. Stops if sshd would refuse USER, or let in someone who is not in $users.
+check_login() {
+    # With a user, sshd also reads the Match blocks. The address is one that no real network has.
+    read_settings -C "user=$1,host=unknown,addr=192.0.2.1,laddr=192.0.2.2,lport=$port" || undo_fail "Could not read the SSH settings for user '$1'."
+    check_wanted 'pubkeyauthentication yes' "passwordauthentication $password_login" 'kbdinteractiveauthentication no'
+    [ "$1" != root ] || check_wanted "permitrootlogin $root_login"
+
+    setting_list allowusers | grep -Fxq -e "$1" || refuse_setting allowusers "Another SSH setting, AllowUsers, leaves out user '$1'."
+    more_users=$({ setting_list allowusers; other_allow_users; } | sort -u | while read -r name; do case "$users " in *" $name "*) ;; *) printf '%s\n' "$name" ;; esac; done)
+    [ -z "$more_users" ] || refuse_setting allowusers "Another SSH setting, AllowUsers, also lets in $(quoted "$more_users")."
+    deny_users=$(setting_list denyusers | sed 's/@\*$//')
+    ! matches "$(printf '%s\n' "$deny_users" | grep -v @)" "$1" || refuse_setting denyusers "Another SSH setting, DenyUsers, refuses user '$1'."
+    # An entry such as name@address refuses the user from some addresses only.
+    deny_some=$(printf '%s\n' "$deny_users" | grep @ | while read -r entry; do ! matches "${entry%%@*}" "$1" || printf '%s\n' "$entry"; done)
+    [ -z "$deny_some" ] ||
+        warn "Another SSH setting, DenyUsers, refuses user '$1' from some addresses: $(quoted "$deny_some"). Make sure that yours is not one of them."
+
+    user_groups=$(id -Gn "$1")
+    # shellcheck disable=SC2086 # One word per group.
+    ! matches "$(setting_list denygroups)" $user_groups || refuse_setting denygroups "Another SSH setting, DenyGroups, refuses user '$1'."
+    allow_groups=$(setting_list allowgroups)
+    # shellcheck disable=SC2086 # One word per group.
+    [ -z "$allow_groups" ] || matches "$allow_groups" $user_groups ||
+        refuse_setting allowgroups "Another SSH setting, AllowGroups, has no group of user '$1'."
+
+    use_password=0
+    [ "$allow_password" -eq 0 ] || ! has_password "$1" || use_password=1
+    user_home=$(home_of "$1")
+    setting_list authorizedkeysfile | sed "s|%h|$user_home|g; s|%u|$1|g; s|%U|$(id -u "$1")|g; s|^[^/]|$user_home/&|" > "$work_dir/key-files"
+    key_count=$(while read -r file; do key_lines "$file"; done < "$work_dir/key-files" | awk 'END { print NR }')
+    [ "$use_password" -eq 1 ] || [ "$key_count" -gt 0 ] ||
+        refuse_setting authorizedkeysfile "Another SSH setting, AuthorizedKeysFile, makes SSH look for the keys of user '$1' in $(quoted "$(cat "$work_dir/key-files")"), and there is none."
+    can_use_methods "$key_count" "$use_password" ||
+        refuse_setting authenticationmethods "Another SSH setting, AuthenticationMethods, asks user '$1' for more than a login with these settings can give: $(quoted "$methods")."
 }
 
 is_listening() {
@@ -178,20 +309,17 @@ check_users() {
     set -f
     [ -n "$1" ] || echo "Choose at least one user who may log in. The option is --user <userName>."
     for user in $1; do
-        if ! printf '%s\n' "$user" | grep -Eq '^[a-z_][a-z0-9_-]*$'; then
+        if ! printf '%s\n' "$user" | LC_ALL=C grep -Eq "$name_pattern"; then
             printf "Not a valid user name: '%s'\n" "$user"
         elif [ "$user" = root ] && [ "$allow_root" != 1 ]; then
             echo "Root login is turned off by this script. Choose another user, or add --ssh-allow-root-login."
         elif ! id "$user" >/dev/null 2>&1; then
             printf "User '%s' does not exist.\n" "$user"
         else
-            keys_file="$(getent passwd "$user" | cut -d: -f6)/.ssh/authorized_keys"
-            # Cloud images give root keys that only run a command, such as one that says to use another user.
-            only_command='^$'
-            [ "$user" != root ] || only_command='^[^#]*command="'
-            grep -Ev "$only_command" "$keys_file" 2>/dev/null | grep -Eq '^[^#]*(ssh-|ecdsa-|sk-)[^ ]+ +AAAA' && continue
+            [ -z "$(login_key_lines "$user")" ] || continue
+            keys_file="$(home_of "$user")/.ssh/authorized_keys"
             if [ "$allow_password" != 1 ]; then
-                printf "User '%s' has no SSH key in '%s'. Add one first.\n" "$user" "$keys_file"
+                printf "User '%s' has no SSH key in '%s'. Add one first. A key with an end date, or one that only runs a command, does not count.\n" "$user" "$keys_file"
             else
                 ! has_password "$user" || continue
                 printf "User '%s' has no password, and no SSH key in '%s'. Add one of them first.\n" "$user" "$keys_file"
@@ -326,7 +454,7 @@ main() {
             can_log_in=$({
                 key_users
                 [ "$allow_password" -eq 0 ] || getent passwd | cut -d: -f1 | while read -r name; do ! has_password "$name" || printf '%s\n' "$name"; done
-            } | awk '$0 != "root" && !seen[$0]++')
+            } | LC_ALL=C grep -E "$name_pattern" | awk '$0 != "root" && !seen[$0]++')
             [ -n "$can_log_in" ] || fail "No user has $with yet. Run create-user.sh first."
             # The user who runs this is the one most likely to need it. The users of an earlier run stay ticked.
             users_now=$(sed -n 's/^AllowUsers //p' "$config_file" 2>/dev/null || :)
@@ -350,6 +478,10 @@ main() {
         users=" $answer"
     else
         from_flag "Users who may log in" --user "${users# }"
+        case " root$users " in
+            *" ${SUDO_USER:-root} "*) ;;
+            *) warn "You run this as '$SUDO_USER', who will not be able to log in over SSH after this. To keep that login, run this again with '--user $SUDO_USER' added." ;;
+        esac
     fi
     case "$allow_root$users " in 0*|*' root '*) ;; *) users=" root$users" ;; esac
     # The defaults of the next questions are what an earlier run set.
@@ -415,7 +547,7 @@ main() {
     allow_port_in_selinux
 
     work_dir=$(mktemp -d)
-    trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
+    trap 'on_exit "$?"' 0
     if [ -f "$config_file" ]; then
         cp "$config_file" "$work_dir/previous.conf"
         debug "The old '$config_file' is kept until SSH is back on port '$port'."
@@ -435,40 +567,30 @@ main() {
         printf 'MaxAuthTries %s\n' "$max_tries"
         printf 'AllowUsers%s\n' "$users"
     } > "$work_dir/new.conf"
+    # Without this, a pipe that closes, as with "| tee", would end the script at once and skip on_exit.
+    trap '' PIPE
+    undo='file'
     run install -m 644 "$work_dir/new.conf" "$config_file"
 
     show_read sshd -t
-    if ! sshd -t; then
-        restore
-        fail "SSH did not accept the settings. The old settings are back."
-    fi
-    # Some OpenSSH versions print these names with capital letters.
-    show_read sshd -T
-    if ! sshd -T > "$work_dir/effective"; then
-        restore
-        fail "Could not read the SSH settings. The old settings are back."
-    fi
-    # They also print prohibit-password under its old name.
-    effective=$(tr '[:upper:]' '[:lower:]' < "$work_dir/effective" | sed 's/^permitrootlogin without-password$/permitrootlogin prohibit-password/')
-    for wanted in "port $port" "permitrootlogin $root_login" "passwordauthentication $password_login" 'kbdinteractiveauthentication no' \
-        "disableforwarding $disable_forwarding" "x11forwarding $x11_forwarding" "maxauthtries $max_tries"; do
-        if ! printf '%s\n' "$effective" | grep -Fxq "$wanted"; then
-            restore
-            fail "Another SSH setting overrides '$wanted'. The old settings are back."
-        fi
-    done
-    debug "SSH accepts the new settings, and no other file overrides them."
+    sshd -t || undo_fail "SSH did not accept the settings."
+    read_settings || undo_fail "Could not read the SSH settings."
+    check_wanted "port $port" "permitrootlogin $root_login" "passwordauthentication $password_login" 'kbdinteractiveauthentication no' \
+        "disableforwarding $disable_forwarding" "x11forwarding $x11_forwarding" "maxauthtries $max_tries"
+    for user in $users; do check_login "$user"; done
+    debug "SSH accepts the new settings, no other file overrides them, and they let every chosen user in."
 
     log "Restarting SSH on port '$port'."
     service_state "$service.service" before
+    undo=restart
     if ! restart_ssh || ! is_listening; then
-        restore
-        restart_ssh || true
-        fail "SSH did not start on port '$port'. The old settings are back."
+        undo_fail "SSH did not start on port '$port'."
     fi
+    undo=
+    trap - PIPE
     service_state "$service.service" after
 
-    log "Users who can log in: $(printf '%s\n' "$effective" | awk '$1 == "allowusers" { printf "%s%s", sep, $2; sep = " " }')"
+    log "Users who can log in:$users"
     if [ "$allow_password" -eq 1 ]; then
         success "SSH uses port '$port' and accepts keys and passwords."
         warn "Password login is on. Anyone who can reach port '$port' can try passwords."

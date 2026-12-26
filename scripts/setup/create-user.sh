@@ -1,15 +1,15 @@
 #!/bin/sh
 # Creates a sudo user and gives it SSH keys. An existing user is kept and updated.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh | sudo sh -s -- --user <userName> [--full-name <fullName>] [--add-user-public-ssh-keys <existingUserName>] [--github-user <githubNameOrUrl>] [--add-github-user-public-ssh-keys] [--add-url-public-ssh-keys <urlToPublicKeys>] [--add-febkosq8-public-ssh-keys] [--add-private-ssh-key <pathToPrivateKey>] [--passwordless-sudo] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh | sudo sh -s -- --user <userName> [--full-name <fullName>] [--add-user-public-ssh-keys <existingUserName>] [--github-user <githubNameOrUrl>] [--add-github-user-public-ssh-keys] [--add-url-public-ssh-keys <urlToPublicKeys>] [--add-febkosq8-public-ssh-keys] [--add-private-ssh-key <pathToPrivateKey>] [--passwordless-sudo|--no-passwordless-sudo] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.8.0'
+version='1.9.0'
 title='User setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates a sudo user and gives it SSH keys. An existing user is kept and updated.'
-usage='create-user.sh --user <userName> [--full-name <fullName>] [--add-user-public-ssh-keys <existingUserName>] [--github-user <githubNameOrUrl>] [--add-github-user-public-ssh-keys] [--add-url-public-ssh-keys <urlToPublicKeys>] [--add-febkosq8-public-ssh-keys] [--add-private-ssh-key <pathToPrivateKey>] [--passwordless-sudo] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
+usage='create-user.sh --user <userName> [--full-name <fullName>] [--add-user-public-ssh-keys <existingUserName>] [--github-user <githubNameOrUrl>] [--add-github-user-public-ssh-keys] [--add-url-public-ssh-keys <urlToPublicKeys>] [--add-febkosq8-public-ssh-keys] [--add-private-ssh-key <pathToPrivateKey>] [--passwordless-sudo|--no-passwordless-sudo] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
   --add-febkosq8-public-ssh-keys lets Febkosq8 log in as the user, with the SSH keys Febkosq8 owns.'
 
 add_keys_url='https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh'
@@ -78,22 +78,55 @@ load_shared() {
 }
 # <--Febkosq8 loader - end-->
 
-check_user() {
-    if [ -z "$1" ]; then
-        echo "Give the user to create, such as alex. The option is --user <userName>."
-    elif [ "$1" = root ]; then
-        echo "Choose a user other than root."
-    elif ! printf '%s\n' "$1" | grep -Eq '^[a-z_][a-z0-9_-]{0,31}$'; then
-        printf "Not a valid user name: '%s'. Use up to 32 lowercase letters, digits, - and _, starting with a letter.\n" "$1"
-    fi
+# Usage: keys_to_copy USER. Prints the keys of USER that open a login, only from authorized_keys. Some systems ignore authorized_keys2, and
+# an old key in it would open a login once it is copied.
+keys_to_copy() {
+    key_lines "$(home_of "$1")/.ssh/authorized_keys"
 }
 
 check_copy_from() {
     if ! id "$1" >/dev/null 2>&1; then
         printf "User '%s' does not exist.\n" "$1"
-    elif [ ! -s "$(home_of "$1")/.ssh/authorized_keys" ]; then
-        printf "'%s' is missing or empty.\n" "$(home_of "$1")/.ssh/authorized_keys"
+    elif [ -z "$(keys_to_copy "$1")" ]; then
+        printf "User '%s' has no SSH key that opens a login. A key that only runs a command, has an end date or is of the old type ssh-dss does not count.\n" "$1"
     fi
+}
+
+# Usage: sudo_is_free USER. Asks sudo itself if USER can run every command as root without a password, from any rule, also one of a group
+# or of a cloud image. When more rules allow every command, the last one counts, as for sudo. Returns 1 for a new user or without sudo.
+sudo_is_free() {
+    id "$1" >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1 || return 1
+    # A rule looks like "    (ALL : ALL) CWD=* NOPASSWD: /usr/bin/apt, PASSWD: ALL". A tag also counts for the commands after it.
+    # A rule without such a tag does what the Defaults lines above the rules say.
+    # shortcut: sudo-rs shows a Runas_Alias by its name, so such a rule does not count. Read the alias if someone uses one.
+    LC_ALL=C sudo -n -l -U "$1" 2>/dev/null </dev/null | awk '
+        /^[^[:space:]]/ { in_defaults = /^Matching Defaults/ }
+        in_defaults {
+            count = split($0, settings, /, */)
+            for (at = 1; at <= count; at++) {
+                gsub(/[[:space:]]/, "", settings[at])
+                if (settings[at] == "!authenticate") never_asks = 1
+                if (settings[at] == "authenticate") never_asks = 0
+            }
+        }
+        /^[[:space:]]+\(/ {
+            run_as = rule = $0
+            sub(/^[[:space:]]+\(/, "", run_as)
+            sub(/[):].*/, "", run_as)
+            if (run_as ~ /!/ || run_as !~ /(^|[ ,])(ALL|root)([ ,]|$)/) next
+            sub(/^[^)]*\) */, "", rule)
+            no_password = never_asks
+            count = split(rule, commands, /, */)
+            for (at = 1; at <= count; at++) {
+                while (match(commands[at], /^([A-Z_]+: *|[A-Z_]+=[^ ]* +)/)) {
+                    if (commands[at] ~ /^NOPASSWD:/) no_password = 1
+                    if (commands[at] ~ /^PASSWD:/) no_password = 0
+                    commands[at] = substr(commands[at], RLENGTH + 1)
+                }
+                if (commands[at] == "ALL") free = no_password
+            }
+        }
+        END { exit !free }'
 }
 
 # Usage: own_lines FILE. Puts the lines of FILE that are in no Febkosq8 block, also not in the one of add-keys.sh, into
@@ -249,7 +282,11 @@ main() {
             --add-private-ssh-key) [ $# -ge 2 ] || fail "--add-private-ssh-key needs a value."; private_keys="$private_keys${private_keys:+
 }$2"; shift 2 ;;
             --add-private-ssh-key=*) fail "Put a space, not =, between --add-private-ssh-key and the file." ;;
-            --passwordless-sudo) passwordless=1; shift ;;
+            --passwordless-sudo|--no-passwordless-sudo)
+                case $1 in --no-*) sudo_choice=0 ;; *) sudo_choice=1 ;; esac
+                [ "${passwordless:-$sudo_choice}" = "$sudo_choice" ] ||
+                    fail "--passwordless-sudo and --no-passwordless-sudo cannot be used together. Choose one."
+                passwordless=$sudo_choice; shift ;;
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
@@ -271,7 +308,7 @@ main() {
     fi
     machine_end
 
-    check_given check_user "$user"
+    check_given check_new_user "$user"
     check_given check_full_name "$full_name"
     check_given check_copy_from "$copy_from"
     private_keys_check "$private_keys"
@@ -296,7 +333,7 @@ main() {
             there=$(login_users | paste -sd ' ' -)
             log "Login users on this machine: ${there:-$none_text}"
         fi
-        ask "User to create or update" '' check_user
+        ask "User to create or update" '' check_new_user
         user=$answer
     else
         from_flag "User to create or update" --user "$user"
@@ -315,7 +352,8 @@ main() {
         log "User '$user' has SSH keys already. They stay, and what you choose is added."
     fi
     # Copying from the user itself would do nothing. With one other user, the row says who that is, as that is not asked then.
-    with_keys=$(printf '%s\n' "$with_keys" | grep -vxF -e "$user") || :
+    with_keys=$(printf '%s\n' "$with_keys" | grep -vxF -e "$user" |
+        while read -r name; do [ -z "$(keys_to_copy "$name")" ] || printf '%s\n' "$name"; done) || :
     copy_only=$(only_one "$with_keys")
     sources=
     tab=$(printf '\t')
@@ -362,18 +400,27 @@ main() {
     if [ -n "$private_keys" ]; then
         from_flag "Private SSH keys to copy" --add-private-ssh-key "$(printf '%s\n' "$private_keys" | paste -sd ' ' -)"
     else
-        ask_private_keys "$user"
+        # A new user has no folder yet, and then this path is of no key.
+        ask_private_keys "$user" "$(home_of "$user")/.ssh"
     fi
-    if [ -n "$passwordless" ]; then
+    passwordless_now=0
+    ! sudo_is_free "$user" || passwordless_now=1
+    debug "By 'sudo -l -U $user', '$user' can use sudo for everything without a password now: '$passwordless_now'."
+    if [ "$passwordless" = 1 ]; then
         from_flag "Sudo without a password" --passwordless-sudo yes
-    else
-        # The safe answer stays the default, so this says when the other one is set now.
-        if can_ask && grep -qs NOPASSWD "/etc/sudoers.d/90-$user"; then
-            log "User '$user' can use sudo without a password now. With no, sudo asks for it again."
-        elif can_ask; then
-            debug "No rule in '/etc/sudoers.d/90-$user' lets '$user' use sudo without a password now."
-        fi
+    elif [ "$passwordless" = 0 ]; then
+        from_flag "Sudo without a password" --no-passwordless-sudo no
+    elif [ "$passwordless_now" -eq 0 ]; then
         ask_yes "Let '$user' use sudo without a password?" n
+        passwordless=$answer
+    else
+        # A user without a password could not use sudo any more, so only a clear no takes the rule away.
+        if can_ask; then
+            log "User '$user' can use sudo without a password now. With no, sudo asks for it again."
+        else
+            log "User '$user' can use sudo without a password now, and that stays. The option --no-passwordless-sudo takes it away."
+        fi
+        ask_yes "Let '$user' use sudo without a password?" y
         passwordless=$answer
     fi
 
@@ -438,6 +485,10 @@ main() {
         if [ -n "$copy_from" ]; then
             own_lines "$work_dir/old"
             : > "$work_dir/left_out"
+            keys_to_copy "$copy_from" > "$work_dir/login_keys"
+            no_login=$(grep -v '^[[:space:]]*#' "$(home_of "$copy_from")/.ssh/authorized_keys" | grep -E '(ssh-|ecdsa-|sk-)[^ ]+ +AAAA' | grep -cvxF -f "$work_dir/login_keys") || :
+            [ "$no_login" -eq 0 ] ||
+                warn "Left out '$no_login' keys of '$copy_from' that only run a command, have an end date or are of the old type ssh-dss."
             awk -v left_out="$work_dir/left_out" '
                 {
                     key = ""
@@ -449,7 +500,7 @@ main() {
                 !NF || /^[[:space:]]*#/ || seen[$0]++ { next }
                 key in limited { print > left_out; next }
                 { print }
-            ' own=1 "$work_dir/own" own=0 "$(home_of "$copy_from")/.ssh/authorized_keys" >> "$work_dir/keys"
+            ' own=1 "$work_dir/own" own=0 "$work_dir/login_keys" >> "$work_dir/keys"
             left_out=$(wc -l < "$work_dir/left_out" | tr -d ' ')
             debug "Lines after adding the ones of '$copy_from' that were not there yet: '$(wc -l < "$work_dir/keys" | tr -d ' ')'."
             [ "$left_out" -eq 0 ] ||
@@ -485,8 +536,20 @@ main() {
     visudo -cf "$work_dir/sudoers" >/dev/null || fail "The sudo rule is not valid. Nothing was changed for sudo."
     run install -m 440 -o root -g root "$work_dir/sudoers" "/etc/sudoers.d/90-$user"
 
-    if [ "$passwordless" -eq 1 ]; then
+    # Sudo reads the files by name, and the last rule wins. So one in 90-cloud-init-users wins from 90-admin, but not from 90-ubuntu.
+    if [ "$passwordless" -eq 1 ] && sudo_is_free "$user"; then
         success "User '$user' can use sudo without a password."
+    elif [ "$passwordless" -eq 1 ]; then
+        passwordless=0
+        warn "Sudo still asks '$user' for a password, as another rule comes after the one in '/etc/sudoers.d/90-$user'. This script does not change that rule. To see all rules, run: sudo -l -U $user"
+    elif sudo_is_free "$user"; then
+        passwordless=1
+        warn "User '$user' can still use sudo without a password, as another rule or a Defaults line wins from the rule in '/etc/sudoers.d/90-$user'. This script does not change those. To see them, run: sudo -l -U $user"
+    elif [ "$passwordless_now" -eq 1 ]; then
+        success "Sudo asks '$user' for a password again."
+    fi
+    if [ "$passwordless" -eq 1 ]; then
+        :
     elif passwd -S "$user" | awk '{ exit $2 ~ /^PS?$/ }'; then
         # sudo asks for a password, and this user does not have one yet.
         if can_ask; then
@@ -504,8 +567,8 @@ main() {
         debug "User '$user' has a password already, so sudo works."
     fi
 
-    if [ ! -s "$user_home/.ssh/authorized_keys" ]; then
-        warn "User '$user' has no SSH keys yet. Add them before you run harden-ssh.sh."
+    if [ -z "$(login_key_lines "$user")" ]; then
+        warn "User '$user' has no SSH key that opens a login yet. Add one before you run harden-ssh.sh."
     fi
     # harden-ssh.sh names every user who may log in.
     allowed=$(sed -n 's/^AllowUsers//p' /etc/ssh/sshd_config.d/00-harden-ssh.conf 2>/dev/null) || :

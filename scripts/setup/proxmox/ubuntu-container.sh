@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.16.1'
+version='1.17.0'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
@@ -27,7 +27,7 @@ usage='ubuntu-container.sh --user <userName> [--id <containerId>] [--hostname <h
   [--tailscale] [--tailscale-routes <networkRange>,<networkRange>] [--tailscale-exit-node] [--tailscale-accept-routes]
   [--docker] [--docker-without-sudo|--no-docker-without-sudo] [--node] [--node-version <nodeVersion>] [--pnpm|--no-pnpm] [--pm2]
   [--cloudflared] [--zsh|--no-zsh]
-  [--git] [--git-name <gitName>] [--git-email <gitEmail>] [--git-add-private-gpg-key <pathToPrivateGpgKey>]
+  [--git|--no-git] [--git-name <gitName>] [--git-email <gitEmail>] [--git-add-private-gpg-key <pathToPrivateGpgKey>]
   [--git-use-github-ssh|--no-git-use-github-ssh] [--ignore-failed-tests] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
   --ip uses /24 when the bits are left out.
   --gateway can be left out when another container or this host already uses a gateway in the same network.
@@ -243,19 +243,6 @@ check_dns() {
     is_ipv4 "$1" || is_ipv6 "$1" || printf "Not a valid DNS server: '%s'. Use an address such as 1.1.1.1.\n" "$1"
 }
 
-check_user() {
-    if [ -z "$1" ]; then
-        echo "Give the user to create, such as alex.$(option_hint '--user <userName>')"
-    elif [ "$1" = root ]; then
-        echo "Choose a user other than root."
-    elif ! printf '%s\n' "$1" | grep -Eq '^[a-z_][a-z0-9_-]{0,31}$'; then
-        printf "Not a valid user name: '%s'. Use up to 32 lowercase letters, digits, - and _, starting with a letter.\n" "$1"
-    # Proxmox and Ubuntu both come from Debian, so they share names such as games and sudo. A person cannot use those.
-    elif { getent passwd; getent group; } | awk -F: -v name="$1" '$1 == name && ($3 < 1000 || $3 >= 60000) { found = 1 } END { exit !found }'; then
-        printf "The system itself uses the name '%s'. Choose another.\n" "$1"
-    fi
-}
-
 # Usage: check_skip STEPS.
 check_skip() {
     set -f
@@ -325,14 +312,12 @@ check_picks() {
     } | head -n 1
 }
 
+# Like every check, it runs in a shell of its own, so what it sets is gone afterwards.
 check_key_file() {
-    if [ -z "$1" ]; then
-        :
-    elif [ ! -f "$1" ]; then
-        printf "'%s' does not exist. Give the full path of a file on this host.\n" "$1"
-    elif ! grep -Eq '^[^#]*(ssh-|ecdsa-|sk-)[^ ]+ +AAAA' "$1"; then
-        printf "'%s' has no SSH public keys.\n" "$1"
-    fi
+    [ -n "$1" ] || return 0
+    say_off=1
+    public_keys_read_file "$1"
+    [ -z "$problem" ] || printf '%s\n' "$problem"
 }
 
 # Usage: check_sources SOURCES. harden-ssh would lock out a user without a key. Root does not get Febkosq8's keys.
@@ -351,7 +336,8 @@ check_sources() {
 }
 
 check_timezone() {
-    [ -z "$1" ] || timedatectl list-timezones | grep -Fxq -e "$1" ||
+    # Some systems leave their own current zone out of the list.
+    [ -z "$1" ] || [ "$1" = "$host_timezone" ] || timedatectl list-timezones | grep -Fxq -e "$1" ||
         printf "Not a time zone: '%s'. Use one such as Europe/London. List them with: timedatectl list-timezones\n" "$1"
 }
 
@@ -640,7 +626,7 @@ settings_set() {
                     *' Fixed '*) log "The restart has a fixed time, so it does not wait some minutes after the update." ;;
                     *) ask "Minutes to wait after the update, from 1 to 1440" 20 check_minutes; reboot_after=$answer ;;
                 esac ;;
-            auto-updates:Fixed:1) ask "Time to restart if an update needs it, as <hour>:<minute>" 03:45 check_time; reboot_at=$answer ;;
+            auto-updates:Fixed:1) ask "Time to restart if an update needs it, as <hour>:<minute>${timezone:+ in '$timezone' time}" 03:45 check_time; reboot_at=$answer ;;
         esac
     done
 }
@@ -1110,13 +1096,13 @@ Other	-	-	-	-"
     fi
 }
 
-# Prints the GitHub user in the Git settings of root, or nothing.
+# Usage: git_github_user USER. Prints the GitHub user in the Git settings of USER of this host, or nothing.
 git_github_user() {
     command -v git >/dev/null 2>&1 || return 0
     (
         cd /
-        gpg_as root git config --global --get github.user ||
-            gpg_as root git config --global --get user.email | sed -nE 's/^[0-9]+\+([A-Za-z0-9-]+)@users\.noreply\.github\.com$/\1/p'
+        gpg_as "$1" git config --global --get github.user ||
+            gpg_as "$1" git config --global --get user.email | sed -nE 's/^[0-9]+\+([A-Za-z0-9-]+)@users\.noreply\.github\.com$/\1/p'
     ) 2>/dev/null </dev/null | head -n 1
 }
 
@@ -1129,8 +1115,8 @@ ssh_github() {
         -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null -o IdentityAgent=none -o LogLevel=ERROR git@github.com
 }
 
-# Usage: github_keys_ask PATHS. Asks GitHub about each private SSH key of PATHS, one per line, all at the same time. Prints the path, the
-# GitHub user or nothing, and the result of each, with tabs between them. It needs a shell of its own.
+# Usage: github_keys_ask PATHS. Asks GitHub about each private SSH key of PATHS, one per line, up to 10 at the same time, as GitHub can
+# refuse more. Prints the path, the GitHub user or nothing, and the result of each, with tabs between them. It needs a shell of its own.
 github_keys_ask() {
     reply_dir=$(mktemp -d)
     reply_pids=
@@ -1143,6 +1129,7 @@ github_keys_ask() {
         # With exec, the kill above reaches timeout, which passes it on to ssh. The pipes to the state file must not stay open there.
         ssh_github exec "$key_path" >"$reply_dir/$reply_no" 2>&1 </dev/null 3>&- 4>&- &
         reply_pids="$reply_pids $!"
+        [ "$((reply_no % 10))" -ne 0 ] || { wait; reply_pids=; }
     done <<EOF
 $1
 EOF
@@ -1167,16 +1154,15 @@ $1
 EOF
 }
 
-# Asks GitHub whose private SSH keys root has. Sets $github_found to the first GitHub user, or to nothing. $github_rows gets a row for
-# each GitHub user, with a tab and the key files, and $github_none a line that says why there is none.
+# Asks GitHub whose private SSH keys are on this host, for the same keys that ask_private_keys lists. Sets $github_found to the first
+# GitHub user, or to nothing. $github_rows gets a row for each GitHub user, with a tab and the key files, and $github_none a line that
+# says why there is none.
 ssh_github_user() {
     github_found='' github_rows='' github_none='' github_said='' github_ask=''
-    command -v ssh >/dev/null 2>&1 || { debug "There is no ssh on $this_host, so GitHub is not asked whose SSH keys root has."; return 0; }
-    busy_start 'Looking for SSH keys of root...'
-    github_keys=$(private_keys_find root)
-    busy_stop
-    if [ -z "$github_keys" ]; then
-        debug "Root has no private SSH key in its .ssh folder, so GitHub is not asked."
+    command -v ssh >/dev/null 2>&1 || { debug "There is no ssh on $this_host, so GitHub is not asked whose SSH keys are there."; return 0; }
+    private_keys_find_once
+    if [ -z "$keys_found" ]; then
+        debug "There is no private SSH key on $this_host, so GitHub is not asked."
         return 0
     fi
     while IFS= read -r key_path; do
@@ -1186,10 +1172,10 @@ ssh_github_user() {
             *) github_ask="$github_ask${github_ask:+$back_nl}${key_path%%"$back_tab"*}" ;;
         esac
     done <<EOF
-$github_keys
+$keys_found
 EOF
     if [ -n "$github_ask" ]; then
-        debug "Asking GitHub which account each private SSH key of root on $this_host belongs to, all at the same time."
+        debug "Asking GitHub which account each private SSH key on $this_host belongs to, up to 10 at the same time."
         while IFS= read -r key_path; do ssh_github show_read "$key_path"; done <<EOF
 $github_ask
 EOF
@@ -1199,7 +1185,7 @@ EOF
     fi
     github_said=${github_said%"$back_nl"}
     while IFS= read -r key_path; do
-        debug "SSH key '${key_path%%"$back_tab"*}' of root: ${key_path##*"$back_tab"}."
+        debug "SSH key '${key_path%%"$back_tab"*}': ${key_path##*"$back_tab"}."
     done <<EOF
 $github_said
 EOF
@@ -1210,35 +1196,50 @@ EOF
         END { for (i = 1; i <= n; i++) print user[i] "\t" files[user[i]] }')
     github_found=${github_rows%%"$back_tab"*}
     [ -n "$github_found" ] ||
-        github_none="GitHub gave no user name for the private SSH keys of root on $this_host: $(printf '%s\n' "$github_said" | awk -F '\t' '
+        github_none="GitHub gave no user name for the private SSH keys on $this_host: $(printf '%s\n' "$github_said" | awk -F '\t' '
             !($3 in count) { why[++n] = $3 }
             { count[$3]++ }
             END { for (i = 1; i <= n; i++) printf "%s\047%d\047 %s", (i > 1 ? ", " : ""), count[why[i]], why[i] }')."
 }
 
-# Looks for the GitHub user name of root, as the default for the import. Sets $github_found to it, or to nothing, and
-# $github_found_text to where it is from. $github_rows stays only when there are several to pick from. It never reads a token.
+# Looks for a GitHub user name on this host, as the default for the import. The SSH keys come first, then the Git settings of root and
+# of each login user, where the first name counts. Sets $github_found to it, or to nothing, and $github_found_text to where it is from.
+# $github_rows stays only when there are several to pick from. It never reads a token.
 find_github_user() {
     ssh_github_user
     case $github_rows in
         *"$back_nl"*)
-            github_found_text="Found '$(printf '%s\n' "$github_rows" | wc -l | tr -d ' ')' GitHub users, as GitHub knows several SSH keys of root on $this_host."
+            github_found_text="Found '$(printf '%s\n' "$github_rows" | wc -l | tr -d ' ')' GitHub users, as GitHub knows several SSH keys on $this_host."
             return 0 ;;
         ?*)
             value=$(printf '%s\n' "${github_rows#*"$back_tab"}" | sed "s/, /', '/g")
-            github_found_text="Found GitHub user '$github_found', as GitHub knows the SSH key of root on $this_host: '$value'."
+            github_found_text="Found GitHub user '$github_found', as GitHub knows an SSH key on $this_host: '$value'."
             github_rows=
             return 0 ;;
     esac
-    github_found=$(github_name "$(git_github_user)")
-    github_found_text="Found GitHub user '$github_found' in the Git settings of root on $this_host."
-    debug "Next place, the Git settings of root: found $(quoted "$github_found")."
+    for value in root $(login_users | grep -vx root); do
+        github_found=$(github_name "$(git_github_user "$value")")
+        github_found_text="Found GitHub user '$github_found' in the Git settings of user '$value' on $this_host."
+        debug "Next place, the Git settings of user '$value': found $(quoted "$github_found")."
+        [ -z "$github_found" ] || return 0
+    done
 }
 
 # Says where the default for the import is from, and why no SSH key gave one.
 github_found_show() {
     [ -z "$github_none" ] || log "$github_none"
     [ -z "$github_found" ] || log "$github_found_text"
+}
+
+# Asks for the GitHub account whose keys can log in. The one that belongs to this host is the default. The import looked it up already,
+# unless options left that question out.
+ask_github_keys() {
+    [ -z "$back" ] || return 0
+    if [ -z "${github_found+set}" ]; then
+        find_github_user
+        github_found_show
+    fi
+    ask_keys github_fetch "GitHub name or address" check_github "$github_found"
 }
 
 # Usage: ip_number ADDRESS. Prints an IPv4 address as one number.
@@ -1249,7 +1250,13 @@ ip_number() (
     echo "$((($1 << 24) + ($2 << 16) + ($3 << 8) + $4))"
 )
 
-# Usage: in_network ADDRESS. Is this an IPv4 address in the network that find_gateway looks at?
+# Sets the network of $ip, for in_network and gateway_misfit.
+network_of_ip() {
+    net_size=$((1 << (32 - ${ip#*/})))
+    net_first=$(($(ip_number "${ip%/*}") / net_size * net_size))
+}
+
+# Usage: in_network ADDRESS. Is this an IPv4 address in the network that network_of_ip set?
 in_network() {
     is_ipv4 "$1" && [ "$(($(ip_number "$1") / net_size * net_size))" -eq "$net_first" ]
 }
@@ -1355,8 +1362,7 @@ host_gateway() {
 # from, and $gateway_known to 1 when it is in use already and not only a guess.
 find_gateway() {
     gateway_guess='' gateway_from='' gateway_known=1
-    net_size=$((1 << (32 - ${ip#*/})))
-    net_first=$(($(ip_number "${ip%/*}") / net_size * net_size))
+    network_of_ip
     debug "Looking for a gateway on bridge '$bridge', VLAN $(quoted "$vlan"). The network of '$ip' is '$(ip_text "$net_first")' to '$(ip_text $((net_first + net_size - 1)))'."
     # The lookups take a while, so after going back they only run again for another bridge or VLAN.
     if [ "${gateways_on-}" != "$bridge $vlan" ]; then
@@ -1446,6 +1452,13 @@ ask_gateway() {
     fi
 }
 
+# Warns about a gateway that was given or typed and does not fit the network. Some hosts need such a one, so it is no error.
+gateway_warn() {
+    network_of_ip
+    misfit=$(gateway_misfit "$gateway")
+    [ -z "$misfit" ] || warn "Gateway '$gateway' may not work for '$ip': $misfit."
+}
+
 # Usage: pick_default LIST PREFERRED. Prints PREFERRED if it is in LIST, or else the first entry.
 pick_default() {
     if printf '%s\n' "$1" | grep -Fxq "$2"; then printf '%s\n' "$2"; else printf '%s\n' "$1" | head -n 1; fi
@@ -1463,8 +1476,8 @@ in_container() {
     # The steps have no terminal, so FEBKOSQ8_COLOR tells them that this one shows color.
     in_code=0
     (umask 022 && pct exec "$id" -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 ${color_off:+FEBKOSQ8_COLOR=1} "$@" </dev/null) || in_code=$?
-    # Without a state file, pct can hand Ctrl-C to the command in the container only. Its exit code then says so.
-    [ "$in_code" -ne 130 ] || exit 130
+    # Without a state file, pct can hand Ctrl-C or Ctrl-\ to the command in the container only. Its exit code then says so.
+    case $in_code in 130|131) exit "$in_code" ;; esac
     return "$in_code"
 }
 
@@ -1817,7 +1830,7 @@ rerun_command() {
         /*) set -- "$@" --add-file-public-ssh-keys "$key_file" ;;
         *) set -- "$@" --add-file-public-ssh-keys "$PWD/$key_file" ;;
     esac
-    # Without its keys, the account only gives the Git name and email. It also turns Git on, so it is left out without Git.
+    # Without its keys, the account only gives the Git name and email, so it is left out without Git.
     if [ -n "$github" ]; then
         set -- "$@" --github-user "$github" --add-github-user-public-ssh-keys
     elif [ -n "$github_user" ] && [ "$git" -eq 1 ]; then
@@ -1857,7 +1870,7 @@ EOF
     [ "$pm2" -eq 0 ] || set -- "$@" --pm2
     [ "$cloudflared" -eq 0 ] || set -- "$@" --cloudflared
     if [ "$zsh" -eq 1 ]; then set -- "$@" --zsh; elif ! skipped shell-profile; then set -- "$@" --no-zsh; fi
-    [ "$git" -eq 0 ] || set -- "$@" --git --git-name "$git_name" --git-email "$git_email"
+    if [ "$git" -eq 1 ]; then set -- "$@" --git --git-name "$git_name" --git-email "$git_email"; else set -- "$@" --no-git; fi
     case $gpg_file in
         '') ;;
         /*) set -- "$@" --git-add-private-gpg-key "$gpg_file" ;;
@@ -1977,9 +1990,6 @@ note_text() {
         running) note_status='<i class="fa fa-clock-o warning"></i> Setup is running' ;;
         stopped) note_status="<i class=\"fa fa-times-circle critical\"></i> Setup stopped at $step_shown" ;;
     esac
-    # harden-ssh sets the port, so without it SSH stays on 22.
-    note_port=22
-    skipped harden-ssh || note_port=$ssh_port
     note_ssh="<code>ssh -p $note_port $user@$address</code>"
     if [ "$1" = running ] || [ -z "$address" ]; then
         note_ssh='not ready yet'
@@ -1998,7 +2008,7 @@ note_text() {
     printf '</table>\n\n<p></p>\n'
     {
         printf '<table width="100%%">\n'
-        note_row 'Time zone' "$(note_html "${timezone:-unchanged}")"
+        note_row 'Time zone' "$(note_html "${zone_shown:-unchanged}")"
         note_row 'Public SSH keys' "$(key_sources source_link)"
         note_row 'Private SSH keys' "$(note_html "$private_shown")"
         note_row Git "$(note_html "${git_as:-not set up}")"
@@ -2390,7 +2400,7 @@ main() {
     defaults=0 ignore_tests=0
     id='' hostname='' ubuntu='' template_storage='' storage='' disk='' cores='' memory='' swap=''
     bridge='' vlan='' ip='' gateway='' privileged='' onboot=''
-    user='' key_file='' github_user='' add_github=0 github='' github_keys='' url_from='' url='' url_keys='' add_febkosq8_ssh_keys='' private_keys='' passwordless='' timezone='' ssh_port='' allow_root='' allow_password='' skip=''
+    user='' key_file='' file_keys='' github_user='' add_github=0 github='' github_keys='' url_from='' url='' url_keys='' add_febkosq8_ssh_keys='' private_keys='' passwordless='' timezone='' ssh_port='' allow_root='' allow_password='' skip=''
     tailscale='' docker='' node='' pnpm='' pm2='' cloudflared='' zsh='' git='' git_name='' git_email='' profile_name='' profile_email='' github_email=''
     dns='' docker_no_sudo='' node_version='' github_ssh='' gpg_file='' gpg_id='' gpg_name='' gpg_dir='' gpg_stop='' gpg_copied='' user_default=''
     git_flag='' node_flag=''
@@ -2464,7 +2474,7 @@ main() {
             --cloudflared) cloudflared=1; shift ;;
             --git) git=1 git_flag=${git_flag:-$1}; shift ;;
             --zsh) zsh=1; shift ;;
-            --no-passwordless-sudo|--no-docker-without-sudo|--no-pnpm|--no-zsh|--no-git-use-github-ssh) turned_off="$turned_off $1"; shift ;;
+            --no-passwordless-sudo|--no-docker-without-sudo|--no-pnpm|--no-zsh|--no-git|--no-git-use-github-ssh) turned_off="$turned_off $1"; shift ;;
             --no-fail2ban-never-ban-host) never_ban_host_on=0; shift ;;
             --ignore-failed-tests) ignore_tests=1; shift ;;
             --defaults) defaults=1; shift ;;
@@ -2564,14 +2574,17 @@ main() {
 
     # The options, before any question.
     for value in $turned_off; do
+        turned_on_by=--${value#--no-}
         case $value in
+            # Other options turn Git on too.
+            --no-git) turned_on=$git turned_on_by=$git_flag git=0 git_flag=$value ;;
             --no-passwordless-sudo) turned_on=$passwordless passwordless=0 ;;
             --no-docker-without-sudo) turned_on=$docker_no_sudo docker_no_sudo=0 ;;
             --no-pnpm) turned_on=$pnpm pnpm=0 ;;
             --no-zsh) turned_on=$zsh zsh=0 ;;
             --no-git-use-github-ssh) turned_on=$github_ssh github_ssh=0 ;;
         esac
-        [ "$turned_on" != 1 ] || fail "--${value#--no-} and $value cannot be used together. Choose one."
+        [ "$turned_on" != 1 ] || fail "$turned_on_by and $value cannot be used together. Choose one."
     done
     check_given check_id "$id"
     check_given check_hostname "$hostname"
@@ -2587,7 +2600,7 @@ main() {
     check_given check_ip "$ip"
     ip_with_bits "$ip"; ip=$answer
     check_given check_gateway "$gateway"
-    check_given check_user "$user"
+    check_given check_new_user "$user"
     check_given check_skip "${skip# }"
     check_given check_key_file "$key_file"
     private_keys_check "$private_keys"
@@ -2697,6 +2710,7 @@ ask_questions() {
         debug "No gateway is needed, as DHCP gives one."
     else
         given "Gateway address" --gateway "$gateway" || { ask_gateway; gateway=$answer; }
+        [ -n "$back" ] || gateway_warn
     fi
     given "Privileged container" --privileged "${privileged:+yes}" || { ask_yes "Make the container privileged? Root inside is then root on this host" n; privileged=$answer; }
     given "Start when Proxmox starts" "$(flag_of start-on-boot "$onboot")" "$(yes_no "$onboot")" || { ask_yes "Start the container when Proxmox starts?" y; onboot=$answer; }
@@ -2717,7 +2731,7 @@ ask_questions() {
         user_default=$(printf '%s\n' "$github_user" | tr '[:upper:]' '[:lower:]')
         if [ -z "$user_default" ]; then
             debug "No default for the user, as there is no GitHub name."
-        elif [ -n "$(check_user "$user_default")" ]; then
+        elif [ -n "$(check_new_user "$user_default")" ]; then
             debug "No default for the user: the GitHub name '$user_default' cannot be a user name here."
             user_default=
         else
@@ -2726,7 +2740,7 @@ ask_questions() {
     else
         debug "No GitHub name is looked for, as nobody can be asked if it is right."
     fi
-    given "User" --user "$user" || { ask "User to create inside the container" "$user_default" check_user; user=$answer; }
+    given "User" --user "$user" || { ask "User to create inside the container" "$user_default" check_new_user; user=$answer; }
     [ -z "$back" ] || return 0
     git_given=$git picks_offered='' picks_on='' entries=''
     for step in $skippable git tailscale docker node cloudflared; do
@@ -2751,7 +2765,7 @@ ask_questions() {
             from_flag "Script $step" --skip no
             continue
         elif [ -n "$pick_given" ]; then
-            from_flag "Script $step" "$pick_flag" yes
+            from_flag "Script $step" "$pick_flag" "$(yes_no "$pick_given")"
             continue
         fi
         picks_offered="$picks_offered $step"
@@ -2775,7 +2789,7 @@ ask_questions() {
     [ "$add_github" -eq 0 ] || from_flag "Public SSH keys from GitHub" --add-github-user-public-ssh-keys "$github"
     [ -z "$url" ] || from_flag "Public SSH keys from a web page" --add-url-public-ssh-keys "$url"
     [ -z "$add_febkosq8_ssh_keys" ] || from_flag "Public SSH keys of Febkosq8" --add-febkosq8-public-ssh-keys yes
-    [ "$add_github" -eq 0 ] || [ -n "$github" ] || ask_keys github_fetch "GitHub name or address" check_github
+    [ "$add_github" -eq 0 ] || [ -n "$github" ] || ask_github_keys
     [ -z "$back" ] || return 0
 
     # Where the SSH keys come from, without what an option already set.
@@ -2798,7 +2812,7 @@ ask_questions() {
                     file) ask "File on this host with SSH public keys, such as /root/my-key.pub. Leave empty for none" '' check_key_file; key_file=$answer ;;
                     github)
                         if [ -z "$github_user" ]; then
-                            ask_keys github_fetch "GitHub name or address" check_github
+                            ask_github_keys
                         else
                             # The account is known already, so only its keys need a yes.
                             github_fetch "$github_user"
@@ -2822,9 +2836,19 @@ ask_questions() {
     else
         debug "No list of key sources, as options settled each one."
     fi
+    if [ -n "$key_file" ]; then
+        public_keys_read_file "$key_file"
+        [ -z "$problem" ] || fail "$problem"
+        keys_show
+        file_keys=$fetched
+    fi
     add_febkosq8_ssh_keys=${add_febkosq8_ssh_keys:-0}
     debug "Public SSH keys: file $(quoted "$key_file"), GitHub $(quoted "$github"), web page $(quoted "$url"), Febkosq8 '$add_febkosq8_ssh_keys'."
-    github_user=${github_user:-$github}
+    # The account whose keys can log in can be someone else's, so its name and email need a yes.
+    if [ "$git" -eq 1 ] && [ -n "$github" ] && [ -z "$github_user" ] && { [ -z "$git_name" ] || [ -z "$git_email" ]; }; then
+        ask_yes "Use the name and email of 'github.com/$github' for your Git commits?" n
+        [ "$answer" -eq 0 ] || github_user=$github
+    fi
     given "Private SSH keys" --add-private-ssh-key "$(printf '%s\n' "$private_keys" | paste -sd , - | sed 's/,/, /g')" || ask_private_keys "$user"
     private_shown=$(printf '%s\n' "${private_keys:-$none_text}" | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')
     if [ "$git" -eq 0 ]; then
@@ -2935,6 +2959,10 @@ create_container() {
     temp_key_added=0
     temp_gpg_added=0
     user_state=
+    zone_shown=$timezone
+    # harden-ssh sets the port, so without it SSH stays on 22.
+    note_port=22
+    skipped harden-ssh || note_port=$ssh_port
     steps_done='' steps_run='' user_home='' step_versions='' versions_name=.febkosq8-script-versions
     address=
     [ "$ip" = dhcp ] || address=${ip%/*}
@@ -2966,7 +2994,7 @@ create_container() {
     if [ -n "$key_file$github$url" ]; then
         # Proxmox takes one file, and refuses one with comment lines. A key from several places goes in once.
         : >"$work_dir/keys"
-        [ -z "$key_file" ] || grep -Ev '^[[:space:]]*(#|$)' "$key_file" >"$work_dir/keys"
+        [ -z "$key_file" ] || printf '%s\n' "$file_keys" >"$work_dir/keys"
         [ -z "$github" ] || keys_new "$github_keys" "$work_dir/keys" >>"$work_dir/keys"
         [ -z "$url" ] || keys_new "$url_keys" "$work_dir/keys" >>"$work_dir/keys"
         debug "Public SSH keys for root of the container, each one once: '$(grep -c . "$work_dir/keys")'. The user gets the same ones."
@@ -3023,7 +3051,13 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
 
     # The README gives the reason for this order. Each stage starts with the number of its steps that will run.
     stage_start 'System and user' $((2 + 2 * git))
-    root_step base-system.sh --defaults ${timezone:+--timezone "$timezone"}
+    step_begin base-system
+    # base-system.sh refuses a zone that the container does not know, and the setup would stop there.
+    if [ -n "$timezone" ] && ! in_list "$(in_container timedatectl list-timezones 2>/dev/null)" "$timezone"; then
+        warn "The container does not know the time zone '$timezone', so its own stays as it is."
+        zone_shown=
+    fi
+    root_step base-system.sh --defaults ${zone_shown:+--timezone "$zone_shown"}
     set -- --defaults --user "$user"
     if [ "$git" -eq 0 ]; then
         debug "Git is off, so the account of '$user' gets no full name."
@@ -3161,10 +3195,8 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
     block_start "$color_green" "Container '$id' is ready${address:+ at '$address'}"
     printf '%s\n' "To open a shell in it, run this on $this_host:"
     block_command "${todo_sudo}pct enter $id"
-    if ! skipped harden-ssh; then
-        printf '%s\n' "To log in over SSH, run this on your own computer:"
-        block_command "ssh -p $ssh_port $user@${address:-<address>}"
-    fi
+    printf '%s\n' "To log in over SSH, run this on your own computer:"
+    block_command "ssh -p $note_port $user@${address:-<address>}"
     if [ "$cloudflared" -eq 1 ]; then
         printf '%s\n' "To put an app online with Cloudflared, sign in first. Run this inside the container:"
         block_command 'cloudflared tunnel login'

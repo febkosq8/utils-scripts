@@ -2,7 +2,7 @@
 # Questions, lists to choose from, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.11.2
+# Version: 1.12.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
@@ -1130,11 +1130,34 @@ user_rows() {
     while read -r name; do getent passwd "$name" | awk -F: '{ print $1 "\t" $3 "\t" $6 }'; done
 }
 
-# Lists the users who have an SSH key.
-key_users() {
-    getent passwd | while IFS=: read -r name _ _ _ _ home _; do
-        ! grep -Eq '^[^#]*(ssh-|ecdsa-|sk-)[^ ]+ +AAAA' "$home/.ssh/authorized_keys" 2>/dev/null || printf '%s\n' "$name"
+# Usage: key_lines FILE... Prints the lines with an SSH key that opens a normal login, as they are. A file can be missing.
+# Cloud images give root keys that only run a command, such as one that says to use another user. Those are left out.
+# So is a key with an end date (expiry-time), as it stops working one day or has already, and ssh-dss, which SSH no longer takes.
+key_lines() {
+    for key_lines_file in "$@"; do
+        [ ! -f "$key_lines_file" ] || awk '
+            {
+                line = $0
+                # A quoted value of an option can have spaces, or text that looks like a key or another option.
+                gsub(/\\"/, "", line)
+                gsub(/"[^"]*"/, "\"\"", line)
+                split(line, word)
+                at = word[1] ~ /^(ssh-|ecdsa-|sk-)/ ? 1 : 2
+            }
+            word[at] ~ /^(ssh-|ecdsa-|sk-)/ && word[at] !~ /^ssh-dss/ && word[at + 1] ~ /^AAAA/ && (at == 1 || word[1] !~ /^#/) &&
+                (at == 1 || tolower(word[1]) !~ /(^|,)(command|expiry-time)=/)' "$key_lines_file" || :
     done
+}
+
+# Usage: login_key_lines USER. The same for both files that SSH reads the keys of USER from. Exit code 0, also when there is none.
+login_key_lines() {
+    login_key_home=$(home_of "$1")
+    key_lines "$login_key_home/.ssh/authorized_keys" "$login_key_home/.ssh/authorized_keys2"
+}
+
+# Lists the users who have an SSH key that opens a normal login.
+key_users() {
+    getent passwd | cut -d: -f1 | while read -r name; do [ -z "$(login_key_lines "$name")" ] || printf '%s\n' "$name"; done
 }
 
 # Lists the network interfaces and their addresses, without the ones of containers and virtual machines.

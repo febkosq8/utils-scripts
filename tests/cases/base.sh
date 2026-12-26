@@ -28,6 +28,19 @@ run_in_shell() {
     run_command "$1" "${shell_command[@]}" -c "$3"
 }
 
+# Gives sudo the rules in sudoers.d of the fake system: it lists those of the user and of the group trusted, in the order of the file names.
+# Every user is in that group. Such a look does not go to calls, as it changes nothing.
+fake_sudo_rules() {
+    fake sudo '
+        [ "$1 $2 $3" = "-n -l -U" ] || { echo "sudo $*" >> "$TEST_FOLDER/calls"; exit 0; }
+        LC_ALL=C
+        rules=$(cat "$TEST_FOLDER"/root/etc/sudoers.d/* 2>/dev/null | sed -nE "s/^($4|%trusted) ALL=(\([^)]*\)) /    \2 /p")
+        defaults=$(cat "$TEST_FOLDER"/root/etc/sudoers.d/* 2>/dev/null | sed -nE "s/^Defaults(:$4)? //p" | paste -sd , -)
+        printf "Matching Defaults entries for %s on proxmox:\n    env_reset, %s\n\n" "$4" "$defaults"
+        [ -n "$rules" ] || { echo "User $4 is not allowed to run sudo on proxmox."; exit 1; }
+        printf "User %s may run the following commands on proxmox:\n%s\n" "$4" "$rules"'
+}
+
 # ---- More that a check can look at ----
 
 # Usage: count_lines FILE TEXT. The number of lines with TEXT in it.
@@ -313,6 +326,7 @@ accents: fine" "$(cat "$runs/characters/output")"
 
 #@ create-user
 reset_system
+fake_sudo_rules
 sudo_rule="$test_folder/root/etc/sudoers.d/90-new"
 mkdir -p "$test_folder/root/home/new"
 test_case "create user"
@@ -323,11 +337,167 @@ check first "a sudo rule without a password" file_has "$sudo_rule" "NOPASSWD: AL
 check first "the key step runs as the new user" called_like "runuser -u new"
 check first "without --full-name, the name of the account stays" not called_like "^usermod -c"
 
-test_case "again: no double keys, sudo asks"
-run_script again create-user.sh --user new --add-user-public-ssh-keys ubuntu
+test_case "again: no double keys, sudo without a password stays"
+run_script again create-user.sh --user new --add-user-public-ssh-keys ubuntu --defaults
 check again "exit code 0" has_exit_code 0
 check again "still 2 keys" equals 2 "$(grep -c . "$new_user_keys")"
-check again "the sudo rule now asks for a password" not file_has "$sudo_rule" NOPASSWD
+check again "the sudo rule still asks for no password" file_has "$sudo_rule" "NOPASSWD: ALL"
+check again "one line says that it stays" shows_times 1 "without a password now, and that stays"
+answer_script only-enter create-user.sh '|||' --user new
+check only-enter "questions with only Enter: exit code 0" has_exit_code 0
+check only-enter "questions with only Enter: yes is the default" shows "use sudo without a password? (Y/n)"
+check only-enter "questions with only Enter: the rule stays" file_has "$sudo_rule" "NOPASSWD: ALL"
+
+test_case "sudo without a password goes only with a clear no"
+fake passwd 'echo "$2 L x"'
+run_script both create-user.sh --user new --passwordless-sudo --no-passwordless-sudo
+check both "both options: exit code 1" has_exit_code 1
+check both "both options: an error" shows "ERROR.*cannot be used together"
+run_script option create-user.sh --user new --no-passwordless-sudo
+check option "the option: exit code 0" has_exit_code 0
+check option "the option: the rule asks for a password" not file_has "$sudo_rule" NOPASSWD
+check option "the option: it says so" shows "SUCCESS.*Sudo asks 'new' for a password again"
+check option "the option: a warning, as the user has no password" shows "WARN.*has no password, so sudo will not work yet"
+fake passwd 'echo "$2 P x"'
+rm -f "$sudo_rule"
+echo "new ALL=(ALL:ALL) NOPASSWD: ALL" > "$sudo_rule"
+answer_script answer create-user.sh '||n' --user new
+check answer "the answer no: exit code 0" has_exit_code 0
+check answer "the answer no: the rule asks for a password" not file_has "$sudo_rule" NOPASSWD
+
+#@ create-user
+# In the order of the names, 90-admin comes before the file of the image, and 90-new after it.
+reset_system
+fake_sudo_rules
+rules_folder="$test_folder/root/etc/sudoers.d"
+image_rules="$rules_folder/90-cloud-init-users"
+printf '%s ALL=(ALL) NOPASSWD: ALL\n' new admin > "$image_rules"
+cp "$image_rules" "$test_folder/image-rules-before"
+test_case "sudo without a password from a cloud image: a first run keeps it"
+run_script image create-user.sh --user new --defaults
+check image "exit code 0" has_exit_code 0
+check image "one line says that it stays" shows_times 1 "without a password now, and that stays"
+check image "the rule of the script asks for no password" file_has "$rules_folder/90-new" "NOPASSWD: ALL"
+rm -f "$rules_folder/90-new"
+answer_script image-questions create-user.sh '|||' --user new
+check image-questions "questions: yes is the default" shows "use sudo without a password? (Y/n)"
+
+test_case "sudo without a password from a cloud image: a clear no is only called done when it is"
+fake passwd 'echo "$2 L x"'
+run_script image-no create-user.sh --user new --no-passwordless-sudo
+check image-no "a rule that comes last: it says that sudo asks again" shows "SUCCESS.*Sudo asks 'new' for a password again"
+check image-no "a rule that comes last: a warning, as the user has no password" shows "WARN.*has no password, so sudo will not work"
+run_script image-wins create-user.sh --user admin --no-passwordless-sudo
+check image-wins "the image's rule comes last: exit code 0" has_exit_code 0
+check image-wins "the image's rule comes last: a warning" shows_times 1 "WARN.*'admin' can still use sudo without a password"
+check image-wins "the image's rule comes last: no line that says sudo asks again" not shows "for a password again"
+check image-wins "the image's rule comes last: no warning that sudo will not work" not shows "sudo will not work"
+check none "the file of the image is unchanged" cmp "$test_folder/image-rules-before" "$image_rules"
+run_script again create-user.sh --user new --defaults
+check again "a second run after a no: sudo still asks" not file_has "$rules_folder/90-new" NOPASSWD
+
+test_case "sudo without a password: a yes is only called done when it is"
+echo "%trusted ALL=(ALL) ALL" > "$rules_folder/95-later"
+run_script later-rule create-user.sh --user new --passwordless-sudo
+check later-rule "a later rule asks: exit code 0" has_exit_code 0
+check later-rule "a later rule asks: a warning" shows_times 1 "WARN.*Sudo still asks 'new' for a password"
+check later-rule "a later rule asks: no claim that it works" not shows "SUCCESS.*can use sudo without a password"
+check later-rule "a later rule asks: a warning, as the user has no password" shows "WARN.*has no password, so sudo will not work"
+
+# Each rule is the only one, so this needs only the function. Without a rule, sudo itself fails.
+test_case "sudo without a password: only a rule for every command counts"
+rm -f "$rules_folder"/*
+run_function rules create-user.sh '
+    look_at() {
+        [ -z "$2" ] || echo "$2" > "$TEST_FOLDER/root/etc/sudoers.d/50-rule"
+        if sudo_is_free "${3-new}"; then echo "$1: free"; else echo "$1: asks"; fi
+    }
+    look_at "no rule" ""
+    look_at group "%trusted ALL=(ALL : ALL) NOPASSWD: ALL"
+    look_at "more tags" "new ALL=(root) SETENV: NOPASSWD: ALL"
+    look_at "an option before the tag" "new ALL=(ALL : ALL) CWD=* NOPASSWD: ALL"
+    look_at "a Defaults line" "Defaults:new !authenticate
+new ALL=(ALL : ALL) ALL"
+    look_at "a Defaults line, undone" "Defaults !authenticate
+Defaults:new authenticate
+new ALL=(ALL : ALL) ALL"
+    look_at "new user" "%trusted ALL=(ALL) NOPASSWD: ALL" nobody2
+    look_at "with a password" "%trusted ALL=(ALL : ALL) ALL"
+    look_at "one command" "new ALL=(ALL) NOPASSWD: /usr/bin/apt"
+    look_at "one command, and all with a password" "new ALL=(ALL) NOPASSWD: /usr/bin/apt, PASSWD: ALL"
+    look_at "not as root" "new ALL=(ubuntu) NOPASSWD: ALL"'
+check rules "a group, more tags, an option and a Defaults line count, one command, another user and a new user do not" \
+    equals "no rule: asks
+group: free
+more tags: free
+an option before the tag: free
+a Defaults line: free
+a Defaults line, undone: asks
+new user: asks
+with a password: asks
+one command: asks
+one command, and all with a password: asks
+not as root: asks" "$(cat "$runs/rules/output")"
+own_fakes
+rm -f "$test_folder/bin/sudo"
+run_script no-sudo create-user.sh --user new --defaults
+check no-sudo "without sudo: exit code 0" has_exit_code 0
+check no-sudo "without sudo: no error on the screen" not shows "sudo: .*not found\|ERROR"
+check no-sudo "without sudo: the rule asks for a password" not file_has "$rules_folder/90-new" NOPASSWD
+
+#@ create-user
+reset_system
+root_keys="$test_folder/root/home/root/.ssh/authorized_keys"
+mkdir -p "${root_keys%/*}"
+command_key="no-pty,command=\"echo 'Please log in as ubuntu'\" $public_key"
+test_case "keys that only run a command are not copied"
+echo "$command_key" > "$root_keys"
+# Some systems ignore this file, so its key must not be copied to one that every system reads.
+make_key old-key
+cp "$test_folder/old-key.pub" "${root_keys}2"
+run_script no-key-left create-user.sh --user new --add-user-public-ssh-keys root
+check no-key-left "no other key: exit code 1" has_exit_code 1
+check no-key-left "no other key: an error" \
+    shows "ERROR.*'root' has no SSH key that opens a login.*command, has an end date or is of the old type ssh-dss"
+check no-key-left "no other key: no system command is called" not called_like .
+answer_script not-offered create-user.sh '|||' --user me
+check not-offered "no other key: root is not offered, so ubuntu is the only one" shows "Lets in whoever logs in as 'ubuntu'"
+make_key second-key
+cat "$test_folder/second-key.pub" >> "$root_keys"
+run_script copied create-user.sh --user new --add-user-public-ssh-keys root
+check copied "a normal key too: exit code 0" has_exit_code 0
+check copied "a normal key too: it is the only one that is copied, without the one in authorized_keys2" \
+    equals "$(cat "$test_folder/second-key.pub")" "$(cat "$new_user_keys")"
+check copied "a warning about the 1 other key" \
+    shows "WARN.*Left out '1' keys of 'root' that only run a command, have an end date or are of the old type ssh-dss"
+printf '# only a comment\n%s\n' "$command_key" > "$new_user_keys"
+run_script no-login-key create-user.sh --user new
+check no-login-key "a user with only such a key gets the warning" shows "WARN.*'new' has no SSH key that opens a login yet"
+# This key is the one in $command_key, which is not a login.
+run_function root-note create-user.sh 'private_keys_check "$TEST_FOLDER/hostkey"; private_keys_check "$TEST_FOLDER/second-key"'
+check root-note "only the key that opens a login has the warning about root" \
+    equals "$test_folder/second-key" "$(sed -n "s/.*WARN.* '\(.*\)' can log in to .* as root.*/\1/p" "$runs/root-note/output")"
+
+#@ create-user
+reset_system
+own_fakes
+fake getent '
+    case $* in
+        passwd) printf "%s\n" root:x:0:0 www-data:x:33:33 nobody:x:65534:65534 me:x:1000:1000 ;;
+        group) printf "%s\n" sudo:x:27: me:x:1000: ;;
+        *) echo "$2:x:1000:1000::$TEST_FOLDER/root/home/$2:/bin/sh" ;;
+    esac'
+test_case "create user refuses names of the system"
+run_script system-user create-user.sh --user www-data
+check system-user "exit code 1" has_exit_code 1
+check system-user "an error" shows "ERROR.*The system itself uses the name 'www-data'"
+check system-user "no system command is called" not called_like .
+run_function names create-user.sh 'for name in sudo nobody me new; do echo "$name: <$(check_new_user "$name")>"; done'
+check names "a system group and nobody are refused, a person and a new name are not" \
+    equals "sudo: <The system itself uses the name 'sudo'. Choose another.>
+nobody: <The system itself uses the name 'nobody'. Choose another.>
+me: <>
+new: <>" "$(cat "$runs/names/output")"
 
 #@ base-system
 # One tool is not in the package source of any of these systems. The fakes also print what they got, for the state file.
@@ -358,11 +528,10 @@ check apt "a full upgrade runs" called_like "full-upgrade"
 check apt "time sync is on" called_like "set-ntp true"
 
 test_case "state: command and its output copied"
-apt_update="-o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold update"
 for file_name in output state_file; do
     check apt "$file_name: the text of apt-get is right below the command" \
-        equals "[RUN] [base-system] env DEBIAN_FRONTEND=noninteractive apt-get $apt_update
-apt-get said $apt_update" "$(grep -B1 "^apt-get said .* update$" "$runs/apt/$file_name" | sed "s/^\[[^]]*UTC\] //")"
+        equals "[RUN] [base-system] env DEBIAN_FRONTEND=noninteractive LC_ALL=C apt-get update
+apt-get said update" "$(grep -B1 "^apt-get said update$" "$runs/apt/$file_name" | sed "s/^\[[^]]*UTC\] //")"
 done
 check apt "the text of an install is in the state file" state_file_has "^apt-get said .* install -y "
 
@@ -727,6 +896,7 @@ check no-end-line "the line below the start line stays" file_has "$bashrc" "keep
 
 #@ shell-profile
 use_system rocky dnf
+fake id 'case "$*" in -u) echo 1000 ;; -un) echo me ;; esac'
 fake sudo '
     echo "sudo $*" >> "$TEST_FOLDER/calls"
     case "$*" in *autosuggestions*) exit 1 ;; esac'
@@ -870,6 +1040,45 @@ check open-to-all "a folder others can change: the reason" \
     shows "\[ERROR\] \[core\] Root does not write state files to .*Other users can change "
 check open-to-all "a folder others can change: nothing is written as another user" not called_like setpriv
 check open-to-all "a folder others can change: UFW is not called" not called_like "^ufw "
+
+#@ common
+# The list is locked as long as flag.locked has a line, and each try takes one away.
+reset_system
+fake apt-get '
+    echo "apt-get $*" >> "$TEST_FOLDER/calls"
+    echo "apt-get said $*"
+    [ "$1" = update ] || exit 0
+    if [ -s "$TEST_FOLDER/flag.locked" ]; then
+        sed 1d "$TEST_FOLDER/flag.locked" > "$TEST_FOLDER/fewer"
+        cat "$TEST_FOLDER/fewer" > "$TEST_FOLDER/flag.locked"
+        echo "E: Could not get lock /var/lib/apt/lists/lock. It is held by process 7 (apt-get)" >&2
+        exit 100
+    fi
+    [ ! -f "$TEST_FOLDER/flag.no-network" ] || { echo "E: Some index files failed to download" >&2; exit 100; }'
+install_one='verbose=1; sleep() { :; }; install_packages one; echo "The script goes on."'
+
+test_case "packages: another program holds the lock of the list"
+printf '%s\n' 1 2 3 4 5 > "$test_folder/flag.locked"
+run_function short-lock shared/common.sh "$install_one"
+check short-lock "exit code 0" has_exit_code 0
+check short-lock "the list is updated with the sixth try, and then the package is installed" \
+    equals "6 apt-get update,1 apt-get -o DPkg::Lock::Timeout=120 install -y one" \
+    "$(uniq -c "$runs/short-lock/calls" | sed 's/^ *//' | paste -sd , -)"
+check short-lock "one line says that it waits" shows_times 1 "INFO.*Another program uses apt now"
+check short-lock "the errors of the tries are debug lines" shows_times 5 "DEBUG.*Could not get lock"
+printf '%s\n' 1 2 3 4 5 6 7 > "$test_folder/flag.locked"
+run_function long-lock shared/common.sh "$install_one"
+check long-lock "a lock that stays: exit code 1" has_exit_code 1
+check long-lock "a lock that stays: an error after 6 tries" shows "ERROR.*still uses apt after '6' tries"
+check long-lock "a lock that stays: nothing is installed" not called_like install
+
+test_case "packages: any other error stops at once"
+: > "$test_folder/flag.locked"
+touch "$test_folder/flag.no-network"
+run_function no-network shared/common.sh "$install_one"
+check no-network "the exit code of apt" has_exit_code 100
+check no-network "one try, and nothing is installed" equals "apt-get update" "$(cat "$runs/no-network/calls")"
+check no-network "the error of apt is shown" shows "^E: Some index files failed to download$"
 
 #@ common
 reset_system
@@ -1206,6 +1415,47 @@ check private-key "an error about a private key" shows "ERROR.*private key"
 check private-key "the key file is unchanged" equals "$expected_keys" "$(cat "$new_user_keys")"
 check none "the private key is not in the output or a state file" shown_nowhere "$test_folder/second-key" "$runs" "$state_folder"
 
+#@ keys create-user
+reset_system
+make_key first-key ed25519 "me at work"
+make_key second-key
+test_case "public keys from a file: cleaned and tested like keys from the web"
+{
+    printf '\357\273\277'
+    sed $'s/$/\r/' "$test_folder/first-key.pub"
+    printf '# keys\r\nssh-ed25519 AAAAbad x\r\n'
+    echo "from=\"10.0.0.1\" $(cat "$test_folder/second-key.pub")"
+} > "$test_folder/windows-file.pub"
+echo "from=\"10.0.0.1\" $public_key" > "$test_folder/only-options"
+echo '# nothing' > "$test_folder/only-comments"
+run_function read-file create-user.sh '
+    public_keys_read_file "$TEST_FOLDER/windows-file.pub"
+    keys_show
+    echo "Keys: <$fetched> Number: <$fetched_count> Problem: <$problem>"'
+check read-file "only the whole plain key is left, without the mark and the carriage return, and with its own comment" \
+    shows "^Keys: <$(plain_key first-key) me at work> Number: <1> Problem: <>$"
+check read-file "a warning about the 2 other lines" shows "WARN.*Left out '2' lines from '$test_folder/windows-file.pub'"
+run_function bad-files create-user.sh '
+    for file_name in only-options only-comments second-key missing; do
+        public_keys_read_file "$TEST_FOLDER/$file_name"
+        echo "$file_name: <$fetched> $problem"
+    done'
+check bad-files "only a key with options" shows "^only-options: <> .* has no plain SSH public keys"
+check bad-files "only comments" shows "^only-comments: <> .* has no SSH public keys"
+check bad-files "a private key" shows "^second-key: <> There is a private key in"
+check bad-files "no such file" shows "^missing: <> .* does not exist"
+
+test_case "keys of a GitHub account: Enter takes the default only the first time"
+echo "$public_key" > "$test_folder/github"
+answer_function default-name create-user.sh '|n|' '
+    ask_keys github_fetch "GitHub name or address" check_github octocat
+    echo "Account: <$github>"'
+check default-name "exit code 0" has_exit_code 0
+check default-name "the first question has the default" shows "GitHub name or address \[octocat\]"
+check default-name "its keys are offered" shows "Add this SSH key from 'github.com/octocat'?"
+check default-name "after a no, an empty answer means none" shows "GitHub name or address\. Leave empty for none"
+check default-name "no account is chosen" shows "^Account: <>$"
+
 #@ create-user add-keys
 make_source_keys
 check_shared_key GitHub URL
@@ -1318,6 +1568,7 @@ check again "exit code 0" has_exit_code 0
 check again "the files and their times are the same" equals "$files_before" "$(ls -l "$ssh_folder")"
 
 test_case "private key: another key is kept, a public key is refused"
+fake_sudo_rules
 run_script other-key create-user.sh --user me --add-private-ssh-key "$test_folder/other-key" --passwordless-sudo
 check other-key "another key under that name: exit code 1" has_exit_code 1
 check other-key "another key under that name: 1 error" shows_times 1 "ERROR.*not the same key"
@@ -1398,13 +1649,17 @@ check numbered-list "a key is shown with its own public key, not the one of its 
     shows " key3  $ssh_folder/one  *ssh-ed25519 $short_key_of_one"
 check numbered-list "with only Enter no key is chosen" shows "^Chosen: <>$"
 
-# First own and one, which have the same type. Then own, work and the row for a file, with one that is no key and one that is.
+# First own and one, which have the same type. Then own, work and the row for a file, with one that is no key and one that is. The user
+# ubuntu gets the keys and has one already, which is not in the list.
 test_case "private key list: chosen and copied"
+new_key_folder="$test_folder/root/home/ubuntu/.ssh"
+make_key root/home/ubuntu/.ssh/has-already
 same_type_rows=$' \e[B\e[B '
 other_rows=$' \e[B \e[B\e[B\e[B '
 PTY_COLUMNS=400 answer_script arrow-keys create-user.sh \
-    "|y|$same_type_rows|$other_rows|$test_folder/not-a-key|$test_folder/ec-key|" --user me
+    "|y|$same_type_rows|$other_rows|$test_folder/not-a-key|$test_folder/ec-key|" --user ubuntu
 check arrow-keys "exit code 0" has_exit_code 0
+check arrow-keys "the user's own key is not in the list" not shows "\] key[0-9].*/has-already"
 check arrow-keys "root's login key starts unticked" shows "> \[ \] key1 "
 # The list goes 8 lines up: the header, four keys, one for the file and two of help.
 check arrow-keys "the list is redrawn in full" shows "$escape\[8A$escape\[8M        Key   File  *Public key$"
@@ -1415,11 +1670,11 @@ check arrow-keys "two of one type are asked again" \
 check arrow-keys "a file that is no key is asked again" shows "ERROR.*$test_folder/not-a-key' is not a private SSH key"
 check arrow-keys "one warning for root's login key" \
     shows_times 1 "WARN.*$root_ssh_folder/own' can log in to this machine ('proxmox') as root"
-check arrow-keys "the first key is copied" cmp "$root_ssh_folder/own" "$ssh_folder/id_ed25519"
-check arrow-keys "the second key is copied" cmp "$root_ssh_folder/work" "$ssh_folder/id_rsa"
-check arrow-keys "the key of the file is copied" cmp "$test_folder/ec-key" "$ssh_folder/id_ecdsa"
+check arrow-keys "the first key is copied" cmp "$root_ssh_folder/own" "$new_key_folder/id_ed25519"
+check arrow-keys "the second key is copied" cmp "$root_ssh_folder/work" "$new_key_folder/id_rsa"
+check arrow-keys "the key of the file is copied" cmp "$test_folder/ec-key" "$new_key_folder/id_ecdsa"
 for key_name in id_ed25519 id_rsa id_ecdsa; do
-    check arrow-keys "mode 0600 for $key_name" equals 0600 "$(file_mode "$ssh_folder/$key_name")"
+    check arrow-keys "mode 0600 for $key_name" equals 0600 "$(file_mode "$new_key_folder/$key_name")"
 done
 check none "no line of a private key is in the output or a state file" \
     shown_nowhere "$test_folder/private-lines" "$runs" "$state_folder"

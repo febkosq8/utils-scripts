@@ -2,7 +2,7 @@
 # Reads SSH keys and names from GitHub, the web and this machine. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.9.1
+# Version: 1.10.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Usage: github_name VALUE. Prints the account name in a name or github.com address, or nothing if it is neither.
@@ -232,8 +232,39 @@ keys_fetch() {
     rm -rf "$fetch_dir"
 }
 
-# Keeps only plain public keys from the answer, without options or comments.
+# Usage: public_keys_read_file FILE. Reads the public SSH keys in a file on this machine, for keys_show, with the same cleaning and test as
+# keys from the web. The keys go into $fetched and their number into $fetched_count, and each keeps its comment. If it fails, $fetched
+# stays empty and $problem says why. A check runs in a shell of its own, so there it can set say_off=1 first, to keep out debug lines.
+public_keys_read_file() {
+    fetched='' problem=''
+    fetch_site=$1 fetch_name=$1
+    if [ ! -f "$1" ]; then
+        problem="'$1' does not exist or is not a file. Give the full path of a file on $this_machine."
+        return 0
+    elif ! command -v ssh-keygen >/dev/null 2>&1; then
+        problem="Reading the keys in '$1' needs ssh-keygen. Install it first."
+        return 0
+    fi
+    fetch_dir=$(mktemp -d)
+    if ! (head -c 65537 <"$1" >"$fetch_dir/answer") 2>/dev/null; then
+        problem="Could not read '$1'."
+    elif [ "$(wc -c <"$fetch_dir/answer")" -gt 65536 ]; then
+        problem="'$1' is over 64 KB. That is too big for a list of public SSH keys."
+    else
+        keys_read own_comments
+        case $fetch_kind in
+            private) problem="There is a private key in '$1'. Give the file with the public key. Its name often ends in .pub." ;;
+            odd) problem="'$1' has no plain SSH public keys. A key with options in front of it, such as from=, does not count." ;;
+            none) problem="'$1' has no SSH public keys." ;;
+        esac
+    fi
+    rm -rf "$fetch_dir"
+}
+
+# Usage: keys_read [own_comments]. Keeps only plain public keys from the answer, without options. The comment of a key becomes the name of
+# its source, or stays with own_comments. If it fails, $problem says why and $fetch_kind is private, odd or none.
 keys_read() {
+    fetch_kind=
     if [ "$(wc -c <"$fetch_dir/answer")" -gt 65536 ]; then
         problem="'$fetch_site' sent too much to be a list of keys."
         return 0
@@ -241,31 +272,33 @@ keys_read() {
     # Files made on Windows can start with a byte order mark, and end their lines with a carriage return.
     LC_ALL=C tr -d '\r' <"$fetch_dir/answer" | LC_ALL=C sed "1s/^$(printf '\357\273\277')//" >"$fetch_dir/lines"
     if LC_ALL=C grep -Eq 'BEGIN .*PRIVATE KEY|PRIVATE KEY FILE FORMAT|^PuTTY-User-Key-File' "$fetch_dir/lines"; then
+        fetch_kind=private
         problem="There is a private key in '$fetch_name'. Nothing from it was used. Others may have read that key, so stop using it, and give the address of the public key."
         return 0
     fi
     : >"$fetch_dir/keys"
     fetch_bad=0
     fetch_prints=
-    while read -r type key _ || [ -n "$type" ]; do
+    while read -r type key comment || [ -n "$type" ]; do
         case $type in
             ''|'#'*) continue ;;
             ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com) ;;
             *) key= ;;
         esac
         case $key in ''|*[!A-Za-z0-9+/=]*) fetch_bad=$((fetch_bad + 1)); continue ;; esac
-        printf '%s %s %s\n' "$type" "$key" "$fetch_name" >"$fetch_dir/key"
+        [ -n "${1-}" ] && [ -n "$comment" ] || comment=$fetch_name
+        printf '%s %s %s\n' "$type" "$key" "$comment" >"$fetch_dir/key"
         if ! print=$(ssh-keygen -l -f "$fetch_dir/key" 2>/dev/null </dev/null); then
             fetch_bad=$((fetch_bad + 1))
-        elif ! grep -Fxq -f "$fetch_dir/key" "$fetch_dir/keys"; then
+        elif ! grep -Fq -e "$type $key " "$fetch_dir/keys"; then
             cat "$fetch_dir/key" >>"$fetch_dir/keys"
             fetch_prints="$fetch_prints$(printf '%s\n' "$print" | awk '{ printf "  %-22s %s", type, $2 }' type="$type")
 "
         fi
     done <"$fetch_dir/lines"
     if [ ! -s "$fetch_dir/keys" ]; then
-        problem="'$fetch_site' gave an answer that is not keys."
-        [ "$fetch_bad" -gt 0 ] || problem="'$fetch_name' has no SSH keys."
+        fetch_kind=odd problem="'$fetch_site' gave an answer that is not keys."
+        [ "$fetch_bad" -gt 0 ] || fetch_kind=none problem="'$fetch_name' has no SSH keys."
         return 0
     fi
     fetched=$(cat "$fetch_dir/keys")
@@ -273,14 +306,16 @@ keys_read() {
     debug "Different SSH keys that can be used: '$fetched_count'. Lines left out: '$fetch_bad'."
 }
 
-# Usage: ask_keys FETCH QUESTION CHECK. FETCH is github_fetch or url_fetch. Asks until the keys are read and agreed to.
-# An empty answer adds none.
+# Usage: ask_keys FETCH QUESTION CHECK [DEFAULT]. FETCH is github_fetch or url_fetch. Asks until the keys are read and agreed to.
+# An empty answer adds none. With a DEFAULT, Enter takes that instead, but only the first time.
 ask_keys() {
+    keys_default=${4-}
     while :; do
         # Without a value, this forgets the keys that were read but not agreed to.
         "$1" ''
         back_mark=$back_done
-        ask "$2. Leave empty for none" '' "$3"
+        if [ -n "$keys_default" ]; then ask "$2" "$keys_default" "$3"; else ask "$2. Leave empty for none" '' "$3"; fi
+        keys_default=
         [ -n "$answer" ] || return 0
         "$1" "$answer"
         if [ -n "$problem" ]; then
@@ -300,6 +335,20 @@ ask_keys_add() {
         ask_yes "Add this SSH key from '$fetch_name'?" n
     else
         ask_yes "Add these '$fetched_count' SSH keys from '$fetch_name'?" n
+    fi
+}
+
+# Checks the name of a user to create or update. docker.sh and remote-desktop.sh have a check_user with other rules.
+check_new_user() {
+    if [ -z "$1" ]; then
+        echo "Give the user to create, such as alex.$(can_ask || echo ' The option is --user <userName>.')"
+    elif [ "$1" = root ]; then
+        echo "Choose a user other than root."
+    elif ! printf '%s\n' "$1" | grep -Eq '^[a-z_][a-z0-9_-]{0,31}$'; then
+        printf "Not a valid user name: '%s'. Use up to 32 lowercase letters, digits, - and _, starting with a letter.\n" "$1"
+    # Such as games and sudo. A person cannot use those. Proxmox and Ubuntu both come from Debian, so they share these names.
+    elif { getent passwd; getent group; } | awk -F: -v name="$1" '$1 == name && ($3 < 1000 || $3 >= 60000) { found = 1 } END { exit !found }'; then
+        printf "The system itself uses the name '%s'. Choose another.\n" "$1"
     fi
 }
 
@@ -408,22 +457,20 @@ EOF
 }
 
 # Usage: root_login_key FILE DIR. DIR is what private_key_read made of FILE. Prints yes when the key can log in to this
-# machine as root, or unknown when a passphrase hides that. ssh-keygen also reads lines with options, such as from=.
+# machine as root, or unknown when a passphrase hides that. ssh-keygen also reads lines with options, such as from=. A key that only
+# runs a command does not count.
 root_login_key() {
     key_sum=$(awk '{ print $2 }' "$2/print")
     key_known=$key_sum
     # This FILE.pub could belong to another key. So it can only show that root is at risk, not that root is safe.
     [ -n "$key_sum" ] || [ ! -f "$1.pub" ] || key_sum=$(ssh-keygen -l -f "$1.pub" 2>/dev/null </dev/null | awk '{ print $2; exit }')
     [ -n "$key_sum" ] || { echo unknown; return 0; }
-    # On Proxmox the first one is a link to a file that the whole cluster shares.
-    for root_keys in "$(home_of root)/.ssh/authorized_keys" "$(home_of root)/.ssh/authorized_keys2"; do
-        [ -f "$root_keys" ] || continue
-        if ssh-keygen -l -f "$root_keys" 2>/dev/null </dev/null | awk '{ print $2 }' | grep -Fxq -e "$key_sum"; then
-            echo yes
-            return 0
-        fi
-    done
-    [ -n "$key_known" ] || echo unknown
+    # On Proxmox, authorized_keys is a link to a file that the whole cluster shares.
+    if login_key_lines root | ssh-keygen -l -f - 2>/dev/null | awk '{ print $2 }' | grep -Fxq -e "$key_sum"; then
+        echo yes
+    elif [ -z "$key_known" ]; then
+        echo unknown
+    fi
 }
 
 # Usage: private_keys_look PATHS. Prints what is wrong with the keys and fails, or prints what the user should know.
@@ -459,13 +506,13 @@ private_keys_check() {
     fi
 }
 
-# Usage: private_keys_find [USER]. Looks for private keys in the ~/.ssh of USER, or else of root and each login user. Prints the path,
-# the public key and a note of each key, with tabs between them. It needs a shell of its own too.
+# Looks for private keys in the ~/.ssh of root and each login user. Prints the path, the public key and a note of each key, with tabs
+# between them. It needs a shell of its own too.
 private_keys_find() {
     key_dir=$(mktemp -d)
     trap 'rm -rf "$key_dir"' 0
     trap_signals
-    for key_user in ${1:-root $(login_users | grep -vx root)}; do
+    for key_user in root $(login_users | grep -vx root); do
         key_home=$(home_of "$key_user")
         # A link could lead to the keys of someone else.
         [ -n "$key_home" ] && [ ! -L "$key_home/.ssh" ] || continue
@@ -495,38 +542,44 @@ private_keys_find() {
     done
 }
 
+# Sets $keys_found to what private_keys_find prints. It looks only once, as a question can come again. A key that is gone by the time
+# it is chosen gives an error then, and the path of a new one can be typed.
+private_keys_find_once() {
+    [ -z "${keys_found+set}" ] || return 0
+    log "Looking for private SSH keys of the users on $this_machine."
+    busy_start 'Looking for keys...'
+    keys_found=$(private_keys_find)
+    busy_stop
+    debug "Looked in the .ssh folders of 'root' and $(quoted "$(login_users | grep -vx root)"), without links and .pub files."
+    debug "Private SSH keys found: $(quoted "$(printf '%s\n' "$keys_found" | cut -f 1)")."
+}
+
 private_keys_none() {
     log "Found no private SSH key to choose from."
 }
 
-# Usage: ask_private_keys USER. Asks which private keys USER gets. Their paths go into $private_keys, one per line.
+# Usage: ask_private_keys USER [FOLDER]. Asks which private keys USER gets. Their paths go into $private_keys, one per line. FOLDER is the
+# ~/.ssh of USER on this machine. The keys in it are left out, as USER has them already. A user in a container has no folder here.
 ask_private_keys() {
     ask_yes "Copy private SSH keys from $this_machine to '$1'?" n
     [ "$answer" -eq 1 ] || return 0
-    # With a way back, this can come again.
-    if [ -z "${keys_found+set}" ]; then
-        log "Looking for private SSH keys of the users on $this_machine."
-        busy_start 'Looking for keys...'
-        keys_found=$(private_keys_find)
-        busy_stop
-        debug "Looked in the .ssh folders of 'root' and $(quoted "$(login_users | grep -vx root)"), without links and .pub files."
-        debug "Private SSH keys found: $(quoted "$(printf '%s\n' "$keys_found" | cut -f 1)")."
-    fi
-    [ -n "$keys_found" ] || private_keys_none
+    private_keys_find_once
+    keys_offered=$(printf '%s\n' "$keys_found" | own_folder="${2:+$2/}" awk 'ENVIRON["own_folder"] == "" || index($0, ENVIRON["own_folder"]) != 1')
+    [ -n "$keys_offered" ] || private_keys_none
     while :; do
         private_keys=
         answer='file'
-        if [ -n "$keys_found" ]; then
-            table_rows 'Key|File|Public key' "$(printf '%s\n' "$keys_found" | awk -F '\t' '{ print "key" NR "\t" $1 ($3 == "" ? "" : " (" $3 ")") "\t" $2 }')
+        if [ -n "$keys_offered" ]; then
+            table_rows 'Key|File|Public key' "$(printf '%s\n' "$keys_offered" | awk -F '\t' '{ print "key" NR "\t" $1 ($3 == "" ? "" : " (" $3 ")") "\t" $2 }')
 file	Another file	-"
             tick "Private SSH keys to copy to '$1', one of each type" '' "$table_body" check_anything "$table_head"
         fi
         for key_choice in $answer; do
             if [ "$key_choice" = file ]; then
-                [ -n "$keys_found" ] || ask_show=private_keys_none
+                [ -n "$keys_offered" ] || ask_show=private_keys_none
                 ask "Private SSH key file. Leave empty for none" '' check_private_key
             else
-                answer=$(printf '%s\n' "$keys_found" | cut -f 1 | sed -n "${key_choice#key}p")
+                answer=$(printf '%s\n' "$keys_offered" | cut -f 1 | sed -n "${key_choice#key}p")
             fi
             [ -z "$answer" ] || private_keys="$private_keys${private_keys:+
 }$answer"

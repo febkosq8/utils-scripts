@@ -283,8 +283,13 @@ rm "$todo_starter"
 # Two steps are skipped, and the restart after the update fails. Nothing is left for a to-do script.
 reset_system
 use_proxmox
-touch "$test_folder/flag.restart-needed" "$test_folder/flag.no-restart"
+touch "$test_folder/flag.restart-needed" "$test_folder/flag.no-restart" "$test_folder/flag.no-zone"
 run_script failed-restart ubuntu-container.sh --defaults $required_options --skip firewall --skip shell-profile
+
+test_case "container: a time zone that only the host knows"
+check failed-restart "base-system does not get it" called_like "base-system.sh --defaults$"
+check failed-restart "one line says so" shows_times 1 "WARN.*does not know the time zone 'Europe/London'"
+check failed-restart "the note does not have it" has_note_row "Time zone: unchanged"
 
 test_case "container stages"
 check failed-restart "all stages and steps in order, with only the steps that run in the count" equals "1 of 7: Checks
@@ -558,7 +563,8 @@ reset_system
 use_proxmox
 mkdir "$test_folder/key folder"
 key_file="$test_folder/key folder/it's.pub"
-cp "$test_folder/hostkey.pub" "$key_file"
+# As a program on Windows saves it: a byte order mark, and a carriage return at the end.
+printf '\357\273\277%s\r\n' "$(cat "$test_folder/hostkey.pub")" > "$key_file"
 run_script odd-names ubuntu-container.sh --defaults --user me --add-file-public-ssh-keys "$key_file" \
     --git-name "O'Neil \`B\` \$X 5%41" --git-email a@b.c --docker --pm2 --skip fail2ban --ssh-port 2222 --passwordless-sudo \
     --ssh-allow-root-login --ssh-allow-password-login --auto-updates-reboot-after 30 --state-dir "$test_folder/state <&s"
@@ -650,6 +656,9 @@ check odd-names "exactly the options of this run" equals "<--defaults>
 <--state-dir> <$test_folder/state <&s>" \
     "$(note_options odd-names | awk 'NR > 1 { printf "%s", (/^<--/ ? "\n" : " ") } { printf "%s", $0 }')"
 
+test_case "container: a key file from Windows"
+check odd-names "the container gets the clean key" cmp "$test_folder/hostkey.pub" "$test_folder/container-keys"
+
 test_case "container login flags: passed on and shown"
 check odd-names "harden-ssh gets both flags" \
     called_like "harden-ssh.sh --defaults --ssh-port 2222 --user me --ssh-allow-root-login --ssh-allow-password-login --state-dir "
@@ -713,7 +722,8 @@ run_function bad-values ubuntu-container.sh '
     (check_minutes 0)
     (check_version abc)
     (check_interfaces tailscale0)
-    (check_user sudo)
+    (check_new_user sudo)
+    (host_timezone=Etc/Host; check_timezone Etc/Host; check_timezone Etc/Other)
     skip= key_file= github= url= add_febkosq8_ssh_keys=1 allow_root=1
     (check_sources "")'
 check bad-values "a port that is 0" shows "^Not a port: '0'"
@@ -723,4 +733,6 @@ check bad-values "no minutes" shows "^Not a number of minutes: '0'"
 check bad-values "a Node.js version that is a word" shows "^Not a Node.js version: 'abc'"
 check bad-values "a firewall that closes SSH on the main network" shows "^SSH must stay open on the main network"
 check bad-values "a user name of the system" shows "^The system itself uses the name 'sudo'"
+check bad-values "a time zone that is not in the list" shows "Etc/Other"
+check bad-values "the zone of the host is fine without being in the list" not shows "Etc/Host"
 check bad-values "root logins when root gets no key" shows "^With --ssh-allow-root-login, root needs an SSH key"

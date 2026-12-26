@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.2'
+version='1.6.3'
 title='Docker setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Docker, starts it, and can let a user run it without sudo.'
@@ -125,11 +125,13 @@ main() {
         run pacman -S --needed --noconfirm docker docker-buildx docker-compose </dev/null
     elif grep -Eq '^ID="?kali"?$' /etc/os-release; then
         debug "OS: Kali. Using its own docker.io package."
-        run env DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
-        run env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y docker.io docker-compose </dev/null
+        install_packages docker.io docker-compose
     else
         debug "Using the installer from get.docker.com."
         run curl -fsSL https://get.docker.com -o "$work_dir/get-docker.sh" || fail "Could not download the Docker installer."
+        # shortcut: the installer does not wait for the lock of apt itself, so this waits right before it. If a lock still stops it
+        # often, run the installer again too.
+        update_packages
         run sh "$work_dir/get-docker.sh" </dev/null
     fi
     service_state docker before

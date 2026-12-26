@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.1'
+version='1.5.2'
 title='Base system setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Updates the system, installs basic tools and turns on time sync.'
@@ -137,7 +137,7 @@ main() {
     log "Updating the system and installing basic tools."
     if command -v apt-get >/dev/null 2>&1; then
         debug "Package manager: apt-get."
-        apt_get update
+        update_packages
         apt_get full-upgrade -y
         apt_get install -y sudo vim iputils-ping curl wget gnupg ca-certificates
         dig_package=bind9-dnsutils

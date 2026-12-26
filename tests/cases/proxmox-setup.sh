@@ -119,10 +119,12 @@ run_function both ubuntu-container.sh '
     tests_check() { :; }
     back_run() { echo "Not refused."; }
     create_container() { :; }
-    for name in passwordless-sudo docker-without-sudo pnpm zsh git-use-github-ssh; do
+    for name in passwordless-sudo docker-without-sudo pnpm zsh git git-use-github-ssh; do
         (main --defaults --user me --no-$name --$name) || echo "Exit code $? for $name"
-    done'
-for name in passwordless-sudo docker-without-sudo pnpm zsh git-use-github-ssh; do
+    done
+    (main --defaults --user me --no-git --git-name A) || echo "Exit code $? for a Git name"'
+check both "a Git name turns Git on too" shows "ERROR.*--git-name and --no-git cannot be used together"
+for name in passwordless-sudo docker-without-sudo pnpm zsh git git-use-github-ssh; do
     check both "$name: an error about both options" shows "ERROR.*--$name and --no-$name cannot be used together"
     check both "$name: exit code 1" shows "^Exit code 1 for $name$"
 done
@@ -242,6 +244,43 @@ run_script both-given ubuntu-container.sh --defaults $github_options --git-name 
 check both-given "both given: the summary has them" shows "^  Git  *Al <al@b.c>$"
 check both-given "both given: the profile is not read" not called_like api.github.com
 
+#@ ubuntu-container git
+# The keys of a GitHub account can log in, but the account can be someone else's. Root's Git settings have its name.
+reset_system
+use_proxmox
+echo "$public_key" > "$test_folder/github"
+echo '{"login":"octocat","id":583231,"name":"The Octocat","email":"o@b.c"}' > "$test_folder/flag.profile"
+root_home=$test_folder/root/home/root
+mkdir -p "$root_home"
+HOME=$root_home git config --global github.user octocat
+login_options="--user me $container_options $skip_options --skip auto-updates"
+# Usage: setup_steps RUN. Prints the scripts that ran in the container, in order.
+setup_steps() {
+    grep -Eo "setup/[a-z-]+\.sh" "$runs/$1/calls"
+}
+
+test_case "container: the command in the note makes the same container again"
+# No import, the scripts as they are, the source github, its name, a yes to its keys, no private keys, a yes to the container.
+answer_script without-git ubuntu-container.sh $'n||\e[B |octocat|y||y' $login_options
+check without-git "exit code 0" has_exit_code 0
+check without-git "the found name is the default" shows "GitHub name or address \[octocat\]: "
+check without-git "the note says that Git is off" has_note_options "<--no-git>"
+own_options=()
+while IFS= read -r option; do
+    option=${option#<}
+    own_options+=("${option%>}")
+done < <(note_options without-git)
+run_script again ubuntu-container.sh "${own_options[@]}"
+check again "exit code 0" has_exit_code 0
+check again "the same steps run" equals "$(setup_steps without-git)" "$(setup_steps again)"
+
+test_case "container: login keys of a GitHub account do not give Git its name"
+# The same, with Git. Enter is a no to the name and email, so Ctrl-C comes at the name for Git.
+answer_script colleague ubuntu-container.sh $'n||\e[B |octocat|y||||\x03' $login_options --git
+check colleague "exit code 130" has_exit_code 130
+check colleague "the name and email need a yes" shows "Use the name and email of 'github.com/octocat' for your Git commits? (y/N): "
+check colleague "after the no, the name is not used" not shows "The Octocat"
+
 #@ ubuntu-container
 reset_system
 use_proxmox
@@ -316,6 +355,7 @@ TERM=dumb answer_script keyring ubuntu-container.sh '|||y|1|y' $required_options
 check keyring "exit code 0" has_exit_code 0
 check keyring "git.sh gets the key from a folder that is removed after it" \
     equals $'folder\nkey\nowner\nstep\nremoved' "$(gpg_key_steps keyring)"
+check keyring "without harden-ssh, the SSH command at the end has port 22" shows "^ssh -p 22 me@10.0.0.5$"
 check keyring "a warning that the key has no password" shows "WARN.*AAAA000000000002.*has no password"
 check keyring "the summary has the ID and name of the key" shows "^  GPG key  *AAAA000000000002, Plain User"
 check keyring "the note says that its command leaves the key out" \

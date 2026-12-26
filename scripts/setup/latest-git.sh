@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.2'
+version='1.5.3'
 title='Latest Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs the newest Git from a source that the system trusts, such as the Git team'\''s own one for Ubuntu.'
@@ -100,7 +100,7 @@ Components: main
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 EOF
         backports_added=1
-        run apt-get update </dev/null
+        update_packages
     else
         debug "Debian has no '$backports', or its address did not answer. It is not added."
     fi
@@ -113,7 +113,7 @@ EOF
     log "Debian has no newer Git in '$backports'. Installing its normal one."
     if [ "$backports_added" -eq 1 ]; then
         run rm -f "$backports_file"
-        run apt-get update </dev/null
+        update_packages
     fi
     run apt-get -o DPkg::Lock::Timeout=120 install -y git </dev/null
 }
@@ -138,12 +138,13 @@ main() {
     debug "Git before this: $(quoted "$(git --version 2>/dev/null)"). System ID: $(quoted "$(sed -n 's/^ID=//p' /etc/os-release | tr -d '"')")."
     if command -v apt-get >/dev/null 2>&1; then
         run export DEBIAN_FRONTEND=noninteractive
-        run apt-get update </dev/null
+        update_packages
         if os_is ubuntu; then
             log "Adding the package source of the Git team."
             run apt-get -o DPkg::Lock::Timeout=120 install -y software-properties-common </dev/null
-            run add-apt-repository -y ppa:git-core/ppa </dev/null
-            run apt-get update </dev/null
+            # Without its own update of the package list, as that one does not wait for the lock.
+            run add-apt-repository -y -n ppa:git-core/ppa </dev/null
+            update_packages
             run apt-get -o DPkg::Lock::Timeout=120 install -y git </dev/null
         elif os_is debian; then
             git_debian

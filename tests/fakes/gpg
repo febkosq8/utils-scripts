@@ -1,6 +1,7 @@
 # A gpg with its keyring in the home folder of the user. A key file of it has a line for each key: sec or pub, the ID, what gpg
 # writes at the start of its own file, and the names. With flag.wrong-password an export fails as after a wrong password, and with
-# flag.ask-password it asks for one on the terminal first.
+# flag.ask-password it asks for one on the terminal first. A key can sign, unless gpg-state-ID has other values for the fields 2, 12
+# and 15 of --with-colons, such as "e sc +" for one that has expired. The list looks like that of the real one, see doc/DETAILS of GnuPG.
 gpg_home=${GNUPGHOME:-$HOME/.gnupg}
 key_folder=$gpg_home/private-keys-v1.d
 for last_argument; do :; done
@@ -41,10 +42,21 @@ case " $* " in
                 *secret*:pub) continue ;;
                 *list-keys*) kind=pub ;;
             esac
-            case $last_argument in --*|"$key_id") ;; *) continue ;; esac
+            fingerprint=FFFFFFFFFFFFFFFFFFFFFFFF$key_id
+            # A key has several names for gpg: the short or long ID, the fingerprint, and a part of the user ID, such as the email.
+            case $last_argument in
+                --*) ;;
+                ????????|????????????????|"$fingerprint") case $fingerprint in *"$last_argument") ;; *) continue ;; esac ;;
+                *) case $name in *"$last_argument"*) ;; *) continue ;; esac ;;
+            esac
             exit_code=0
-            printf "%s\n" "$kind:u:255:22:$key_id:1700000000:1893456000::u:::scSC:::+::ed25519:::0:" "grp:::::::::G$key_id:"
-            echo "$name" | tr "|" "\n" | sed "s/.*/uid:u::::1700000000::HASH::&::::::::::0:/"
+            validity=u capabilities=scSC token=+
+            [ ! -f "$TEST_FOLDER/gpg-state-$key_id" ] || read -r validity capabilities token < "$TEST_FOLDER/gpg-state-$key_id"
+            # Only a list of private keys says where the private part is.
+            [ "$kind" = sec ] || token=
+            printf "%s\n" "$kind:$validity:255:22:$key_id:1700000000:1893456000::u:::$capabilities:::$token::ed25519:::0:" \
+                "fpr:::::::::$fingerprint:" "grp:::::::::G$key_id:"
+            echo "$name" | tr "|" "\n" | sed "s/.*/uid:$validity::::1700000000::HASH::&::::::::::0:/"
         done < "$gpg_home/ring"
         exit $exit_code
         ;;

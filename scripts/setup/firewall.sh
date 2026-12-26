@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.3'
+version='1.7.4'
 title='Firewall setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on UFW. It blocks incoming traffic, except SSH and the ports you open, on the chosen network interfaces.'
@@ -75,17 +75,6 @@ load_shared() {
 }
 # <--Febkosq8 loader - end-->
 
-install_packages() {
-    if command -v apt-get >/dev/null 2>&1; then
-        run env DEBIAN_FRONTEND=noninteractive apt-get update </dev/null
-        run env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "$@" </dev/null
-    elif command -v dnf >/dev/null 2>&1; then
-        run dnf install -y "$@" </dev/null
-    else
-        run pacman -S --needed --noconfirm "$@" </dev/null
-    fi
-}
-
 check_interfaces() {
     set -f
     [ -n "$1" ] || echo "Choose at least one network interface. The option is --firewall-interface <interfaceName>."
@@ -104,26 +93,13 @@ check_more_ports() {
 # Reads the output of "ufw show added". Prints the interfaces where this script opened SSH or an extra port, and those where a
 # rule without our mark allows $ssh_ports from everywhere. A rule for some addresses only does not count, as a tick opens SSH for all.
 open_interfaces() {
-    awk -v mark="$ufw_mark" -v ssh_ports="$(printf '%s\n' "$ssh_ports" | paste -sd ' ' -)" '
-        !/^ufw (allow|limit) in on / { next }
-        {
-            note = ""
-            at = index($0, " comment \047")
-            if (at) { note = substr($0, at + 10); $0 = substr($0, 1, at - 1) }
-            if (index(note, mark "SSH over ") == 1) { print $5; next }
-            if (index(note, mark "Extra port ") == 1) { extra = 1; print $5; next }
-            sub(/ log(-all)? to /, " to ")
-            if ($6 " " $7 == "to any" && $8 " " $9 == "app OpenSSH") { $8 = "port"; $9 = 22 }
-            if ($6 " " $7 " " $8 != "to any port" || ($10 == "proto" && $11 != "tcp")) next
-            # The port can be a list with ranges, such as 22,8000:8010.
-            count = split($9, parts, ",")
-            wanted = split(ssh_ports, ports, " ")
-            for (i = 1; i <= count; i++) {
-                ends = split(parts[i], range, ":")
-                for (j = 1; j <= wanted; j++)
-                    if (ports[j] + 0 >= range[1] + 0 && ports[j] + 0 <= range[ends] + 0) by_hand[++hands] = $5
-            }
-        }
+    # The ports are numbers, one on each line, so splitting them is safe.
+    # shellcheck disable=SC2086
+    ufw_rows $ssh_ports | awk -F '\t' -v mark="$ufw_mark" '
+        $3 == "-" { next }
+        index($5, mark "SSH over ") == 1 { print $3; next }
+        index($5, mark "Extra port ") == 1 { extra = 1; print $3; next }
+        $4 == "all" { by_hand[++hands] = $3 }
         # Extra ports open on every ticked interface. So with some open, one that only has your own SSH rule stays unticked.
         # That rule stays as it is, so SSH stays open there.
         END { if (!extra) for (i = 1; i <= hands; i++) print by_hand[i] }
@@ -253,7 +229,7 @@ $(printf 'tailscale0\tNot connected\t-')"
             forward_now=n
             case $rules_now in *" comment '${ufw_mark}Forward Tailscale to "*) forward_now=y ;; esac
             [ "$forward_now" = n ] || debug "An earlier run let Tailscale devices reach the main network, so yes is the default."
-            ask_yes "Let your Tailscale devices reach the main network through this device? Shared networks and an exit node need it" "$forward_now"
+            ask_yes "Let your Tailscale devices reach the main network through this device? Shared networks and an exit node work without it, unless you turned off Tailscale's own firewall rules" "$forward_now"
             forward=$answer
         else
             debug "Not asked about Tailscale devices and the main network, as that needs both Tailscale and a default route."

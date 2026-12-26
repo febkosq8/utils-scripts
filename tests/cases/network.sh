@@ -59,8 +59,10 @@ link_authorized_keys() {
 reset_system
 
 test_case "harden works"
-run_script one-user harden-ssh.sh --ssh-port 2222 --user me
+SUDO_USER=ubuntu run_script one-user harden-ssh.sh --ssh-port 2222 --user me
 check one-user "exit code 0" has_exit_code 0
+check one-user "a warning that ubuntu, who called sudo, loses the login" \
+    shows "WARN.*You run this as 'ubuntu', who will not be able to log in over SSH"
 check one-user "port 2222 and all 9 login limits are in the SSH settings file" has_settings "$ssh_settings" 'Port 2222' \
     'PermitRootLogin no' 'PermitEmptyPasswords no' 'PubkeyAuthentication yes' 'PasswordAuthentication no' \
     'KbdInteractiveAuthentication no' 'DisableForwarding no' 'X11Forwarding no' 'MaxAuthTries 3' 'AllowUsers me'
@@ -69,9 +71,10 @@ check one-user "the SSH service restarts" called_like "restart ssh.service"
 check one-user "a warning to keep the session open" shows "\[WARN\].*Keep this session open"
 
 test_case "harden again, two users"
-run_script two-users harden-ssh.sh --ssh-port 2222 --user me --user ubuntu
+SUDO_USER=ubuntu run_script two-users harden-ssh.sh --ssh-port 2222 --user me --user ubuntu
 check two-users "exit code 0" has_exit_code 0
 check two-users "only me and ubuntu may log in" file_has "$ssh_settings" "^AllowUsers me ubuntu$"
+check two-users "no warning about ubuntu" not shows "will not be able to log in"
 
 test_case "dead port brings old settings back"
 cp "$ssh_settings" "$test_folder/old-settings"
@@ -80,6 +83,24 @@ run_script closed-port harden-ssh.sh --ssh-port 3333 --user me
 check closed-port "exit code 1" has_exit_code 1
 check closed-port "the settings file is as it was before" cmp "$ssh_settings" "$test_folder/old-settings"
 check closed-port "the output says the old settings are back" shows "old settings are back"
+
+# The fake sleep is only called while the script waits for the port.
+for signal in HUP TERM QUIT; do
+    test_case "stopped with $signal while SSH is away: old settings come back"
+    fake sleep "kill -$signal \"\$PPID\""
+    run_script "stopped-$signal" harden-ssh.sh --ssh-port 3333 --user me
+    check "stopped-$signal" "the settings file is as it was before" cmp "$ssh_settings" "$test_folder/old-settings"
+    check "stopped-$signal" "SSH restarts with the new settings, and again with the old ones" \
+        equals 2 "$(grep -c "restart ssh.service" "$runs/stopped-$signal/calls")"
+    check "stopped-$signal" "the output says the old settings are back" shows "WARN.*old settings are back"
+done
+
+test_case "stopped before the new settings are checked: old settings come back"
+fake sshd '[ "$1" != -t ] || kill -TERM "$PPID"; exec "$STORE/bin/sshd" "$@"'
+run_script stopped-early harden-ssh.sh --ssh-port 3333 --user me
+check stopped-early "exit code 143" has_exit_code 143
+check stopped-early "the settings file is as it was before" cmp "$ssh_settings" "$test_folder/old-settings"
+check stopped-early "SSH does not restart" not called_like restart
 
 #@ harden-ssh
 # One run on a system that has both.
@@ -112,33 +133,85 @@ check_ssh_not_changed other-port
 check other-port "an error that port 22 is set already" shows "already sets port '22'\."
 
 reset_system
-test_case "blocked by ufw refused"
-fake ufw 'printf "Status: active\n22/tcp on eth0 ALLOW IN Anywhere\n"'
+test_case "firewall: a closed port is refused, and one with a limit is fine"
+touch "$test_folder/flag.firewall-on"
+add_firewall_rule "limit 22/tcp"
 run_script closed-in-firewall harden-ssh.sh --ssh-port 2222 --user me
 check_ssh_not_changed closed-in-firewall
 check closed-in-firewall "an error that the firewall does not allow the port" shows "The firewall does not allow port '2222'\."
+run_script limit-in-firewall harden-ssh.sh --ssh-port 22 --user me
+check limit-in-firewall "exit code 0" has_exit_code 0
 
 #@ harden-ssh
 # These lines come before the settings of the script, so they would win.
-for earlier_line in 'PermitRootLogin yes' 'PasswordAuthentication yes' 'KbdInteractiveAuthentication yes'; do
+# Usage: add_earlier_line LINE.
+add_earlier_line() {
+    printf '%s\n' "$1" "$(cat "$main_ssh_settings")" > "$test_folder/new-settings"
+    cp "$test_folder/new-settings" "$main_ssh_settings"
+}
+for earlier_line in 'PermitRootLogin yes' 'PasswordAuthentication yes' 'KbdInteractiveAuthentication yes' 'AllowUsers ubuntu'; do
     reset_system
     test_case "harden refuses an earlier line: $earlier_line"
-    printf '%s\n' "$earlier_line" "$(cat "$main_ssh_settings")" > "$test_folder/new-settings"
-    cp "$test_folder/new-settings" "$main_ssh_settings"
+    add_earlier_line "$earlier_line"
     run_script earlier-line harden-ssh.sh --ssh-port 2222 --user me
     check_ssh_not_changed earlier-line
-    check earlier-line "an error that another setting overrides it" shows "Another SSH setting overrides"
+    check earlier-line "an error about the other setting, with its place" \
+        shows "ERROR.*Another SSH setting.*line '1' of '$main_ssh_settings'"
 done
+
+# The runs above show that a refusal stops the script, so these lines only need the function that looks at them.
+test_case "harden refuses every line that keeps the user out"
+reset_system
+fake id 'case "$*" in -Gn*) echo users grp ;; "-u me") echo 1000 ;; esac'
+printf '%s\n' 'AllowUsers me' 'KbdInteractiveAuthentication no' > "$ssh_settings"
+cp "$main_ssh_settings" "$test_folder/main-settings"
+# Usage: check_login_with RUN LINE [ALLOW_PASSWORD]. Lets sshd read LINE, and then looks if me can log in. ALLOW_PASSWORD is 0 or 1.
+check_login_with() {
+    cp "$test_folder/main-settings" "$main_ssh_settings"
+    add_earlier_line "$2"
+    run_function "$1" harden-ssh.sh "allow_password=${3:-0}"'
+        port=22 users=" me" password_login=yes work_dir=$(mktemp -d)
+        cp "$config_file" "$work_dir/previous.conf"
+        trap "rm -rf \"$work_dir\"" 0
+        check_login me
+        echo "me can log in"'
+}
+line_count=0
+for line in 'PubkeyAuthentication no' 'AllowGroups staff admin*' 'DenyUsers m*@*' 'DenyGroups gr?' \
+    'AuthorizedKeysFile /keys/%u' $'Match User me\nPubkeyAuthentication no\nMatch all' \
+    $'Match User me\nAuthenticationMethods publickey,keyboard-interactive\nMatch all' \
+    $'Match User me\nKbdInteractiveAuthentication yes\nMatch all' $'Match User other\nAllowUsers other\nMatch all'; do
+    line_count=$((line_count + 1))
+    check_login_with "line-$line_count" "$line"
+    check "line-$line_count" "an error with the place of ${line//$'\n'/;}" \
+        shows "ERROR.*Another SSH setting.*line '[12]' of '$main_ssh_settings'"
+done
+key_folder=$test_folder/root/keys
+mkdir "$key_folder"
+mv "$test_folder/root/home/me/.ssh/authorized_keys" "$key_folder/1000"
+harmless_lines="AllowUsers me
+AllowGroups staff gr*
+DenyUsers mel *@198.51.100.7
+DenyGroups group
+AuthenticationMethods publickey,password publickey
+AuthorizedKeysFile $key_folder/%U"
+check_login_with harmless-lines "$harmless_lines"
+check harmless-lines "lines that keep nobody out are fine" shows "^me can log in$"
+check harmless-lines "a warning about the address that DenyUsers blocks" shows "WARN.*DenyUsers.*from some addresses.*'\*@198\.51\.100\.7'"
+rm "$key_folder/1000"
+check_login_with only-password 'AuthenticationMethods publickey' 1
+check only-password "a password does not help when SSH only takes keys" shows "ERROR.*AuthenticationMethods.*line '1' of"
 
 #@ harden-ssh
 reset_system
 root_ssh_folder="$test_folder/root/home/root/.ssh"
 mkdir -p "$root_ssh_folder"
-: > "$test_folder/root/home/me/.ssh/authorized_keys"
-echo "no-pty,command=\"echo Please log in as ubuntu\" $public_key" > "$root_ssh_folder/authorized_keys"
+key_with_command="no-pty,command=\"echo Please log in as ubuntu\" $public_key"
+echo "$key_with_command" > "$test_folder/root/home/me/.ssh/authorized_keys"
+echo "$key_with_command" > "$root_ssh_folder/authorized_keys"
 fake passwd 'echo "$2 L x"'
 
-test_case "nobody is locked out: a user without a key is refused"
+test_case "nobody is locked out: a user with a key that only shows a message is refused"
 run_script no-key harden-ssh.sh --ssh-port 2222 --user me
 check_ssh_not_changed no-key
 check no-key "an error that me has no key" shows "ERROR.*User 'me' has no SSH key in"
@@ -170,6 +243,32 @@ run_function with-password harden-ssh.sh '
     echo "me, no passwords: <$(check_users me)>"'
 check with-password "me is fine with a password when those are allowed" shows "^me: <>$"
 check with-password "a password does not count when those are not allowed" shows "^me, no passwords: <User 'me' has no SSH key"
+
+test_case "nobody is locked out: a name that SSH reads in another way is refused"
+run_function odd-names harden-ssh.sh '
+    allow_root= allow_password=1
+    for name in "m*" "m?" "!me" "me@host" "#me" "-me" 1000; do check_users "$name"; done'
+check odd-names "all 7 are refused" shows_times 7 "^Not a valid user name: "
+
+test_case "keys in authorized_keys2 count, if SSH reads that file"
+echo "$public_key" > "$test_folder/root/home/me/.ssh/authorized_keys2"
+run_script second-file harden-ssh.sh --ssh-port 2222 --user me
+check second-file "exit code 0" has_exit_code 0
+rm "$ssh_settings"
+echo 'AuthorizedKeysFile .ssh/authorized_keys' >> "$main_ssh_settings"
+run_script second-file-not-read harden-ssh.sh --ssh-port 2222 --user me
+check_ssh_not_changed second-file-not-read
+
+test_case "login_key_lines: only lines with a key that opens a normal login"
+good_lines='from="192.0.2.1, 192.0.2.2" ssh-ed25519 AAAAone
+ssh-rsa AAAAtwo my command="x"
+environment="A=x,command=y" sk-ssh-ed25519@openssh.com AAAAthree'
+printf '%s\n' '' '# ssh-rsa AAAAcomment' '#ssh-rsa AAAAcomment' 'COMMAND="echo \"a\" b" ssh-rsa AAAAno' \
+    'no-pty,expiry-time="20200101" ssh-rsa AAAAends' 'ssh-dss AAAAold' "$good_lines" \
+    > "$test_folder/root/home/ubuntu/.ssh/authorized_keys"
+run_function key-lines shared/questions.sh 'login_key_lines ubuntu; echo "exit code $?"; login_key_lines nobody; echo "exit code $?"'
+check key-lines "three lines, as they are, and exit code 0 also without a file" \
+    equals "$good_lines"$'\nexit code 0\nexit code 0' "$(cat "$runs/key-lines/output")"
 
 #@ harden-ssh
 reset_system
@@ -262,6 +361,17 @@ check known-answers "a warning that names ubuntu" shows "WARN.*You run this as '
 check known-answers "me is asked about, and not ticked" shows "\[ \] me "
 check known-answers "me is not picked without a question" not shows "as the only one"
 check known-answers "the ticked user may log in" file_has "$ssh_settings" "^AllowUsers me$"
+
+test_case "ask: harden, a name with a dot and capitals is fine, one with a star is not offered"
+mkdir -p "$test_folder"/root/home/{First.Last,a\*b}/.ssh
+echo "$public_key" | tee "$test_folder/root/home/First.Last/.ssh/authorized_keys" > "$test_folder/root/home/a*b/.ssh/authorized_keys"
+fake getent '
+    [ $# = 1 ] || { echo "$2:x:1:1::$TEST_FOLDER/root/home/$2:/bin/sh"; exit; }
+    for user in root "a*b" First.Last; do echo "$user:x:1000:1000::$TEST_FOLDER/root/home/$user:/bin/sh"; done'
+answer_script name-with-dot harden-ssh.sh '|||'
+check name-with-dot "exit code 0" has_exit_code 0
+check name-with-dot "it is the only one offered" shows "User 'First.Last' may log in, as the only one"
+check name-with-dot "it may log in" file_has "$ssh_settings" "^AllowUsers First\.Last$"
 
 #@ harden-ssh firewall ubuntu-container
 # That a run alone shows the warning is in the cases "harden works" and "firewall default".
@@ -599,6 +709,51 @@ EOF
 check open-now "with an extra port, an SSH rule by hand does not count" shows "^A limit for SSH .*: eth1\.$"
 check open-now "a note that starts with 'SSH over' but has no mark is a rule by hand too" shows "^A note like ours, .*: eth1\.$"
 check open-now "a range with the SSH port counts, and a rule for one network or for UDP does not" shows "^A list of ports.*: eth1\.$"
+
+#@ harden-ssh common
+reset_system
+touch "$test_folder/flag.firewall-on"
+# Each line is a rule, or two with a semicolon between them.
+rules="limit 22/tcp
+allow OpenSSH
+allow SSH
+allow 22/tcp;ufw deny 22
+allow 22,80/tcp
+allow log 20:25/tcp
+allow 22
+allow in on eth0 to any port 22 proto tcp comment 'mine'
+allow in on eth0 log to any app OpenSSH
+allow from 192.0.2.0/24 to any port 22
+allow 22/udp
+allow 222/tcp
+allow 80/tcp comment 'not 22/tcp'
+deny 22/tcp
+deny 22;ufw allow 22/tcp
+allow out 22/tcp
+allow from any port 22 to any port 80 proto tcp
+route allow in on eth0 to any port 22 proto tcp
+allow in on tailscale0"
+export rules
+test_case "port_is_open: every form of a UFW rule"
+run_function each-rule shared/common.sh '
+    printf "%s\n" "$rules" | while IFS= read -r rule; do
+        echo "ufw $rule" | tr ";" "\n" > "$TEST_FOLDER/flag.firewall-rules"
+        if port_is_open 22; then echo "yes: $rule"; else echo "no ($port_closed_by): $rule"; fi
+    done'
+check each-rule "the first 10 open port 22, and the others do not" \
+    equals "$(printf '%s\n' "$rules" | sed -e '1,10s/^/yes: /' -e '11,$s/^/no (ufw): /')" "$(cat "$runs/each-rule/output")"
+
+test_case "port_is_open: UFW off, and firewalld"
+rm "$test_folder/flag.firewall-on"
+fake firewall-cmd 'case $* in *--state | *=ssh | *=2222/tcp) ;; *) exit 1 ;; esac'
+run_function firewalld shared/common.sh '
+    for port in 22 2222 80; do
+        if port_is_open "$port"; then echo "$port: yes"; else echo "$port: no ($port_closed_by)"; fi
+    done'
+check firewalld "a service or a port opens it" equals "22: yes"$'\n'"2222: yes"$'\n'"80: no (firewalld)" "$(cat "$runs/firewalld/output")"
+fake firewall-cmd 'exit 1'
+run_function no-firewall shared/common.sh 'port_is_open 80; echo "80: yes"'
+check no-firewall "no firewall blocks nothing" shows "^80: yes$"
 
 #@ firewall
 reset_system

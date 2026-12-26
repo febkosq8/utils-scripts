@@ -141,22 +141,23 @@ Creates the user, or updates it if it exists. The user can use `sudo` and read s
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--user <userName>` | The user to create. | `<none>`, required |
+| `--user <userName>` | The user to create. It cannot be a name that the system itself uses, such as `www-data`. | `<none>`, required |
 | `--full-name <fullName>` | The full name of the user's account. It cannot have a colon, a comma or an equals sign. An existing user also gets it. | `<none>`, and an existing name stays |
 | `--github-user <githubNameOrUrl>` | The GitHub account for the option below, by name or `github.com` address. | `<none>` |
-| `--add-user-public-ssh-keys <existingUserName>` | Also accept the public SSH keys of this existing user. | `<none>` |
+| `--add-user-public-ssh-keys <existingUserName>` | Also accept the public SSH keys of this existing user. Keys that only run a command, have an end date or are of the old type `ssh-dss` are left out. | `<none>` |
 | `--add-github-user-public-ssh-keys` | Also accept the public SSH keys of the `--github-user` account. | Off |
 | `--add-url-public-ssh-keys <urlToPublicKeys>` | Also accept the public SSH keys in a text file on the web, one per line. The address must start with `https://`. | `<none>` |
 | `--add-febkosq8-public-ssh-keys` | Also accept Febkosq8's own public SSH keys, using the [SSH key setup](../ssh/README.md). Febkosq8 can then log in as this user. | Off |
 | `--add-private-ssh-key <pathToPrivateKey>` | Copies this private SSH key to the user's `~/.ssh`, so the user can sign in to other places, such as GitHub. Repeat it for a key of another type. | `<none>` |
-| `--passwordless-sudo` | `sudo` never asks for a password. | Off |
+| `--passwordless-sudo` | `sudo` never asks for a password. | Off, and stays on when it is on already, also by a rule of a cloud image or a group |
+| `--no-passwordless-sudo` | `sudo` asks for a password again. Without one, the user cannot use `sudo`. You get a warning if another rule still wins. | Off |
 
 Public keys let someone log in here. The private key lets your user log in elsewhere. The private key is saved under the usual name for its type, such as `id_ed25519`, so there can be one of each type. The script stops if another key has that name.
 
 > [!WARNING]
 > Anyone with root on this system can read the private key. With `--passwordless-sudo`, any program this user runs can become root.
 
-Without the option, the script offers to list the private keys in the `~/.ssh` of root and the login users, by path and public key. A key that can log in to this system as root has a note in the list, and you get a warning if you choose it. A key with a passphrase is checked only as far as possible without that passphrase.
+Without the option, the script offers to list the private keys in the `~/.ssh` of root and the other login users, by path and public key. A key that can log in to this system as root has a note in the list, and you get a warning if you choose it. A key with a passphrase is checked only as far as possible without that passphrase.
 
 > [!CAUTION]
 > Whoever owns the GitHub account, or controls the web address when the script runs, decides who can log in. So check them first.
@@ -250,7 +251,7 @@ To make a file with your GPG key, run this where the key is now, and delete the 
 
 A key with a password keeps it. The script never asks for that password, but gpg does when you commit. Over SSH that needs `GPG_TTY`, which the [Shell profile](#shell-profile) settings set.
 
-A signing key or GitHub over SSH from an earlier run stays on when you leave the option out.
+A signing key or GitHub over SSH from an earlier run stays on when you leave the option out. To stop signing, choose `<none>` when the script asks for the key. A key that has expired, is revoked or is not made for signing is refused.
 
 ## Tailscale
 
@@ -335,7 +336,9 @@ Moves SSH to your port, and turns off root logins and password logins, unless yo
 
 Root logins and password logins are off by default, also when you run the script again. With `--defaults`, every option you leave out goes back to its default. In the questions, the port, login tries and forwarding start with what is set now.
 
-The script stops before changing anything if a user has no SSH key, or if a firewall on the system blocks the port. If SSH does not come back on the new port, it puts the old settings back. With `--ssh-allow-password-login`, a user with a password needs no key.
+The script stops before changing anything if a user has no SSH key, or if a firewall on the system blocks the port. A key with an end date, or one that only runs a command, does not count. With `--ssh-allow-password-login`, a user with a password needs no key.
+
+It also stops, with the old settings in place, if other SSH settings would keep a user out or let in more users, and names the lines to look at. If SSH does not come back on the new port, or if you stop the script before that, it puts the old settings back.
 
 After you change the port, run [Firewall](#firewall) and [Fail2Ban](#fail2ban) again if you use them.
 
@@ -370,7 +373,7 @@ Installs UFW, blocks incoming traffic and allows SSH. It reads the port from SSH
 | --- | --- | --- |
 | `--firewall-interface <interfaceName>` | Allow SSH on this interface instead. Repeat it for more. | The main network interface, `tailscale0` if Tailscale is installed, and the interfaces of an earlier run |
 | `--firewall-allow-ports <port>,<port>` | Also opens these ports, such as `80,443,51820/udp`. A port is TCP, or UDP with `/udp` behind it. They open on the same interfaces as SSH. | `<none>` |
-| `--firewall-forward-tailscale` | Lets Tailscale devices reach the main network. Needed for `--tailscale-routes` and `--tailscale-exit-node`. | Off |
+| `--firewall-forward-tailscale` | Lets Tailscale devices reach the main network. `--tailscale-routes` and `--tailscale-exit-node` work without it, unless you turned off Tailscale's own firewall rules. | Off |
 
 Running it again replaces the rules it added before, so an old port does not stay open. In the questions, only the interfaces of an earlier run, or with an SSH rule of your own, start ticked, so tick `tailscale0` yourself if you added Tailscale later. To close SSH on one, untick it, or name only the ones you want with `--firewall-interface`. To close a port from `--firewall-allow-ports` again, run the script with only the ports you want to keep. To close them all, answer `none`, or run it with `--defaults` and without the option. Other UFW rules stay. Allow any other service you use on another interface, such as the Proxmox dashboard, before you run this. For example:
 
