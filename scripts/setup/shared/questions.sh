@@ -2,7 +2,7 @@
 # Questions, lists to choose from, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.4.0
+# Version: 1.5.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
@@ -202,12 +202,16 @@ table_rows() {
     table_body=$(printf '%s\n' "$table_body" | tail -n +2)
 }
 
-# Usage: tick QUESTION TICKED ENTRIES CHECK [HEADER] [VALUES]. Shows a list where several entries can be ticked. TICKED has the
+# Usage: tick QUESTION TICKED ENTRIES CHECK [HEADER] [VALUES] [EDITS]. Shows a list where several entries can be ticked. TICKED has the
 # values that start ticked. ENTRIES has one entry per line: the value, then a text. A tab in the text starts a second line on the
 # screen. HEADER is a line above the rows. With it, the rows are shown as they are, so line them up first, such as with
 # table_rows. VALUES has one word for each entry, for rows that do not start with their value. The ticked values go into $answer.
+# EDITS, also an empty one, makes it a table of settings. It has the values of the rows that show a setting such as a port. Their box
+# says edit when ticked, and else keep. The box of every other row says on or off.
 tick() {
     tick_on=" $2 "
+    tick_settings=${7+1}
+    tick_edits=" ${7-} "
     list_head=${5-}
     tick_values=${6:-$(printf '%s\n' "$3" | cut -d ' ' -f 1)}
     tick_count=$(printf '%s\n' "$3" | wc -l | tr -d ' ')
@@ -242,7 +246,7 @@ tick() {
         can_ask || fail "$problem"
         say ERROR "$problem" >&2
     done
-    ! can_ask || debug "Ticked for \"$1\": ${answer:-none}"
+    ! can_ask || debug "Ticked, on or edit for \"$1\": ${answer:-none}"
 }
 
 # Usage: tick_start HELP_LINES. Lets the script read single keys. Returns 1 when this terminal cannot do that, or is too
@@ -275,22 +279,32 @@ tick_restore() {
 # redraw, so it is cut to fit.
 tick_rows() {
     tick_n=0
-    tick_room=$((tick_width + 17))
-    [ -z "$list_head" ] || printf '%8s%s%.*s%s\n' '' "$color_bold" "$tick_room" "$list_head" "$color_off"
+    # The boxes of a table of settings are 3 wider.
+    tick_room=$((tick_width + 17 - ${tick_settings:+3}+0))
+    [ -z "$list_head" ] || printf '%*s%s%.*s%s\n' $((8 + ${tick_settings:+3}+0)) '' "$color_bold" "$tick_room" "$list_head" "$color_off"
     # shellcheck disable=SC2086 # One word for each row.
     set -- $tick_values
     while IFS= read -r tick_text; do
         tick_n=$((tick_n + 1))
         tick_name=$1
         shift
-        tick_mark=' ' tick_head='   '
-        case $tick_on in *" $tick_name "*) tick_mark=${color_cyan}x$color_off ;; esac
+        tick_mark=' ' tick_gap='' tick_head='   '
+        case ${tick_settings:-0}$tick_edits in
+            0*) ;;
+            *" $tick_name "*) tick_mark=keep ;;
+            *) tick_mark=off tick_gap=' ' ;;
+        esac
+        case $tick_on in
+            *" $tick_name "*)
+                case $tick_mark in ' ') tick_mark=x ;; keep) tick_mark=edit ;; off) tick_mark=on tick_gap='  ' ;; esac
+                tick_mark=$color_cyan$tick_mark$color_off ;;
+        esac
         if [ "$tick_at" -eq 0 ]; then
             tick_head=$(printf '%3s' "$tick_n)")
         elif [ "$tick_at" -eq "$tick_n" ]; then
             tick_head="$color_cyan  >$color_off"
         fi
-        printf '%s [%s] %.*s\n' "$tick_head" "$tick_mark" "$tick_room" "${tick_text%%"$tick_tab"*}"
+        printf '%s [%s]%s %.*s\n' "$tick_head" "$tick_mark" "$tick_gap" "$tick_room" "${tick_text%%"$tick_tab"*}"
         case $tick_text in
             *"$tick_tab"*) printf '%*s%.*s\n' $((tick_column + 9)) '' $((tick_room - tick_column - 1)) "${tick_text#*"$tick_tab"}" ;;
         esac
@@ -324,7 +338,10 @@ tick_keys() {
     tick_width=${tick_size#* }
     [ "$tick_width" -gt 0 ] || tick_width=80
     printf '%s\n' "$1" >/dev/tty
-    if [ "$2" = tick_rows ]; then
+    if [ "$2" = tick_rows ] && [ -n "$tick_settings" ]; then
+        printf '%.*s\n' "$tick_width" '[Up/Down] Move   [Space] Switch   [Enter] Accept'
+        [ "$tick_edits" = '  ' ] || printf '%.*s\n' "$tick_width" 'keep uses the value shown. With edit, the script asks for another one.'
+    elif [ "$2" = tick_rows ]; then
         printf '%.*s\n' "$tick_width" '[Up/Down] Move   [Space] Select   [Enter] Accept' \
             "$tick_width" '[A] Select all   [C] Clear all selection'
     else
@@ -351,8 +368,8 @@ tick_keys() {
                 *:"${tick_esc}[A"|*:"${tick_esc}OA") choose_typed=; tick_at=$((tick_at > 1 ? tick_at - 1 : tick_count)) ;;
                 *:"${tick_esc}[B"|*:"${tick_esc}OB") choose_typed=; tick_at=$((tick_at < tick_count ? tick_at + 1 : 1)) ;;
                 'tick_rows: ') tick_flip "$tick_at" ;;
-                tick_rows:[Aa]) tick_all ;;
-                tick_rows:[Cc]) tick_on=' ' ;;
+                tick_rows:[Aa]) [ -n "$tick_settings" ] || tick_all ;;
+                tick_rows:[Cc]) [ -n "$tick_settings" ] || tick_on=' ' ;;
                 choose_rows:[0-9]) choose_jump "$tick_seq" ;;
                 *:"$tick_cr"|*:'
 ') tick_restore; trap state_end 0; return 0 ;;
@@ -367,7 +384,7 @@ tick_keys() {
 
 check_tick_numbers() {
     case $1 in
-        [Aa][Ll][Ll]|[Nn][Oo][Nn][Ee]) return 0 ;;
+        [Aa][Ll][Ll]|[Nn][Oo][Nn][Ee]) [ -n "$tick_settings" ] || return 0 ;;
         *[!0-9\ ]*) ;;
         *)
             for tick_n in $1; do
@@ -378,16 +395,21 @@ check_tick_numbers() {
             done
             [ "${tick_n:-1}" = 0 ] || return 0 ;;
     esac
-    printf "Enter numbers from 1 to '%s', separated by spaces, or all or none, not '%s'.\n" "$tick_count" "$1"
+    tick_words=', or all or none'
+    [ -z "$tick_settings" ] || tick_words=
+    printf "Enter numbers from 1 to '%s', separated by spaces%s, not '%s'.\n" "$tick_count" "$tick_words" "$1"
 }
 
 # The same list for a terminal without single keys. Typed numbers tick and untick, all ticks every row and none clears them.
+# A table of settings has no all and none.
 tick_numbers() {
     tick_at=0
     tick_width=200
+    tick_help='Numbers to tick or untick, or all or none. Enter accepts'
+    [ -z "$tick_settings" ] || tick_help='Numbers of the rows to switch. Enter accepts'
     while :; do
         tick_rows
-        ask "$1. Numbers to tick or untick, or all or none. Enter accepts" '' check_tick_numbers
+        ask "$1. $tick_help" '' check_tick_numbers
         case $answer in
             '') return 0 ;;
             [Aa]*) tick_all ;;

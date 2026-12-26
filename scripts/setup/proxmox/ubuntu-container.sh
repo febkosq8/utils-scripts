@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.0'
+version='1.7.0'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
@@ -392,23 +392,41 @@ check_minutes() {
     in_range "$1" 1 1440 || printf "Not a number of minutes: '%s'. Use a whole number from 1 to 1440.\n" "$1"
 }
 
-# Usage: check_open_ports PORTS. In the table the row can be ticked with nothing to open, such as with [A].
+# Usage: check_open_ports PORTS. In the table the row can say edit, and then get an empty answer.
 check_open_ports() {
     [ -z "$1" ] || check_ports "$1"
 }
 
 # The settings tables. Each picked script that has something to set gets one, after the list of scripts.
 
-# Usage: setting NAME GIVEN NOW TEXT [VALUE]. Adds a row to the table. GIVEN is what an option set already, and then there is no
-# row. VALUE is one word that no other row of the table has. Without it, that is the first word of NAME.
-setting() {
+# Usage: setting_row NAME GIVEN [NOW] [TEXT] [VALUE]. Adds a row to the table. GIVEN is what an option set already, and then there is
+# no row, and it returns 1. VALUE is one word that no other row of the table has. Without it, that is the first word of NAME.
+setting_row() {
     if [ -n "$2" ]; then
         settings_given="$settings_given${settings_given:+, }$1 $2"
+        return 1
+    fi
+    settings_word=${5:-${1%% *}}
+    settings_words="$settings_words${settings_words:+ }$settings_word"
+    # The names and the texts leave little room on 80 columns, so a longer value gets a line of its own below the row. ask_settings
+    # puts a tab in the place of \037, as table_rows would make a column of it.
+    if [ "${#3}" -gt 8 ]; then
+        settings_rows="$settings_rows$1		$4$(printf '\037')$3
+"
     else
-        settings_words="$settings_words${settings_words:+ }${5:-${1%% *}}"
         settings_rows="$settings_rows$1	$3	$4
 "
     fi
+}
+
+# Usage: setting NAME GIVEN NOW TEXT [VALUE]. A row for a value. NOW is used, unless the row says edit.
+setting() {
+    ! setting_row "$@" || settings_edits="$settings_edits $settings_word"
+}
+
+# Usage: switch NAME GIVEN on|off TEXT [VALUE] [NOW]. A row that is on or off, and how it starts.
+switch() {
+    ! setting_row "$1" "$2" "${6-}" "$4" "${5-}" || [ "$3" = off ] || settings_on="$settings_on $settings_word"
 }
 
 # Usage: on_off VALUE. Prints on for 1, off for 0, and nothing for a setting that no option gave.
@@ -424,98 +442,98 @@ host_addresses() {
     done | awk '{ for (i = 3; i <= NF; i++) if (sub(/\/.*/, "", $i) && !seen[$i]++) print $i }'
 }
 
-# Usage: settings_of SCRIPT. Sets $settings_title, $settings_rows, $settings_words (the values of the rows), $settings_on (what is
-# ticked at first) and $settings_check. No rows means that there is nothing to ask.
+# Usage: settings_of SCRIPT. Sets $settings_title, $settings_rows, $settings_words (the values of the rows), $settings_edits (the ones
+# for a value), $settings_on (what is on or on edit at first) and $settings_check. No rows means that there is nothing to ask.
+# A text has to fit 80 columns: 68 characters for the longest name, the longest value of up to 8, two spaces after each, and the text.
 settings_of() {
-    settings_rows='' settings_words='' settings_given='' settings_on='' settings_check=check_anything
+    settings_rows='' settings_words='' settings_edits='' settings_given='' settings_on='' settings_check=check_anything
     case $1 in
         harden-ssh)
             ! skipped harden-ssh || return 0
             settings_title='SSH settings'
             # With only Febkosq8's keys, root has no key to log in with.
-            [ -z "$key_file$github$url$allow_root" ] || setting 'Root login' "${allow_root:+on}" off 'Root can log in with an SSH key'
-            setting 'Password login' "${allow_password:+on}" off 'Anyone can then try passwords'
-            setting 'SSH port' "$ssh_port" 22 'Change the port'
-            setting 'Login tries' "$max_tries" 3 'Change the tries per connection'
+            [ -z "$key_file$github$url$allow_root" ] || switch 'Root login' "${allow_root:+on}" off 'Lets your key log in as root, with full power'
+            switch 'Password login' "${allow_password:+on}" off 'No key needed, but anyone can guess passwords'
+            setting 'SSH port' "$ssh_port" 22 'The door for SSH. Another one cuts login spam'
+            setting 'Login tries' "$max_tries" 3 'Wrong tries before SSH hangs up, keys too'
             if [ -n "$block_forwarding$allow_x11" ]; then
-                [ -z "$block_forwarding" ] || setting 'Block forwarding' on
-                [ -z "$allow_x11" ] || setting 'X11 forwarding' on
+                [ -z "$block_forwarding" ] || switch 'Block forwarding' on off ''
+                [ -z "$allow_x11" ] || switch 'X11 forwarding' on off ''
             else
-                setting 'Block forwarding' '' off 'No tunnels or program windows over SSH'
-                setting 'X11 forwarding' '' off 'Its programs can open windows on your screen'
+                switch 'Block forwarding' '' off 'Safer, but tunnels and VS Code Remote stop'
+                switch 'X11 forwarding' '' off 'See its programs on your screen. Less safe'
             fi ;;
         firewall)
             ! skipped firewall || return 0
             settings_title='Firewall settings'
-            setting 'Extra ports' "$open_ports" none 'Lets others reach an app, such as a website'
+            setting 'Extra ports' "$open_ports" none 'Others can reach an app, such as a website'
             [ "$tailscale" -eq 1 ] || return 0
-            setting 'SSH over Tailscale' "$( [ -z "$interfaces" ] || case " $interfaces " in *' tailscale0 '*) echo on ;; *) echo off ;; esac)" on 'Tailscale devices can use SSH'
-            setting 'Forward Tailscale' "${forward:+on}" off 'Its devices reach your main network'
-            settings_on=SSH ;;
+            switch 'SSH over Tailscale' "$( [ -z "$interfaces" ] || case " $interfaces " in *' tailscale0 '*) echo on ;; *) echo off ;; esac)" on 'Log in from any device in your Tailscale'
+            switch 'Forward Tailscale' "${forward:+on}" off 'Lets Tailscale devices into your network' ;;
         fail2ban)
             ! skipped fail2ban || return 0
             settings_title='Fail2Ban settings'
-            setting 'Failed logins' "$ban_after" 3 'Change how many lead to a ban'
-            setting 'Ban time' "$ban_time" 1h 'Change how long a ban lasts'
-            setting 'Never ban' "${never_ban# }" "$(note_list "$never_ban_host")" 'Add more addresses' ;;
+            setting 'Failed logins' "$ban_after" 3 'Wrong logins before an address is blocked'
+            setting 'Ban time' "$ban_time" 1h 'How long that address stays blocked'
+            if [ "$never_ban_host_on" -eq 0 ]; then
+                switch 'Never ban this host' off off ''
+            elif [ -n "$never_ban_host" ]; then
+                switch 'Never ban this host' '' on 'You can always log in from Proxmox itself' Host "$(note_list "$never_ban_host")"
+            fi
+            setting 'Never ban others' "${never_ban# }" none 'Add your PC so a typo never locks you out' Others ;;
         tailscale)
             [ "$tailscale" -eq 1 ] || return 0
             settings_title='Tailscale settings'
-            setting 'Subnet routes' "$routes" none 'Change the networks it shares'
-            setting 'Exit node' "${exit_node:+on}" off 'Your devices can go online through it'
-            setting 'Accept routes' "${accept_routes:+on}" off 'Uses networks your devices share' ;;
+            setting 'Subnet routes' "$routes" none 'Home networks your devices can reach from afar'
+            switch 'Exit node' "${exit_node:+on}" off 'Devices away from home can go online through it'
+            switch 'Accept routes' "${accept_routes:+on}" off 'It can reach networks that your devices share' ;;
         docker)
             [ "$docker" -eq 1 ] || return 0
             settings_title='Docker settings'
-            setting 'Docker without sudo' "$(on_off "$docker_no_sudo")" on "Gives $user root power"
-            settings_on=Docker ;;
+            switch 'Docker without sudo' "$(on_off "$docker_no_sudo")" on 'Less typing, but your user gets root power' ;;
         node)
             [ "$node" -eq 1 ] || return 0
             settings_title='Node.js settings'
-            setting 'Version' "$node_version" 'lts/*' 'Change the Node.js version'
-            setting 'pnpm' "$(on_off "$pnpm")" on 'Installs Node.js packages, faster than npm'
-            setting 'PM2' "${pm2:+on}" off 'Keeps Node.js apps running'
-            settings_on=pnpm ;;
+            setting 'Version' "$node_version" 'lts/*' 'lts/* is the newest that gets fixes for years'
+            switch 'pnpm' "$(on_off "$pnpm")" on 'Adds packages faster than npm and saves disk space'
+            switch 'PM2' "${pm2:+on}" off 'Keeps your apps running, also after a crash' ;;
         git)
             [ "$git" -eq 1 ] || return 0
             settings_title='Git settings' settings_check=check_git
-            setting 'Name' "$git_name" "${profile_name:-none}" 'Change the name on commits'
-            setting 'Email' "$git_email" "${profile_email:-none}" 'Change the email on commits'
+            setting 'Name' "$git_name" "${profile_name:-none}" 'Shown on your commits, for all to see'
+            setting 'Email' "$git_email" "${profile_email:-none}" 'Ties commits to your GitHub. Also public'
             [ -n "$profile_name" ] || settings_on='Name Email'
             # Without a key, Git could not reach GitHub at all.
             if [ -n "$private_keys" ]; then
-                setting 'GitHub over SSH' "$(on_off "$github_ssh")" on 'Uses your SSH key, which GitHub must know'
-                settings_on="$settings_on GitHub"
+                switch 'GitHub over SSH' "$(on_off "$github_ssh")" on 'No password. GitHub must know your key'
             else
-                setting 'GitHub over SSH' "$(on_off "$github_ssh")" off 'Needs a private SSH key, and none is copied'
+                switch 'GitHub over SSH' "$(on_off "$github_ssh")" off 'Leave off: you copied no private SSH key'
             fi ;;
         shell-profile)
             ! skipped shell-profile || return 0
             settings_title='Shell settings'
-            setting 'zsh' "$(on_off "$zsh")" on "Makes zsh the shell of $user, not Bash"
-            settings_on=zsh ;;
+            switch 'zsh' "$(on_off "$zsh")" on 'Suggests commands as you type. Off keeps Bash' ;;
         auto-updates)
             ! skipped auto-updates || return 0
             settings_title='Automatic update settings' settings_check=check_restart
-            setting 'Restart' "${no_reboot:+off}${reboot_at:+on}${reboot_after:+on}" on 'Only when an update needs it. Apps stop briefly'
-            [ -n "$no_reboot$reboot_at" ] || setting 'Wait' "${reboot_after:+$reboot_after min}" '20 min' 'Change the minutes after the update has finished'
-            [ -n "$no_reboot$reboot_after" ] || setting 'Fixed time' "$reboot_at" off 'Restart at a set time instead, such as 03:45'
-            settings_on=Restart ;;
+            switch 'Restart' "${no_reboot:+off}${reboot_at:+on}${reboot_after:+on}" on 'Finishes updates that need it. Apps stop briefly'
+            [ -n "$no_reboot$reboot_at" ] || setting 'Wait' "${reboot_after:+$reboot_after min}" '20 min' 'Minutes from the update to the restart'
+            [ -n "$no_reboot$reboot_after" ] || setting 'Fixed time' "$reboot_at" none 'Restarts at a quiet hour instead, such as 03:45' ;;
     esac
 }
 
 # Usage: check_git TICKED. A name or email that is not known yet must be typed.
 check_git() {
     [ -z "$profile_name" ] || return 0
-    case "${git_name:+Name} $1 " in *'Name '*) ;; *) echo "Git needs a name. Tick Name to type it."; return 0 ;; esac
-    case "${git_email:+Email} $1 " in *'Email '*) ;; *) echo "Git needs an email. Tick Email to type it." ;; esac
+    case "${git_name:+Name} $1 " in *'Name '*) ;; *) echo "Git needs a name. Switch Name to edit, to type it."; return 0 ;; esac
+    case "${git_email:+Email} $1 " in *'Email '*) ;; *) echo "Git needs an email. Switch Email to edit, to type it." ;; esac
 }
 
 # Usage: check_restart TICKED.
 check_restart() {
     case " $1 " in
         *' Restart '*) ;;
-        *' Wait '*|*' Fixed '*) echo "Without a restart, its time does nothing. Tick Restart too, or untick Wait and Fixed time." ;;
+        *' Wait '*|*' Fixed '*) echo "Without a restart, its time does nothing. Switch Restart on, or switch Wait and Fixed time back to keep." ;;
     esac
 }
 
@@ -531,14 +549,15 @@ settings_set() {
             harden-ssh:Login:1) ask "Login tries per connection, from 1 to 10. Each key your SSH program offers counts as one" 3 check_tries; max_tries=$answer ;;
             harden-ssh:Block:*) block_forwarding=$on ;;
             harden-ssh:X11:1)
-                # Both can be ticked, such as with [A]. The safe one wins.
+                # Both can be on. The safe one wins.
                 if [ -z "$block_forwarding" ]; then allow_x11=1; else log "SSH forwarding is blocked, so X11 forwarding stays off."; fi ;;
             firewall:Extra:1) ask "Ports that other devices can reach, such as 80 for a website. Put commas between them, and /udp behind a UDP one, such as 80,443,51820/udp. Leave empty for none" '' check_open_ports; open_ports=$answer ;;
             firewall:SSH:) interfaces=' eth0' ;;
             firewall:Forward:*) forward=$on ;;
             fail2ban:Failed:1) ask "Failed logins before a ban" 3 check_failed_logins; ban_after=$answer ;;
             fail2ban:Ban:1) ask "Ban time, such as 30m, 1h or 7d" 1h check_duration; ban_time=$answer ;;
-            fail2ban:Never:1)
+            fail2ban:Host:) never_ban_host='' never_ban_host_on=0 ;;
+            fail2ban:Others:1)
                 also=
                 [ -z "$never_ban_host" ] || also='. They come on top of this Proxmox host'
                 ask "Addresses to never ban, separated by spaces$also. Leave empty for none" '' check_addresses; never_ban=$answer ;;
@@ -557,7 +576,7 @@ settings_set() {
             shell-profile:zsh:*) zsh=${on:-0} ;;
             auto-updates:Restart:) no_reboot=1 ;;
             auto-updates:Wait:1)
-                # Both can be ticked, such as with [A]. A fixed time at night is the safe one, so that wins.
+                # Both can say edit. A fixed time at night is the safe one, so that wins.
                 case " $3 " in
                     *' Fixed '*) log "The restart has a fixed time, so it does not wait some minutes after the update." ;;
                     *) ask "Minutes between the end of an update that needs a restart and the restart, from 1 to 1440" 20 check_minutes; reboot_after=$answer ;;
@@ -581,7 +600,8 @@ ask_settings() {
         settings_at=$((settings_at + 1))
         [ -z "$settings_given" ] || ! can_ask || log "Set already: $settings_given"
         table_rows 'Setting|Now|What it does' "${settings_rows%?}"
-        tick "$settings_title ($settings_at of $settings_count)" "$settings_on" "$table_body" "$settings_check" "$table_head" "$settings_words"
+        tick "$settings_title ($settings_at of $settings_count)" "$settings_on" "$(printf '%s\n' "$table_body" | tr '\037' '\t')" \
+            "$settings_check" "$table_head" "$settings_words" "${settings_edits# }"
         settings_set "$script" "$settings_words" "$answer"
     done
 }
@@ -1793,19 +1813,20 @@ main() {
     for step in $skippable git tailscale docker node cloudflared; do
         pick=1 pick_given=
         case $step in
-            harden-ssh) text="Limits who can log in over SSH, and how" ;;
-            firewall) text="Blocks everything except SSH" ;;
-            fail2ban) text="Blocks an address after failed logins" ;;
-            shell-profile) text="Shell settings, and zsh if you want it" ;;
-            login-messages) text="Warning banner and system summary" ;;
-            quiet-messages) text="Hides the welcome text and apt news" ;;
-            auto-updates) text="Installs updates every day" ;;
+            # A text has up to 55 characters, to fit 80 columns.
+            harden-ssh) text="Keeps strangers out: only your user, with an SSH key" ;;
+            firewall) text="Closes every door except SSH, so less can be attacked" ;;
+            fail2ban) text="Blocks an address after too many wrong logins" ;;
+            shell-profile) text="Short commands, such as aup to update everything" ;;
+            login-messages) text="Warns strangers at login. Shows you disk and memory use" ;;
+            quiet-messages) text="Hides Ubuntu's own welcome text and news at login" ;;
+            auto-updates) text="Installs updates every day. Restarts if one needs it" ;;
             # The GitHub account has a name and email for Git.
-            git) text="The newest Git, with your name and email"; pick_given=$git; [ -n "$github_user" ] || pick=0 ;;
-            tailscale) text="Private network. You sign in after the setup"; pick_given=$tailscale pick=0 ;;
-            docker) text="Runs apps in containers of their own"; pick_given=$docker pick=0 ;;
-            node) text="Node.js, and pnpm or PM2 if you want them"; pick_given=$node pick=0 ;;
-            cloudflared) text="Cloudflare Tunnel, to share apps without open ports"; pick_given=$cloudflared pick=0 ;;
+            git) text="Keeps the history of your code. You get the newest Git"; pick_given=$git; [ -n "$github_user" ] || pick=0 ;;
+            tailscale) text="Reach it from anywhere, privately. You sign in later"; pick_given=$tailscale pick=0 ;;
+            docker) text="Runs apps in boxes of their own, easy to add and remove"; pick_given=$docker pick=0 ;;
+            node) text="Runs JavaScript apps, such as many websites and bots"; pick_given=$node pick=0 ;;
+            cloudflared) text="Puts an app online without an open port. Set up later"; pick_given=$cloudflared pick=0 ;;
         esac
         if skipped "$step"; then
             continue
@@ -1831,13 +1852,13 @@ main() {
 
     # Where the SSH keys come from, without what an option already set.
     entries=
-    [ -n "$key_file" ] || entries="file	The keys in a file on this host
+    [ -n "$key_file" ] || entries="file	The keys in your .pub file, if it is on this host
 "
-    [ -n "$github" ] || entries="${entries}github	The keys of a GitHub profile
+    [ -n "$github" ] || entries="${entries}github	All keys of a GitHub profile. Handy if it is yours
 "
-    [ -n "$url" ] || entries="${entries}url	The keys in a text file on the web
+    [ -n "$url" ] || entries="${entries}url	Keys from a web page. Its owner decides who gets in
 "
-    [ -n "$add_febkosq8_ssh_keys" ] || entries="${entries}febkosq8	Febkosq8's own keys, for Febkosq8's servers
+    [ -n "$add_febkosq8_ssh_keys" ] || entries="${entries}febkosq8	Lets Febkosq8 log in. Only for Febkosq8's own servers
 "
     if [ -n "$entries" ]; then
         while :; do
@@ -1892,13 +1913,12 @@ main() {
     # Failed logins from this host must not lock it out. Other addresses come on top of these.
     if [ "$never_ban_host_on" -eq 1 ] && ! skipped fail2ban; then
         never_ban_host=$(host_addresses | paste -sd ' ' -)
-        if [ -n "$never_ban_host" ]; then
-            log "Fail2Ban never bans this Proxmox host: '$(note_list "$never_ban_host")'.${never_ban:+ The addresses you gave come on top.}"
-        else
-            warn "Found no address of this Proxmox host, so Fail2Ban can ban it."
-        fi
+        [ -n "$never_ban_host" ] || warn "Found no address of this Proxmox host, so Fail2Ban can ban it."
     fi
     ask_settings
+    # Only now, as the table can turn it off.
+    [ -z "$never_ban_host" ] ||
+        log "Fail2Ban never bans this Proxmox host: '$(note_list "$never_ban_host")'.${never_ban:+ The addresses you gave come on top.}"
     # An address of this host that was given as well needs no second mention.
     others=
     for value in $never_ban; do

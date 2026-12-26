@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.1'
+version='1.5.2'
 title='User setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates a sudo user and gives it SSH keys. An existing user is kept and updated.'
@@ -303,13 +303,13 @@ main() {
     copy_only=$(only_one "$with_keys")
     sources=
     tab=$(printf '\t')
-    [ -n "$copy_from" ] || [ -z "$with_keys" ] || sources="user${tab}The keys of ${copy_only:-another user on this system}
+    [ -n "$copy_from" ] || [ -z "$with_keys" ] || sources="user${tab}Lets in whoever logs in as ${copy_only:-another user of this system}
 "
-    [ "$add_github" -eq 1 ] || sources="${sources}github${tab}The keys of a GitHub profile
+    [ "$add_github" -eq 1 ] || sources="${sources}github${tab}All keys of a GitHub profile. Handy if it is yours
 "
-    [ -n "$url" ] || sources="${sources}url${tab}The keys in a text file on the web
+    [ -n "$url" ] || sources="${sources}url${tab}Keys from a web page. Its owner decides who gets in
 "
-    [ -n "$add_febkosq8_ssh_keys" ] || sources="${sources}febkosq8${tab}Febkosq8's own keys, for Febkosq8's servers
+    [ -n "$add_febkosq8_ssh_keys" ] || sources="${sources}febkosq8${tab}Lets Febkosq8 log in. Only for Febkosq8's own servers
 "
     add_febkosq8_ssh_keys=${add_febkosq8_ssh_keys:-0}
     if [ -n "$sources" ]; then

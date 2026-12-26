@@ -45,8 +45,9 @@ Creates an Ubuntu container, starts it, and runs the [Linux setup](../README.md)
 
 > [!TIP]
 > - The script asks about each option you leave out. Enter picks the default. It does not ask what has only one answer, or where to keep a template that is already downloaded.
-> - First you tick the scripts to run. Then each of them that has something to set shows one table, such as "SSH settings (1 of 3)". A tick means on. A row that changes a value, such as the SSH port, asks for it right after its table.
-> - If you tick two settings that exclude each other, the safer one wins. Blocked SSH forwarding turns X11 forwarding off, and a fixed restart time replaces the minutes after the update.
+> - First you tick the scripts to run. Then each of them that has something to set shows one table, such as "SSH settings (1 of 3)". There `[Space]` switches a row and `[Enter]` accepts the table.
+> - The box of a setting says `on` or `off`. For a value, such as the SSH port, it says `keep` to use the value shown, or `edit` to be asked for another one right after the table.
+> - If you choose two settings that exclude each other, the safer one wins. Blocked SSH forwarding turns X11 forwarding off, and a fixed restart time replaces the minutes after the update.
 > - A setting from the command line is not asked again. See [Options](../README.md#options) for how the questions work.
 > - To set options, type them at the end of the command, right after `-s --`.
 > - Replace the parts in `< >`, with the brackets, by your own values.
