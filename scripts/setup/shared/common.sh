@@ -2,7 +2,7 @@
 # Log lines, errors, run time and the state file. Also two helpers that keep files and firewall rules clean.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.4.0
+# Version: 1.5.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Lines look like [25-Dec-2026 17:05:04 UTC] [LEVEL] [script] message, with [core] for the shared parts. The loader block in
@@ -18,6 +18,8 @@ state_owner=
 state_where=
 # What a run that the user stops leaves behind, as a sentence for that line. Empty when there is nothing to say.
 state_left=
+# A script sets this to 1 before "exit 1" when the user said no to all of it, as that is not a failure.
+state_no=
 # A function that state_end runs first, for a script that keeps something on the screen, such as a status line.
 state_hook=
 state_t0=$load_t0
@@ -403,8 +405,9 @@ state_end() {
     state_rc=${1:-$?}
     [ -z "$state_hook" ] || "$state_hook"
     state_stopped="after '$(took "$state_t0")'${state_where:+, in $state_where}.${state_left:+ $state_left}"
-    case $state_rc in
-        0) state_line=$(say_as core SUCCESS "Finished in '$(took "$state_t0")'.") ;;
+    case $state_rc${state_no:+no} in
+        0*) state_line=$(say_as core SUCCESS "Finished in '$(took "$state_t0")'.") ;;
+        1no) state_line=$(say_as core WARN "You stopped this $state_stopped") ;;
         129) state_line=$(say_as core WARN "A closed terminal stopped this $state_stopped") ;;
         130) state_line=$(say_as core WARN "You stopped this with Ctrl-C $state_stopped") ;;
         143) state_line=$(say_as core WARN "A TERM signal stopped this $state_stopped") ;;

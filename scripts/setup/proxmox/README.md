@@ -144,8 +144,8 @@ Each run writes a state file on the host, and each step writes its own inside th
 | `--zsh` | Installs zsh and makes it the user's default shell. Needs the `shell-profile` step. | On, unless you skip that step |
 | `--no-zsh` | Keeps Bash as the user's shell. | Off |
 | `--git` | Installs the newest Git from the Git team, and sets it up for the user. Needs a name and email. | On with `--github-user`, `--git-name`, `--git-email` or `--git-add-private-gpg-key`, or else off |
-| `--git-name <gitName>` | The name on the user's commits. Includes `--git`. | The GitHub account's with `--github-user`, or else none |
-| `--git-email <gitEmail>` | The email on the user's commits. Includes `--git`. | The GitHub account's with `--github-user`, or else none |
+| `--git-name <gitName>` | The name on the user's commits. Includes `--git`. | The GitHub account's with `--github-user`, or else the GPG key's, or else none |
+| `--git-email <gitEmail>` | The email on the user's commits. Includes `--git`. | The GitHub account's with `--github-user`, or the GPG key's when they differ, or else none |
 | `--git-add-private-gpg-key <pathToPrivateGpgKey>` | Copies the private GPG key in this file from the host to the user's keyring, and signs every commit with it. The host needs GnuPG. Includes `--git`. | None |
 | `--git-use-github-ssh` | Git uses SSH for every GitHub address. The user then needs an SSH key that GitHub knows, for example from `--add-private-ssh-key`. Needs `--git`. | On with `--git` and `--add-private-ssh-key`, or else off |
 | `--no-git-use-github-ssh` | Git uses each GitHub address as it is. | Off |
@@ -164,7 +164,9 @@ Public keys let someone log in to the container. The private key lets your user 
 
 Without the option, the script offers to list the private keys in the `~/.ssh` of root and the login users on the host, by path and public key. A key that can log in to the host as root has a note in the list, and you get a warning if you choose it, because whoever gets it in the container then controls the host. A key with a passphrase is checked only as far as possible without that passphrase.
 
-With `--github-user`, Git gets the public name and email of that GitHub account, or its noreply address when the email is hidden. `--git-name` and `--git-email` replace them, and without a GitHub account Git needs both.
+With `--github-user`, Git gets the public name and email of that GitHub account, or its noreply address when the email is hidden. `--git-name` and `--git-email` replace them. Without a GitHub account, they come from the GPG key, or else Git needs both.
+
+With a GPG key that does not have the GitHub email, Git uses the email of the key. GitHub shows a signed commit as Verified only when its email is in the key and is a verified email of your account.
 
 With Git, the script also offers to copy a GPG key that signs the user's commits. You choose it from the keyrings of root and the login users on the host, or give a key file. For a key with a password, gpg asks for that password in your terminal, and the copy keeps it. The summary and the container's note show only the ID and name of the key. [Git](../README.md#git) says how to make a key file for `--git-add-private-gpg-key`.
 

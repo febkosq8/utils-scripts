@@ -2,7 +2,7 @@
 # Reads private GPG keys, for signing Git commits. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.0.0
+# Version: 1.1.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Succeeds when all of gpg that these functions need is here.
@@ -11,21 +11,25 @@ gpg_ready() {
 }
 
 # Reads "gpg --with-colons --with-keygrip" and prints a line for each key, with tabs between: the ID, ok or why it cannot sign,
-# the end time or -, the keygrips of the parts that can sign or -, and the name or -.
+# the end time or -, the keygrips of the parts that can sign or -, the emails with spaces between or -, and the name or -.
 gpg_rows() {
     LC_ALL=C awk -F: '
         function put() {
-            if (id != "") printf "%s\t%s\t%s\t%s\t%s\n", id, state, (ends == "" ? "-" : ends), (grips == "" ? "-" : grips), (name == "" ? "-" : name)
+            if (id != "") printf "%s\t%s\t%s\t%s\t%s\t%s\n", id, state, (ends == "" ? "-" : ends), (grips == "" ? "-" : grips), (mails == "" ? "-" : mails), (name == "" ? "-" : name)
         }
         $1 == "pub" || $1 == "sec" {
             put()
-            id = $5; ends = $7; grips = name = ""
+            id = $5; ends = $7; grips = mails = name = ""
             state = $2 == "r" ? "revoked" : $2 == "e" ? "expired" : $12 ~ /S/ ? "ok" : "other"
             signs = $12 ~ /s/
         }
         $1 == "sub" || $1 == "ssb" { signs = $12 ~ /s/ && $2 !~ /^[re]/ }
         $1 == "grp" && signs { grips = grips (grips == "" ? "" : " ") $10 }
-        $1 == "uid" && name == "" && $2 !~ /^[re]/ { name = $10; gsub(/\\x3a/, ":", name) }
+        $1 == "uid" && $2 !~ /^[re]/ {
+            gsub(/\\x3a/, ":", $10)
+            if (name == "") name = $10
+            if (match($10, /<[^<> ]+>$/)) mails = mails (mails == "" ? "" : " ") substr($10, RSTART + 1, RLENGTH - 2)
+        }
         END { put() }
     ' | LC_ALL=C sed "s/$(printf '\302')[$(printf '\200')-$(printf '\237')]//g"
 }
@@ -47,7 +51,7 @@ gpg_time() {
     if [ "$1" = - ]; then echo never; else LC_ALL=C date -u -d "@$1" '+%d-%b-%Y %H:%M:%S UTC' 2>/dev/null || LC_ALL=C date -u -r "$1" '+%d-%b-%Y %H:%M:%S UTC'; fi
 }
 
-# Usage: gpg_file_look FILE. Prints the ID of the key in FILE, yes or no for a password, the end time and the name, with tabs
+# Usage: gpg_file_look FILE. Prints the ID of the key in FILE, yes or no for a password, the end time, the emails and the name, with tabs
 # between them. If the key cannot be used, it prints why and fails. It needs a shell of its own, as in $().
 # gpg only shows all of this for a key it has, so the key goes into an empty keyring that is then removed.
 gpg_file_look() {
@@ -83,7 +87,7 @@ gpg_file_look() {
         printf "'%s' has more than one private GPG key. Give a file with only one. This makes it: %s\n" "$1" "$look_how"
         return 1
     fi
-    IFS=$(printf '\t') read -r look_id look_state look_ends look_grips look_name <<EOF
+    IFS=$(printf '\t') read -r look_id look_state look_ends look_grips look_mails look_name <<EOF
 $look_rows
 EOF
     case $look_state in
@@ -100,23 +104,86 @@ EOF
         printf "'%s' does not have the part of GPG key '%s' that signs. It can be on a smart card.\n" "$1" "$look_id"
         return 1
     fi
-    printf '%s\t%s\t%s\t%s\n' "$look_id" "$look_locked" "$(gpg_time "$look_ends")" "$look_name"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$look_id" "$look_locked" "$(gpg_time "$look_ends")" "$look_mails" "$look_name"
 }
 
 check_gpg_file() {
     [ -z "$1" ] || gpg_look=$(gpg_file_look "$1") || printf '%s\n' "$gpg_look"
 }
 
-# Usage: gpg_read FILE. Sets $gpg_id, $gpg_password (yes or no), $gpg_expires and $gpg_name. If the key is wrong, $problem says why.
+# Usage: gpg_read FILE. Sets $gpg_id, $gpg_password (yes or no), $gpg_expires, $gpg_mails and $gpg_name. If the key is wrong, $problem
+# says why.
 gpg_read() {
     gpg_id='' problem=''
     if gpg_look=$(gpg_file_look "$1"); then
-        IFS=$(printf '\t') read -r gpg_id gpg_password gpg_expires gpg_name <<EOF
+        IFS=$(printf '\t') read -r gpg_id gpg_password gpg_expires gpg_mails gpg_name <<EOF
 $gpg_look
 EOF
     else
         problem=${gpg_look:-Could not read the GPG key.}
     fi
+}
+
+# Prints the emails of the key that Git can use, each once and on a line of its own. The script itself has check_git_email.
+# Read all of it: with head or grep -q, dash prints an error about the closed pipe.
+gpg_emails() {
+    [ -n "$gpg_id" ] || return 0
+    printf '%s\n' "$gpg_mails" | tr ' ' '\n' | awk '!seen[tolower($0)]++' | while IFS= read -r look_mail; do
+        [ -n "$(check_git_email "$look_mail")" ] || printf '%s\n' "$look_mail"
+    done
+}
+
+# Usage: gpg_has_mail EMAIL. Succeeds when the key has this email.
+gpg_has_mail() {
+    gpg_emails | grep -Fxi -e "$1" >/dev/null
+}
+
+# Usage: ask_git_email QUESTION DEFAULT. Lists the emails of the GPG key and of GitHub, if there are any. A default from elsewhere
+# gets a row too.
+ask_git_email() {
+    email_rows=$({
+        gpg_emails | awk '{ print $0 "\tGPG key" }'
+        [ -z "$github_email" ] || printf '%s\t%s\n' "$github_email" "$github_email_from"
+    } | awk -F '\t' -v now="$2" '
+        { id = tolower($1) }
+        id in from { from[id] = from[id] ", " $2; next }
+        { row[++count] = id; from[id] = $2; email[id] = id == tolower(now) ? now : $1 }
+        END {
+            if (count && now != "" && !(tolower(now) in from)) print now "\tGit now"
+            for (i = 1; i <= count; i++) print email[row[i]] "\t" from[row[i]]
+        }')
+    if [ -n "$email_rows" ] && can_ask; then
+        table_rows 'Email|From' "$email_rows"
+        choose "$1" "$2" "$(printf '%s\n' "$table_body" | awk '{ print $1 "\t" $0 }')
+other	Another email" "$table_head"
+        [ "$answer" = other ] || return 0
+    fi
+    ask "$1" "$2" check_git_email
+}
+
+# Fills in $profile_name and $profile_email, which come from GitHub, with what is in the key. An email of GitHub that is not in the
+# key is replaced, as GitHub then shows a signed commit as Unverified. The script itself has check_git_name and check_git_email.
+gpg_profile() {
+    if [ -z "$profile_name" ]; then
+        # Such as: Name (comment) <email>
+        profile_name=$(printf '%s\n' "$gpg_name" | sed 's/ *<[^<>]*>$//; s/ *(.*)$//; s/^-$//')
+        case $profile_name in *@*) profile_name='' ;; esac
+        find_problem check_git_name "$profile_name"
+        [ -z "$problem" ] || profile_name=
+    fi
+    gpg_mail=$(gpg_emails | sed -n 1p)
+    if [ -n "$gpg_mail" ] && ! gpg_has_mail "$profile_email"; then
+        [ -z "$profile_email" ] || [ -n "$git_email" ] ||
+            log "Git uses '$gpg_mail' from the GPG key. With '$profile_email', GitHub would show signed commits as Unverified."
+        profile_email=$gpg_mail
+    fi
+    problem=
+}
+
+# Warns when $git_email is not in the key.
+gpg_mail_check() {
+    gpg_has_mail "$git_email" ||
+        warn "'$git_email' is not in the GPG key, so GitHub shows signed commits as Unverified."
 }
 
 # The loader checks this last line, so a file that was cut off is never used.

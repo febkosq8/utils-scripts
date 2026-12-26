@@ -2,7 +2,7 @@
 # Reads SSH keys and names from GitHub, the web and this machine. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.3.2
+# Version: 1.4.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Usage: github_name VALUE. Prints the account name in a name or github.com address, or nothing if it is neither.
@@ -39,13 +39,41 @@ github_profile() {
     profile_email=$(profile_field email)
     # shortcut: a name with a JSON escape, such as \" or \u00e9, is not decoded. The login is used instead.
     case $profile_name in ''|*\\*) profile_name=$login ;; esac
+    github_email_from='GitHub profile'
+    [ -n "$profile_email" ] || github_email_from='GitHub, private'
     profile_email=${profile_email:-$account_id+$login@users.noreply.github.com}
+    # A GPG key can replace $profile_email later.
+    github_email=$profile_email
     find_problem check_git_name "$profile_name"
     [ -n "$problem" ] || find_problem check_git_email "$profile_email"
     [ "$code" = 200 ] && [ -n "$login" ] && [ "$(github_name "$login")" = "$login" ] || problem=odd
     case $account_id in ''|*[!0-9]*) problem=odd ;; esac
     case $profile_email in *\\*) problem=odd ;; esac
-    [ -z "$problem" ] || problem="Could not read a Git name and email from 'github.com/$1' (answer: '$code')."
+    [ -n "$problem" ] || return 0
+    profile_name='' profile_email='' github_email=''
+    case $code in
+        404) problem="No GitHub user '$1'." ;;
+        403|429) problem="GitHub refuses more reads for now, so '$1' was not read (HTTP '$code')." ;;
+        curl*) problem="Could not reach GitHub to read '$1' ($code)." ;;
+        200) problem="GitHub gave no usable name and email for '$1'." ;;
+        *) problem="GitHub could not show '$1' (HTTP '$code')." ;;
+    esac
+}
+
+# Asks if a GitHub profile fills in the name and email for Git, and which one, until it can be read or the answer is empty. The
+# account goes into $github_user. This adds no SSH keys.
+ask_github_profile() {
+    ask_yes "Import from your GitHub profile?" n
+    [ "$answer" -eq 1 ] || return 0
+    while :; do
+        ask "GitHub username" '' check_github
+        [ -n "$answer" ] || return 0
+        github_profile "$(github_name "$answer")"
+        [ -n "$problem" ] || break
+        say ERROR "$problem" >&2
+    done
+    github_user=$login
+    success "Found '$login': '$profile_name', '$profile_email'"
 }
 
 # Usage: profile_field NAME. Prints a field of the GitHub answer in $profile, or nothing when it is null or missing.
@@ -396,9 +424,11 @@ ask_private_keys() {
     while :; do
         private_keys=
         answer='file'
-        [ -z "$keys_found" ] || tick "Private SSH keys to copy to '$1', one of each type" '' \
-            "$(printf '%s\n' "$keys_found" | awk -F '\t' '{ printf "%-5s %s\t%s\n", "key" NR, $1 ($3 == "" ? "" : " (" $3 ")"), $2 }')
-file  Another file" check_anything 'Key   File'
+        if [ -n "$keys_found" ]; then
+            table_rows 'Key|File|Public key' "$(printf '%s\n' "$keys_found" | awk -F '\t' '{ print "key" NR "\t" $1 ($3 == "" ? "" : " (" $3 ")") "\t" $2 }')
+file	Another file"
+            tick "Private SSH keys to copy to '$1', one of each type" '' "$table_body" check_anything "$table_head"
+        fi
         for key_choice in $answer; do
             if [ "$key_choice" = file ]; then
                 ask "Private SSH key file. Leave empty for none" '' check_private_key

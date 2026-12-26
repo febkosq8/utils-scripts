@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.0'
+version='1.8.0'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
@@ -408,15 +408,8 @@ setting_row() {
     fi
     settings_word=${5:-${1%% *}}
     settings_words="$settings_words${settings_words:+ }$settings_word"
-    # The names and the texts leave little room on 80 columns, so a longer value gets a line of its own below the row. ask_settings
-    # puts a tab in the place of \037, as table_rows would make a column of it.
-    if [ "${#3}" -gt 8 ]; then
-        settings_rows="$settings_rows$1		$4$(printf '\037')$3
+    settings_rows="$settings_rows$1	$3	$4
 "
-    else
-        settings_rows="$settings_rows$1	$3	$4
-"
-    fi
 }
 
 # Usage: setting NAME GIVEN NOW TEXT [VALUE]. A row for a value. NOW is used, unless the row says edit.
@@ -444,7 +437,8 @@ host_addresses() {
 
 # Usage: settings_of SCRIPT. Sets $settings_title, $settings_rows, $settings_words (the values of the rows), $settings_edits (the ones
 # for a value), $settings_on (what is on or on edit at first) and $settings_check. No rows means that there is nothing to ask.
-# A text has to fit 80 columns: 68 characters for the longest name, the longest value of up to 8, two spaces after each, and the text.
+# A row should fit on one line of 80 columns: 68 characters for the longest name, the longest value, two spaces after each, and the text.
+# A longer cell goes on below itself.
 settings_of() {
     settings_rows='' settings_words='' settings_edits='' settings_given='' settings_on='' settings_check=check_anything
     case $1 in
@@ -473,14 +467,14 @@ settings_of() {
         fail2ban)
             ! skipped fail2ban || return 0
             settings_title='Fail2Ban settings'
-            setting 'Failed logins' "$ban_after" 3 'Wrong logins before an address is blocked'
-            setting 'Ban time' "$ban_time" 1h 'How long that address stays blocked'
+            setting 'Failed logins' "$ban_after" 3 'Wrong logins before a lockout'
+            setting 'Ban time' "$ban_time" 1h 'How long the lockout lasts'
             if [ "$never_ban_host_on" -eq 0 ]; then
                 switch 'Never ban this host' off off ''
             elif [ -n "$never_ban_host" ]; then
-                switch 'Never ban this host' '' on 'You can always log in from Proxmox itself' Host "$(note_list "$never_ban_host")"
+                switch 'Never ban this host' '' on 'Proxmox can always log in' Host "$(note_list "$never_ban_host")"
             fi
-            setting 'Never ban others' "${never_ban# }" none 'Add your PC so a typo never locks you out' Others ;;
+            setting 'Never ban others' "${never_ban# }" none 'Add your PC, in case of typos' Others ;;
         tailscale)
             [ "$tailscale" -eq 1 ] || return 0
             settings_title='Tailscale settings'
@@ -500,9 +494,10 @@ settings_of() {
         git)
             [ "$git" -eq 1 ] || return 0
             settings_title='Git settings' settings_check=check_git
-            setting 'Name' "$git_name" "${profile_name:-none}" 'Shown on your commits, for all to see'
-            setting 'Email' "$git_email" "${profile_email:-none}" 'Ties commits to your GitHub. Also public'
-            [ -n "$profile_name" ] || settings_on='Name Email'
+            setting 'Name' "$git_name" "${profile_name:-none}" 'Public name on your commits'
+            setting 'Email' "$git_email" "${profile_email:-none}" 'Public. Links commits to you'
+            [ -n "$profile_name" ] || settings_on=Name
+            [ -n "$profile_email" ] || settings_on="$settings_on Email"
             # Without a key, Git could not reach GitHub at all.
             if [ -n "$private_keys" ]; then
                 switch 'GitHub over SSH' "$(on_off "$github_ssh")" on 'No password. GitHub must know your key'
@@ -524,9 +519,8 @@ settings_of() {
 
 # Usage: check_git TICKED. A name or email that is not known yet must be typed.
 check_git() {
-    [ -z "$profile_name" ] || return 0
-    case "${git_name:+Name} $1 " in *'Name '*) ;; *) echo "Git needs a name. Switch Name to edit, to type it."; return 0 ;; esac
-    case "${git_email:+Email} $1 " in *'Email '*) ;; *) echo "Git needs an email. Switch Email to edit, to type it." ;; esac
+    case "${git_name:+Name }${profile_name:+Name }$1 " in *'Name '*) ;; *) echo "Git needs a name. Switch Name to edit, to type it."; return 0 ;; esac
+    case "${git_email:+Email }${profile_email:+Email }$1 " in *'Email '*) ;; *) echo "Git needs an email. Switch Email to edit, to type it." ;; esac
 }
 
 # Usage: check_restart TICKED.
@@ -571,7 +565,7 @@ settings_set() {
             git:Name:) git_name=$profile_name ;;
             git:Name:1) ask "Name for Git commits" "$profile_name" check_git_name; git_name=$answer ;;
             git:Email:) git_email=$profile_email ;;
-            git:Email:1) ask "Email for Git commits" "$profile_email" check_git_email; git_email=$answer ;;
+            git:Email:1) ask_git_email "Email for Git commits" "$profile_email"; git_email=$answer ;;
             git:GitHub:*) github_ssh=${on:-0} ;;
             shell-profile:zsh:*) zsh=${on:-0} ;;
             auto-updates:Restart:) no_reboot=1 ;;
@@ -600,7 +594,7 @@ ask_settings() {
         settings_at=$((settings_at + 1))
         [ -z "$settings_given" ] || ! can_ask || log "Set already: $settings_given"
         table_rows 'Setting|Now|What it does' "${settings_rows%?}"
-        tick "$settings_title ($settings_at of $settings_count)" "$settings_on" "$(printf '%s\n' "$table_body" | tr '\037' '\t')" \
+        tick "$settings_title ($settings_at of $settings_count)" "$settings_on" "$table_body" \
             "$settings_check" "$table_head" "$settings_words" "${settings_edits# }"
         settings_set "$script" "$settings_words" "$answer"
     done
@@ -621,7 +615,7 @@ gpg_keys_find() {
         gpg_keys=$(home_of "$gpg_user")/.gnupg/private-keys-v1.d
         [ -d "$gpg_keys" ] || continue
         gpg_as "$gpg_user" gpg --batch --no-auto-check-trustdb --list-keys --with-colons --with-keygrip 2>/dev/null </dev/null | gpg_rows |
-            while IFS=$(printf '\t') read -r look_id look_state look_ends look_grips look_name; do
+            while IFS=$(printf '\t') read -r look_id look_state look_ends look_grips _ look_name; do
                 [ "$look_state" = ok ] || continue
                 for look_grip in $look_grips; do
                     look_locked=$(gpg_as "$gpg_user" cat "$gpg_keys/$look_grip.key" 2>/dev/null </dev/null | gpg_locked)
@@ -682,7 +676,9 @@ ask_gpg_key() {
         answer='file'
         if [ -n "$keys_found" ]; then
             table_rows 'User|ID|Password|Expires|Name' "$keys_found"
-            choose_table "GPG key to copy" key1 "$(printf '%s\n' "$table_body" | awk '{ print "key" NR "\t" $0 }')
+            # A key can be in the keyrings of two users. The first two columns of the table are the user and the ID.
+            choose_table "GPG key to copy" "$(printf '%s\n' "$keys_found" | awk '{ print $2 " of " $1; exit }')" \
+                "$(printf '%s\n' "$table_body" | awk '{ print $2 " of " $1 "\t" $0 }')
 file	A key file" "$table_head"
         fi
         if [ "$answer" = file ]; then
@@ -692,7 +688,7 @@ file	A key file" "$table_head"
             gpg_take "$gpg_file"
         else
             IFS=$(printf '\t') read -r gpg_user gpg_id gpg_password _ <<EOF
-$(printf '%s\n' "$keys_found" | sed -n "${answer#key}p")
+$(printf '%s\n' "$keys_found" | awk -v key="$answer" '$2 " of " $1 == key { print; exit }')
 EOF
             gpg_export "$gpg_user" "$gpg_id" "$gpg_password"
         fi
@@ -1162,8 +1158,12 @@ rerun_command() {
         /*) set -- "$@" --add-file-public-ssh-keys "$key_file" ;;
         *) set -- "$@" --add-file-public-ssh-keys "$PWD/$key_file" ;;
     esac
-    # Without its keys, the account only gave the Git name and email, and those are in the command themselves.
-    [ -z "$github" ] || set -- "$@" --github-user "$github" --add-github-user-public-ssh-keys
+    # Without its keys, the account only gives the Git name and email. It also turns Git on, so it is left out without Git.
+    if [ -n "$github" ]; then
+        set -- "$@" --github-user "$github" --add-github-user-public-ssh-keys
+    elif [ -n "$github_user" ] && [ "$git" -eq 1 ]; then
+        set -- "$@" --github-user "$github_user"
+    fi
     set -- "$@" ${url:+--add-url-public-ssh-keys "$url"}
     [ "$add_febkosq8_ssh_keys" -eq 0 ] || set -- "$@" --add-febkosq8-public-ssh-keys
     while IFS= read -r key_path; do
@@ -1566,8 +1566,8 @@ main() {
     id='' hostname='' ubuntu='' template_storage='' storage='' disk='' cores='' memory='' swap=''
     bridge='' vlan='' ip='' gateway='' privileged='' onboot=''
     user='' key_file='' github_user='' add_github=0 github='' github_keys='' url_from='' url='' url_keys='' add_febkosq8_ssh_keys='' private_keys='' passwordless='' timezone='' ssh_port='' allow_root='' allow_password='' skip=''
-    tailscale='' docker='' node='' pnpm='' pm2='' cloudflared='' zsh='' git='' git_name='' git_email='' profile_name='' profile_email=''
-    dns='' docker_no_sudo='' node_version='' github_ssh='' gpg_file='' gpg_id='' gpg_name='' gpg_dir='' gpg_stop=''
+    tailscale='' docker='' node='' pnpm='' pm2='' cloudflared='' zsh='' git='' git_name='' git_email='' profile_name='' profile_email='' github_email=''
+    dns='' docker_no_sudo='' node_version='' github_ssh='' gpg_file='' gpg_id='' gpg_name='' gpg_dir='' gpg_stop='' user_default=''
     max_tries='' block_forwarding='' allow_x11='' open_ports='' interfaces='' forward='' ban_after='' ban_time='' never_ban=''
     routes='' exit_node='' accept_routes='' reboot_at='' reboot_after='' no_reboot='' never_ban_host='' never_ban_host_on=1 turned_off=''
     while [ $# -gt 0 ]; do
@@ -1807,8 +1807,14 @@ main() {
     [ -n "$privileged" ] || { ask_yes "Make it a privileged container? Root inside is then root on this host" n; privileged=$answer; }
     [ -n "$onboot" ] || { ask_yes "Start it when Proxmox starts?" y; onboot=$answer; }
 
-    # Setup questions. The scripts to run come first, as the SSH keys and the settings depend on them.
-    [ -n "$user" ] || { ask "User to create inside the container" '' check_user; user=$answer; }
+    # Setup questions. The scripts to run come before the SSH keys and the settings, which depend on them.
+    if can_ask; then
+        [ -n "$github_user" ] || [ "$add_github" -eq 1 ] || { [ -n "$git_name" ] && [ -n "$git_email" ]; } ||
+            ask_github_profile
+        user_default=$(printf '%s\n' "$github_user" | tr '[:upper:]' '[:lower:]')
+        [ -z "$(check_user "$user_default")" ] || user_default=
+    fi
+    [ -n "$user" ] || { ask "User to create inside the container" "$user_default" check_user; user=$answer; }
     git_given=$git picks_offered='' picks_on='' picks_given='' entries=''
     for step in $skippable git tailscale docker node cloudflared; do
         pick=1 pick_given=
@@ -1854,7 +1860,7 @@ main() {
     entries=
     [ -n "$key_file" ] || entries="file	The keys in your .pub file, if it is on this host
 "
-    [ -n "$github" ] || entries="${entries}github	All keys of a GitHub profile. Handy if it is yours
+    [ -n "$github" ] || entries="${entries}github	$(if [ -n "$github_user" ]; then echo "All keys of github.com/$github_user can log in"; else echo 'All keys of a GitHub profile. Handy if it is yours'; fi)
 "
     [ -n "$url" ] || entries="${entries}url	Keys from a web page. Its owner decides who gets in
 "
@@ -1901,21 +1907,22 @@ main() {
     [ -n "$timezone" ] || { ask "Time zone" "$host_timezone" check_timezone; timezone=$answer; }
 
     # The GitHub account fills in what no option gave.
-    if [ "$git" -eq 1 ] && [ -n "$github_user" ] && { [ -z "$git_name" ] || [ -z "$git_email" ]; }; then
+    if [ "$git" -eq 1 ] && [ -n "$github_user" ] && [ -z "$profile_name" ] && { [ -z "$git_name" ] || [ -z "$git_email" ]; }; then
         github_profile "$github_user"
         if [ -n "$problem" ]; then
             warn "$problem"
-            profile_name='' profile_email=''
             # Without anyone to ask, Git then runs only when an option asked for it.
             [ -n "$git_given" ] || can_ask || git=0
         fi
     fi
+    [ -z "$gpg_id" ] || gpg_profile
     # Failed logins from this host must not lock it out. Other addresses come on top of these.
     if [ "$never_ban_host_on" -eq 1 ] && ! skipped fail2ban; then
         never_ban_host=$(host_addresses | paste -sd ' ' -)
         [ -n "$never_ban_host" ] || warn "Found no address of this Proxmox host, so Fail2Ban can ban it."
     fi
     ask_settings
+    [ -z "$gpg_id" ] || gpg_mail_check
     # Only now, as the table can turn it off.
     [ -z "$never_ban_host" ] ||
         log "Fail2Ban never bans this Proxmox host: '$(note_list "$never_ban_host")'.${never_ban:+ The addresses you gave come on top.}"
@@ -1977,7 +1984,7 @@ main() {
         # Without a question, the next stage brings the empty line.
         printf '\n'
         ask_yes "Create the container?" y
-        [ "$answer" -eq 1 ] || fail "Stopped. Nothing was created."
+        [ "$answer" -eq 1 ] || { state_no=1; exit 1; }
     fi
 
     work_dir=$(mktemp -d)

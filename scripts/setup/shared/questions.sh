@@ -2,7 +2,7 @@
 # Questions, lists to choose from, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.5.0
+# Version: 1.6.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
@@ -119,7 +119,7 @@ choose() {
     tick_entries=$(printf '%s\n' "$3" | awk '{ sub(/^[^\t]*\t/, ""); print }')
     list_head=${4-}
     tick_count=$(printf '%s\n' "$3" | wc -l | tr -d ' ')
-    tick_lines=$((tick_count + ${list_head:+1}+0))
+    tick_side=5
     choose_default=$(printf '%s\n' "$choose_values" | awk -v want="$2" '$0 "" == want { print NR; exit }')
     if [ "$tick_count" -eq 1 ] && [ -n "$choose_default" ]; then
         log "$1: $answer. There is no other choice."
@@ -132,7 +132,8 @@ choose() {
         answer=$tick_at
     else
         tick_at=0
-        tick_width=9999
+        tick_side=6
+        tick_look
         choose_rows
         ask "$1. Number from 1 to '$tick_count'" "$choose_default" check_number
     fi
@@ -141,33 +142,20 @@ choose() {
 }
 
 # Prints the rows of choose: numbered when tick_at is 0, or else with a pointer at row tick_at. The default has a mark behind
-# its first column, and the other columns move to the right when it needs the room. Without a header there are no columns, so
-# the mark is at the end. A row that wraps would break the redraw, so it is cut to fit.
+# its first column.
 choose_rows() {
-    printf '%s\n%s\n' "$list_head" "$tick_entries" | awk -v at="$tick_at" -v first="${choose_default:-0}" -v room=$((tick_width + 20)) \
+    table_fit "${choose_default:-0}" | awk -v at="$tick_at" -v first="${choose_default:-0}" \
         -v bold="$color_bold" -v dim="$color_dim" -v cyan="$color_cyan" -v off="$color_off" '
-        NR == 1 { if (match($0, /  +/)) column = RSTART + RLENGTH - 1 }
+        { kind = substr($0, 1, 1); text = substr($0, 2); side = at > 0 ? "    " : "     " }
+        kind == "#" { print side bold text off; next }
+        kind == "=" { n++; side = at == 0 ? sprintf("%3d) ", n) : (n == at ? cyan "  >" off : "   ") " " }
         {
-            # A row such as "Another port" has no other columns, and can be longer than the first one.
-            name[NR] = $0
-            if (column && substr($0, column - 1, 2) == "  ") { name[NR] = substr($0, 1, column); rest[NR] = substr($0, column + 1) }
-            if (first > 0 && NR == first + 1) {
-                sub(/ +$/, "", name[NR])
-                name[NR] = name[NR] " (default)"
-                if (rest[NR] != "") width = length(name[NR]) + 2
+            # The color comes last, as its codes take no room.
+            if (n == first && !marked && (mark = index(text, "(default)"))) {
+                marked = 1
+                text = substr(text, 1, mark - 1) dim "(default)" off substr(text, mark + 9)
             }
-        }
-        END {
-            if (width < column) width = column
-            for (n = 1; n <= NR; n++) {
-                text = substr(rest[n] == "" ? name[n] : sprintf("%-" width "s", name[n]) rest[n], 1, room)
-                # The color comes after the cut, as its codes take no room.
-                if (first > 0 && n == first + 1 && (mark = index(text, " (default)")))
-                    text = substr(text, 1, mark) dim "(default)" off substr(text, mark + 10)
-                if (n == 1) { if (text != "") printf "%" (at > 0 ? 4 : 5) "s%s\n", "", bold text off }
-                else if (at == 0) printf "%3d) %s\n", n - 1, text
-                else printf "%s %s\n", (n - 1 == at ? cyan "  >" off : "   "), text
-            }
+            print side text
         }'
 }
 
@@ -202,31 +190,124 @@ table_rows() {
     table_body=$(printf '%s\n' "$table_body" | tail -n +2)
 }
 
-# Usage: tick QUESTION TICKED ENTRIES CHECK [HEADER] [VALUES] [EDITS]. Shows a list where several entries can be ticked. TICKED has the
-# values that start ticked. ENTRIES has one entry per line: the value, then a text. A tab in the text starts a second line on the
-# screen. HEADER is a line above the rows. With it, the rows are shown as they are, so line them up first, such as with
-# table_rows. VALUES has one word for each entry, for rows that do not start with their value. The ticked values go into $answer.
-# EDITS, also an empty one, makes it a table of settings. It has the values of the rows that show a setting such as a port. Their box
-# says edit when ticked, and else keep. The box of every other row says on or off.
+# Usage: table_fit DEFAULT_ROW. Makes the table in $list_head and $tick_entries fit a screen of $tick_width columns, next to the
+# $tick_side columns that the pointer and the box take. Each printed line starts with # for the header, = for the first line of a row,
+# or + for a line that goes on with the row above it. The columns are where the header has two or more spaces before a name.
+# A cell that is too long goes on below itself, in its own column. A list with commas then has one entry on each line. The two widest
+# columns share the room in the way that gives the fewest lines. When all of it needs more than $tick_max lines, long cells
+# end in ... instead. DEFAULT_ROW is the number of the row that gets the mark (default), or 0.
+# shortcut: some versions of awk count bytes, so a cell with other letters than a to z can be a bit too short or split in a letter.
+table_fit() {
+    printf '%s\n%s\n' "$list_head" "$tick_entries" | awk -v room=$((tick_width - tick_side)) -v max="${tick_max:-0}" -v first="$1" '
+        # Splits a text into part[column, 1] and on. Returns how many there are. broken counts the words that were split.
+        function wrap(text, wide, column,    n, at, cut, list) {
+            if (short && length(text) > wide) text = substr(substr(text, 1, wide > 3 ? wide - 3 : 0) "...", 1, wide)
+            list = length(text) > wide && text ~ /^[^ ]+(, [^ ]+)+$/
+            do {
+                cut = length(text)
+                if (list && (at = index(text, ", "))) cut = at
+                if (cut > wide) {
+                    cut = wide
+                    for (at = wide + 1; at > 1 && substr(text, at, 1) != " "; at--) { }
+                    if (at > 1) cut = at - 1; else broken++
+                }
+                part[column, ++n] = substr(text, 1, cut)
+                text = substr(text, cut + 1)
+                sub(/^ +/, "", text)
+            } while (text != "")
+            return n
+        }
+        # Splits all cells of a row. Returns how many lines it needs.
+        function height(row,    i, most) {
+            if (whole[row]) return parts[1] = wrap(cell[row, 1], room, 1)
+            for (i = 1; i <= columns; i++) if ((parts[i] = wrap(cell[row, i], width[i], i)) > most) most = parts[i]
+            return most
+        }
+        function lines(    row, sum) { for (row = 1; row <= NR; row++) sum += height(row); return sum }
+        NR == 1 {
+            columns = start[1] = 1
+            for (text = $0; match(text, /  +/); text = substr(text, RSTART + RLENGTH)) {
+                start[columns + 1] = start[columns] + RSTART + RLENGTH - 1
+                columns++
+            }
+        }
+        {
+            # A row such as "Another port" has no other columns, and can be longer than the first one.
+            whole[NR] = columns > 1 && (substr($0, start[2] - 2, 2) ~ /[^ ]/ || substr($0, start[2]) ~ /^ *$/)
+            for (i = 1; i <= columns; i++) {
+                text = i == columns || whole[NR] ? substr($0, start[i]) : substr($0, start[i], start[i + 1] - start[i])
+                sub(/ +$/, "", text)
+                if (i == 1 && first > 0 && NR == first + 1) text = text " (default)"
+                cell[NR, i] = text
+                if (!whole[NR] && length(text) > width[i]) width[i] = length(text)
+            }
+        }
+        END {
+            free = room - 2 * (columns - 1)
+            if (columns == 1 && width[1] > room) width[1] = room
+            for (i = 1; i <= columns; i++) {
+                free -= width[i]
+                if (width[i] > width[a]) { b = a; a = i } else if (width[i] > width[b]) b = i
+            }
+            if (columns > 1 && free < 0) {
+                free += width[a] + width[b]
+                # Next to other wide columns, those two still get about 8 each.
+                while (free < 16 && free < width[a] + width[b]) {
+                    most = 0
+                    for (i = 1; i <= columns; i++) if (i != a && i != b && width[i] > width[most]) most = i
+                    if (width[most] < 2) break
+                    width[most]--
+                    free++
+                }
+                if (free < 2) free = 2
+                if (width[a] + width[b] > free) {
+                    for (try = 1; try < free; try++) {
+                        width[a] = try; width[b] = free - try; broken = 0
+                        cost = lines() + 2 * broken
+                        if (!best || cost < best) { best = cost; keep = try }
+                    }
+                    width[a] = keep; width[b] = free - keep
+                    # No column keeps room that it does not use.
+                    used[a] = used[b] = 0
+                    for (row = 1; row <= NR; row++) if (!whole[row]) {
+                        height(row)
+                        for (n = 1; n <= parts[a]; n++) if (length(part[a, n]) > used[a]) used[a] = length(part[a, n])
+                        for (n = 1; n <= parts[b]; n++) if (length(part[b, n]) > used[b]) used[b] = length(part[b, n])
+                    }
+                    width[a] = used[a]; width[b] = used[b]
+                }
+            }
+            short = max > 0 && lines() > max
+            for (row = 1; row <= NR; row++) {
+                if (row == 1 && cell[1, 1] == "") continue
+                most = height(row)
+                for (n = 1; n <= most; n++) {
+                    text = ""
+                    if (whole[row]) text = part[1, n]
+                    else for (i = 1; i <= columns; i++) text = text sprintf("%-" (width[i] + 2) "s", n <= parts[i] ? part[i, n] : "")
+                    sub(/ +$/, "", text)
+                    print (row == 1 ? "#" : n == 1 ? "=" : "+") text
+                }
+            }
+        }'
+}
+
+# Usage: tick QUESTION TICKED ENTRIES CHECK HEADER [VALUES] [EDITS]. Shows a list where several entries can be ticked. TICKED has the
+# values that start ticked. ENTRIES has one entry per line: the value, then a text. HEADER is a line above the rows. Line the
+# rows up with it first, such as with table_rows. VALUES has one word for each entry, for rows that do not start with their value.
+# The ticked values go into $answer. EDITS, also an empty one, makes it a table of settings. It has the values of the rows that show
+# a setting such as a port. Their box says edit when ticked, and else keep. The box of every other row says on or off.
 tick() {
     tick_on=" $2 "
     tick_settings=${7+1}
     tick_edits=" ${7-} "
-    list_head=${5-}
+    list_head=$5
     tick_values=${6:-$(printf '%s\n' "$3" | cut -d ' ' -f 1)}
     tick_count=$(printf '%s\n' "$3" | wc -l | tr -d ' ')
-    tick_tab=$(printf '\t')
-    tick_lines=$(printf '%s\n' "$3" | tr '\t' '\n' | wc -l | tr -d ' ')
-    # Two lines are for long texts, so then the column of the values is small.
-    tick_column=15
-    [ "$tick_lines" -eq "$tick_count" ] || tick_column=5
-    tick_lines=$((tick_lines + ${list_head:+1}+0))
+    # The boxes of a table of settings are 3 wider.
+    tick_side=$((9 + ${tick_settings:+3}+0))
+    choose_default=
     tick_entries=$3
-    [ -n "$list_head" ] || tick_entries=$(printf '%s\n' "$3" | awk -v column="$tick_column" '{
-        name = $1
-        sub(/^[^ ]+ */, "")
-        printf "%-" column "s %s\n", name, $0
-    }')
     while :; do
         if can_ask; then
             state_flush
@@ -249,14 +330,26 @@ tick() {
     ! can_ask || debug "Ticked, on or edit for \"$1\": ${answer:-none}"
 }
 
+# Sets $tick_size to the rows and columns of the terminal, and $tick_width to the columns that a table can use.
+tick_look() {
+    tick_size=$(stty size </dev/tty 2>/dev/null) || tick_size='0 0'
+    tick_width=${tick_size#* }
+    # Some terminals, such as serial ones, report a size of 0.
+    [ "${tick_width:-0}" -gt 26 ] || tick_width=80
+    # tick_keys sets this again. The list with numbers can be longer than the screen.
+    tick_max=0
+}
+
 # Usage: tick_start HELP_LINES. Lets the script read single keys. Returns 1 when this terminal cannot do that, or is too
 # small for the list with its question and HELP_LINES lines of help. A status line on the last row, as in
 # proxmox/ubuntu-container.sh, takes a row too.
 tick_start() {
     case ${TERM:-dumb} in dumb|unknown) return 1 ;; esac
-    tick_size=$(stty size </dev/tty 2>/dev/null) && tick_tty=$(stty -g </dev/tty 2>/dev/null) || return 1
-    # Some terminals, such as serial ones, report a size of 0.
-    [ "${tick_size% *}" -eq 0 ] || [ "${tick_size% *}" -gt $((tick_lines + 1 + $1 + ${status_pid:+1}+0)) ] || return 1
+    tick_tty=$(stty -g </dev/tty 2>/dev/null) || return 1
+    tick_look
+    # The rows that are not for the table: the one of the cursor too.
+    tick_other=$((2 + $1 + ${status_pid:+1}+0))
+    [ "${tick_size% *}" -eq 0 ] || [ "$(table_fit "${choose_default:-0}" | wc -l)" -le $((${tick_size% *} - tick_other)) ] || return 1
     [ "${tick_size#* }" -eq 0 ] || [ "${tick_size#* }" -gt 26 ] || return 1
     # The signals end the script through this too, as set in state_start.
     trap 'state_rc=$?; tick_restore; state_end "$state_rc"' 0
@@ -275,16 +368,16 @@ tick_restore() {
     (stty "$tick_tty" </dev/tty && printf '\033[?25h' >/dev/tty) 2>/dev/null || :
 }
 
-# Prints the rows: numbered when tick_at is 0, or else with a pointer at row tick_at. A row that wraps would break the
-# redraw, so it is cut to fit.
+# Prints the rows: numbered when tick_at is 0, or else with a pointer at row tick_at.
 tick_rows() {
     tick_n=0
-    # The boxes of a table of settings are 3 wider.
-    tick_room=$((tick_width + 17 - ${tick_settings:+3}+0))
-    [ -z "$list_head" ] || printf '%*s%s%.*s%s\n' $((8 + ${tick_settings:+3}+0)) '' "$color_bold" "$tick_room" "$list_head" "$color_off"
     # shellcheck disable=SC2086 # One word for each row.
     set -- $tick_values
     while IFS= read -r tick_text; do
+        case $tick_text in
+            '#'*) printf '%*s%s%s%s\n' $((tick_side - 1)) '' "$color_bold" "${tick_text#?}" "$color_off"; continue ;;
+            +*) printf '%*s%s\n' $((tick_side - 1)) '' "${tick_text#?}"; continue ;;
+        esac
         tick_n=$((tick_n + 1))
         tick_name=$1
         shift
@@ -304,12 +397,9 @@ tick_rows() {
         elif [ "$tick_at" -eq "$tick_n" ]; then
             tick_head="$color_cyan  >$color_off"
         fi
-        printf '%s [%s]%s %.*s\n' "$tick_head" "$tick_mark" "$tick_gap" "$tick_room" "${tick_text%%"$tick_tab"*}"
-        case $tick_text in
-            *"$tick_tab"*) printf '%*s%.*s\n' $((tick_column + 9)) '' $((tick_room - tick_column - 1)) "${tick_text#*"$tick_tab"}" ;;
-        esac
+        printf '%s [%s]%s %s\n' "$tick_head" "$tick_mark" "$tick_gap" "${tick_text#?}"
     done <<EOF
-$tick_entries
+$(table_fit 0)
 EOF
 }
 
@@ -335,12 +425,10 @@ tick_keys() {
     tick_esc=$(printf '\033') tick_cr=$(printf '\r') tick_eot=$(printf '\004')
     tick_seq=
     choose_typed=
-    tick_width=${tick_size#* }
-    [ "$tick_width" -gt 0 ] || tick_width=80
     printf '%s\n' "$1" >/dev/tty
     if [ "$2" = tick_rows ] && [ -n "$tick_settings" ]; then
         printf '%.*s\n' "$tick_width" '[Up/Down] Move   [Space] Switch   [Enter] Accept'
-        [ "$tick_edits" = '  ' ] || printf '%.*s\n' "$tick_width" 'keep uses the value shown. With edit, the script asks for another one.'
+        [ "$tick_edits" = '  ' ] || printf '%.*s\n' "$tick_width" 'keep uses the value shown. edit asks for another one.'
     elif [ "$2" = tick_rows ]; then
         printf '%.*s\n' "$tick_width" '[Up/Down] Move   [Space] Select   [Enter] Accept' \
             "$tick_width" '[A] Select all   [C] Clear all selection'
@@ -349,14 +437,22 @@ tick_keys() {
     fi >/dev/tty
     tick_up=
     while :; do
-        tick_width=$(stty size </dev/tty 2>/dev/null | cut -d ' ' -f 2)
-        [ "${tick_width:-0}" -gt 26 ] || tick_width=80
-        tick_width=$((tick_width - 26))
+        # The window can have another size now, and the table then another number of lines.
+        tick_look
+        tick_max=$((${tick_size% *} - tick_other))
+        [ "${tick_size% *}" -eq 0 ] || [ "$tick_max" -gt 0 ] || tick_max=1
+        # Up to the first line, and take the old lines out. What is below them stays. A window that got narrower has wrapped them.
+        if [ -n "$tick_up" ]; then
+            [ "$tick_width" -ge "$tick_drawn" ] || tick_lines=$(printf '%s\n' "$tick_screen" | sed "s/$tick_esc\[[0-9;]*m//g" |
+                awk -v width="$tick_width" '{ sum += length($0) > width ? int((length($0) - 1) / width) + 1 : 1 } END { print sum }')
+            tick_up=$(printf '\033[%sA\r\033[%sM' "$tick_lines" "$tick_lines")
+        fi
         # In one go, as a status line can be drawn at the same time.
         tick_screen=$("$2")
         printf '%s%s\n' "$tick_up" "$tick_screen" >/dev/tty
-        # For the next time: up to the first row, and take the old rows out. What is on the rows below stays.
-        tick_up=$(printf '\033[%sA\r\033[%sM' "$tick_lines" "$tick_lines")
+        tick_up=1
+        tick_drawn=$tick_width
+        tick_lines=$(printf '%s\n' "$tick_screen" | wc -l | tr -d ' ')
         while :; do
             # The x keeps a new line, which $() would drop. Without a key, only the x comes back.
             tick_key=$(dd bs=1 count=1 </dev/tty 2>/dev/null && echo x) || fail "The terminal was closed."
@@ -404,7 +500,7 @@ check_tick_numbers() {
 # A table of settings has no all and none.
 tick_numbers() {
     tick_at=0
-    tick_width=200
+    tick_look
     tick_help='Numbers to tick or untick, or all or none. Enter accepts'
     [ -z "$tick_settings" ] || tick_help='Numbers of the rows to switch. Enter accepts'
     while :; do

@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.0'
+version='1.7.0'
 title='Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Git if it is missing and sets the current user'\''s name, email and preferences.'
@@ -163,19 +163,19 @@ main() {
     default_name=$(git config --global user.name 2>/dev/null || true)
     default_email=$(git config --global user.email 2>/dev/null || true)
     # The GitHub account fills in what no option gave.
+    profile_name='' profile_email='' github_email='' github_given=$github_user
     if [ -n "$github_user" ] && { [ -z "$git_name" ] || [ -z "$git_email" ]; }; then
         github_profile "$(github_name "$github_user")"
-        if [ -z "$problem" ]; then
-            git_name=${git_name:-$profile_name} git_email=${git_email:-$profile_email}
-            log "Your commits get the name '$git_name' and the email '$git_email'."
-        elif can_ask; then
+        if [ -n "$problem" ]; then
+            can_ask || fail "$problem"
             warn "$problem"
-        else
-            fail "$problem"
         fi
+    elif can_ask && { [ -z "$git_name$default_name" ] || [ -z "$git_email$default_email" ]; }; then
+        ask_github_profile
     fi
-    [ -n "$git_name" ] || { ask "Name for your commits" "$default_name" check_git_name; git_name=$answer; }
-    [ -n "$git_email" ] || { ask "Email for your commits" "$default_email" check_git_email; git_email=$answer; }
+    from_github=$profile_name
+    # The key comes before the name and email, as it can have both.
+    gpg_id=
     if [ -n "$gpg_file" ]; then
         [ ! -f "$gpg_file" ] || install_gpg
         gpg_read "$gpg_file"
@@ -203,6 +203,21 @@ file	Import a private key from a file"
             *) signing_key=$answer ;;
         esac
     fi
+    [ -z "$signing_key" ] || IFS=$(printf '\t') read -r gpg_id _ _ _ gpg_mails gpg_name <<EOF
+$(gpg --list-secret-keys --with-colons --with-keygrip "$signing_key" 2>/dev/null | gpg_rows | head -n 1)
+EOF
+    [ -z "$gpg_id" ] || gpg_profile
+    if [ -z "$from_github" ]; then
+        default_name=${default_name:-$profile_name} default_email=${default_email:-$profile_email}
+    elif [ -n "$github_given" ]; then
+        git_name=${git_name:-$profile_name} git_email=${git_email:-$profile_email}
+        log "Your commits get the name '$git_name' and the email '$git_email'."
+    else
+        default_name=$profile_name default_email=$profile_email
+    fi
+    [ -n "$git_name" ] || { ask "Name for your commits" "$default_name" check_git_name; git_name=$answer; }
+    [ -n "$git_email" ] || { ask_git_email "Email for your commits" "$default_email"; git_email=$answer; }
+    [ -z "$gpg_id" ] || gpg_mail_check
     if [ -z "$github_ssh" ] && can_ask && git config --global --get-all url.git@github.com:.insteadOf >/dev/null 2>&1; then
         github_ssh=1
         log "Git uses SSH for every GitHub address already."

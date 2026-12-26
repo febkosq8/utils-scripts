@@ -285,7 +285,7 @@
           "valueName": "<gitName>",
           "group": "Setup",
           "description": "The name on your commits.",
-          "default": "the name of --github-user, or else your current Git name; required without either"
+          "default": "the name of --github-user, or else your current Git name, or else the one of the GPG key; required without any"
         },
         {
           "flag": "--git-email",
@@ -293,7 +293,7 @@
           "valueName": "<gitEmail>",
           "group": "Setup",
           "description": "The email on your commits.",
-          "default": "the email of --github-user, or else your current Git email; required without either"
+          "default": "the email of --github-user, or else your current Git email, or else the one of the GPG key; required without any"
         },
         {
           "flag": "--git-gpg-signing-key",
@@ -329,7 +329,7 @@
           "flag": "--defaults",
           "type": "boolean",
           "group": "Run",
-          "description": "Skips the questions and uses the default for everything you leave out. Stops if there is no name or email from --git-name and --git-email, --github-user or your Git settings.",
+          "description": "Skips the questions and uses the default for everything you leave out. Stops if there is no name or email from --git-name and --git-email, --github-user, your Git settings or the GPG key.",
           "default": false
         },
         {

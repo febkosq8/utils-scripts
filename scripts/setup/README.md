@@ -229,8 +229,8 @@ Installs Git if it is missing, and sets your name and email.
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `--github-user <githubNameOrUrl>` | Takes the name and email from this GitHub account, by name or `github.com` address. A hidden email becomes the account's noreply address. | None |
-| `--git-name <gitName>` | The name on your commits. | The GitHub account's with `--github-user`, or else your current Git name. Required without either |
-| `--git-email <gitEmail>` | The email on your commits. | The GitHub account's with `--github-user`, or else your current Git email. Required without either |
+| `--git-name <gitName>` | The name on your commits. | The GitHub account's with `--github-user`, or else your current Git name, or else the GPG key's. Required without any |
+| `--git-email <gitEmail>` | The email on your commits. | The GitHub account's with `--github-user`, or else your current Git email, or else the GPG key's. Required without any |
 | `--git-gpg-signing-key <gpgKeyId>` | Signs every commit with this GPG key, which is in your keyring already. | None |
 | `--git-add-private-gpg-key <pathToPrivateGpgKey>` | Imports the private GPG key in this file into your keyring, and signs every commit with it. Installs GnuPG if it is missing. Cannot be used with `--git-gpg-signing-key`. | None |
 | `--git-use-github-ssh` | Uses SSH for every GitHub address, even ones that start with `https://`. | Off |
@@ -238,7 +238,7 @@ Installs Git if it is missing, and sets your name and email.
 > [!IMPORTANT]
 > With `--git-use-github-ssh`, this system needs an SSH key that GitHub knows.
 
-`--git-name` and `--git-email` replace what the GitHub account has.
+`--git-name` and `--git-email` replace what the GitHub account has. An email of the GitHub account that is not in your GPG key is replaced by the one of the key, as GitHub would show signed commits as Unverified.
 
 To make a file with your GPG key, run this where the key is now, and delete the file when you are done:
 

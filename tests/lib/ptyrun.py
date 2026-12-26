@@ -8,7 +8,7 @@ import fcntl, os, pty, re, select, signal, struct, sys, termios, time
 script, out, answers, opts = sys.argv[1], sys.argv[2], sys.argv[3].split("|"), sys.argv[4:]
 pid, fd = pty.fork()
 if pid == 0:
-    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, int(os.environ.get("PTY_COLUMNS", 100)), 0, 0))
     os.environ.setdefault("TERM", "xterm")
     # A test started in the background ignores Ctrl-C, and a shell cannot undo that.
     signal.signal(signal.SIGINT, signal.SIG_DFL)

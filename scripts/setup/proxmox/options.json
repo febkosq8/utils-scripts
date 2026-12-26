@@ -599,7 +599,7 @@
           "flag": "--git",
           "type": "boolean",
           "group": "Extras",
-          "description": "Installs the newest Git from the Git team, and sets it up for the user. Needs a name and email, from --github-user or from --git-name and --git-email. This is already on with any of those.",
+          "description": "Installs the newest Git from the Git team, and sets it up for the user. Needs a name and email, from --github-user, the GPG key, or --git-name and --git-email. This is already on with any of those.",
           "default": false
         },
         {
@@ -627,22 +627,22 @@
           "type": "string",
           "valueName": "<gitName>",
           "group": "Extras",
-          "description": "The name on the user's commits. With --github-user, the default is the name on that GitHub profile. Without it, --git-email is needed too.",
+          "description": "The name on the user's commits. The default is the name on the GitHub profile of --github-user, or else the one of the GPG key. Without both, --git-email is needed too.",
           "implies": [
             "--git"
           ],
-          "default": "the name of --github-user, or else none"
+          "default": "the name of --github-user, or else of the GPG key, or else none"
         },
         {
           "flag": "--git-email",
           "type": "string",
           "valueName": "<gitEmail>",
           "group": "Extras",
-          "description": "The email on the user's commits. With --github-user, the default is the public email of that GitHub account, or its noreply address. Without it, --git-name is needed too.",
+          "description": "The email on the user's commits. The default is the public email of the --github-user account, or its noreply address. A GPG key that does not have that email gives its own. Without both, --git-name is needed too.",
           "implies": [
             "--git"
           ],
-          "default": "the email of --github-user, or else none"
+          "default": "the email of --github-user, or the one of the GPG key when they differ, or else none"
         },
         {
           "flag": "--git-add-private-gpg-key",
