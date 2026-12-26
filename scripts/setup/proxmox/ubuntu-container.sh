@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.17.0'
+version='1.17.1'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
@@ -1688,11 +1688,11 @@ curl -fsSL "$2" -o "$f" || { rm -f "$f"; echo "Could not download $2" >&2; exit 
 { printf "%s %s\n" "${2##*/}" "$(sed -n "s/^version=.\([0-9.]*\).\$/\1/p" "$f")" >>"$1"; } 2>/dev/null || :
 trap : INT; shift 2; FEBKOSQ8_STEP=1 sh "$f" "$@"; rc=$?; rm -f "$f"; exit $rc'
 
-# Usage: versions_read. Takes the versions that the steps left in the container, for the note, and removes those files.
+# Usage: versions_read. Takes the versions that the steps left in the container, for the note, and removes those files. Fails if one stays.
 versions_read() {
     # shellcheck disable=SC2016 # The container's shell expands these.
-    step_versions=$(in_container sh -c 'for f; do [ ! -f "$f" ] || cat "$f"; rm -f "$f"; done' sh \
-        "/root/$versions_name" "$user_home/$versions_name" 2>/dev/null) || :
+    step_versions=$(in_container sh -c 'rc=0; for f; do [ ! -f "$f" ] || cat "$f"; rm -f "$f" || rc=1; done; exit $rc' sh \
+        "/root/$versions_name" "$user_home/$versions_name" 2>/dev/null)
 }
 
 # Usage: metadata_rows running|finished|stopped. Prints the rows of the note about this run, with each script that ran in the container.
@@ -1791,25 +1791,65 @@ done'; then
 
 # Restarts the container to finish the updates, and waits until it answers and has network again. Nobody uses it yet.
 restart_container() {
-    stage_step restart
-    step_t0=$(date +%s)
+    restart_t0=$(date +%s)
     if run pct reboot "$id" </dev/null; then
         log "Waiting until container '$id' answers and has network again. This can take up to '2m 0s'."
-        restart_t0=$(date +%s)
+        wait_t0=$(date +%s)
         # The file is gone after the restart, so this never takes the container from before it for the new one.
         until ! in_container test -f /var/run/reboot-required >/dev/null 2>&1 && in_container getent hosts raw.githubusercontent.com >/dev/null 2>&1; do
-            [ $(($(date +%s) - restart_t0)) -lt 120 ] || { restart_failed=1; break; }
+            [ $(($(date +%s) - wait_t0)) -lt 120 ] || { restart_failed=1; break; }
             sleep 2
         done
     else
         restart_failed=1
     fi
     if [ "$restart_failed" -eq 0 ]; then
-        success "'$step_shown' finished in '$(took "$step_t0")'."
-        steps_done="$steps_done $step"
+        log "Container '$id' restarted in '$(took "$restart_t0")'."
+        steps_done="$steps_done restart"
     else
         # The setup itself is done, so this does not stop the run. The end says how to do it by hand.
-        warn "The restart of container '$id' did not work after '$(took "$step_t0")'. Its state: '$(pct status "$id" 2>&1)'."
+        warn "The restart of container '$id' did not work after '$(took "$restart_t0")'. Its state: '$(pct status "$id" 2>&1)'."
+    fi
+}
+
+# The last step: the clean-up, the restart if the updates need one, and the to-do script if something is left for the user.
+wrap_up() {
+    stage_step wrap-up
+    step_t0=$(date +%s)
+    removed=
+    cleanup
+    # The note is written after this, so it uses the versions that are read here.
+    if ! versions_read; then
+        warn "Could not remove the list of script versions from container '$id'."
+    elif [ -n "$step_versions" ]; then
+        removed="$removed, the list of script versions"
+    elif [ "$removed$temp_key_added$temp_gpg_added$temp_sudo_added" = 000 ]; then
+        log "The setup left no temporary files in container '$id'."
+    fi
+    [ -z "$removed" ] || log "Removed from container '$id': ${removed#, }."
+
+    if in_container test -f /var/run/reboot-required; then
+        debug "The container has '/var/run/reboot-required', so it needs a restart."
+        restart_container
+    else
+        debug "The container has no '/var/run/reboot-required'."
+        log "Container '$id' needs no restart."
+    fi
+
+    if [ "$todo_count" -eq 0 ]; then
+        debug "No to-do script, as nothing is left to do."
+    elif [ "$state_off" -eq 1 ]; then
+        debug "No to-do script, as --no-state-file keeps files off this host. The commands are shown instead."
+    else
+        show_write "$todo_file"
+        if todo_write; then todo_made=1; else warn "Could not write '$todo_file'."; fi
+        debug "Items of the to-do list: $(quoted "$todo_items"). The to-do script is there: '$todo_made', with 1 for yes."
+    fi
+
+    if [ "$restart_failed" -eq 0 ]; then
+        success "'$step_shown' finished in '$(took "$step_t0")'."
+    else
+        log "'$step_shown' finished in '$(took "$step_t0")', but without the restart."
     fi
 }
 
@@ -2051,7 +2091,8 @@ note_text() {
 # Usage: write_note running|finished|stopped. Sets the note of the new container. A note that fails never stops the setup.
 write_note() {
     note_links=1
-    [ -z "$steps_run" ] || { versions_read; debug "Versions of the scripts that ran in the container: $(quoted "$step_versions")."; }
+    # The wrap-up can have read them already, and the files are gone then.
+    [ -z "$steps_run" ] || { [ -n "$step_versions" ] || versions_read || :; debug "Versions of the scripts that ran in the container: $(quoted "$step_versions")."; }
     note=$(note_text "$1")
     # Proxmox allows 8192 characters and keeps the line breaks. A very long address fits only without its link.
     [ "${#note}" -le 8192 ] || { debug "The note has '${#note}' characters, and Proxmox allows '8192'. So its links are left out."; note_links=0; note=$(note_text "$1"); }
@@ -2312,6 +2353,7 @@ left_inside() {
 }
 
 # Removes the temporary sudo rule and the copies of the private keys and the GPG key. If that fails, the next call tries again. The last one is on exit.
+# Adds what it removed to $removed, for the wrap-up.
 cleanup() {
     case $temp_key_added$temp_gpg_added$temp_sudo_added in
         000) debug "Clean-up: no temporary file is left in the container." ;;
@@ -2319,21 +2361,21 @@ cleanup() {
     esac
     if [ "$temp_key_added" -eq 1 ]; then
         if run_in_container rm -rf "$temp_key_dir"; then
-            temp_key_added=0
+            temp_key_added=0 removed="$removed, '$temp_key_dir'"
         else
             left_inside "$temp_key_dir" 'It has private SSH keys.'
         fi
     fi
     if [ "$temp_gpg_added" -eq 1 ]; then
         if run_in_container rm -rf "$temp_gpg_dir"; then
-            temp_gpg_added=0
+            temp_gpg_added=0 removed="$removed, '$temp_gpg_dir'"
         else
             left_inside "$temp_gpg_dir" 'It has the GPG key.'
         fi
     fi
     [ "$temp_sudo_added" -eq 1 ] || return 0
     if run_in_container rm -f "$temp_sudo"; then
-        temp_sudo_added=0
+        temp_sudo_added=0 removed="$removed, '$temp_sudo'"
     else
         left_inside "$temp_sudo" "It lets '$user' use sudo without a password."
     fi
@@ -2963,7 +3005,7 @@ create_container() {
     # harden-ssh sets the port, so without it SSH stays on 22.
     note_port=22
     skipped harden-ssh || note_port=$ssh_port
-    steps_done='' steps_run='' user_home='' step_versions='' versions_name=.febkosq8-script-versions
+    steps_done='' steps_run='' user_home='' step_versions='' removed='' versions_name=.febkosq8-script-versions
     address=
     [ "$ip" = dhcp ] || address=${ip%/*}
     # The start time, as in the state file's name. Such as 25-Dec-2026 17:05:04 UTC.
@@ -3153,33 +3195,14 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
     todo_made=0 restart_failed=0 update_failed=0
     todo_fill
     debug "To do for the user so far: $(quoted "$todo_items")."
-    todo_step=0
-    [ "$todo_count" -eq 0 ] || [ "$state_off" -eq 1 ] || todo_step=1
 
-    stage_start Finish $((1 + todo_step + $(count_kept login-messages quiet-messages auto-updates)))
+    stage_start Finish $((2 + $(count_kept login-messages quiet-messages auto-updates)))
     skipped login-messages || root_step login-messages.sh
     skipped quiet-messages || root_step quiet-messages.sh
     skipped auto-updates || root_step auto-updates.sh --defaults ${reboot_at:+--auto-updates-reboot-at "$reboot_at"} \
         ${reboot_after:+--auto-updates-reboot-after "$reboot_after"} ${no_reboot:+--auto-updates-no-reboot}
     full_update
-    # Only the update shows if a restart is needed. The stage then gets one step more.
-    if in_container test -f /var/run/reboot-required; then
-        debug "The container has '/var/run/reboot-required', so it needs a restart."
-        stage_steps=$((stage_steps + 1))
-        restart_container
-    else
-        debug "The container has no '/var/run/reboot-required', so it needs no restart."
-    fi
-    if [ "$todo_step" -eq 1 ]; then
-        stage_step 'to-do script'
-        show_write "$todo_file"
-        if todo_write; then todo_made=1; else warn "Could not write '$todo_file'."; fi
-        debug "Items of the to-do list: $(quoted "$todo_items"). The to-do script is there: '$todo_made', with 1 for yes."
-    elif [ "$todo_count" -eq 0 ]; then
-        debug "No to-do script, as nothing is left to do."
-    else
-        debug "No to-do script, as --no-state-file keeps files off this host. The commands are shown instead."
-    fi
+    wrap_up
     stage_end
     status_stop
     gap

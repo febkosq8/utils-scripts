@@ -200,9 +200,9 @@ The steps run in this order. Each one is the normal setup script. The ones that 
 | 14 | [Quiet messages](../README.md#quiet-messages) | Unless skipped | |
 | 15 | [Automatic updates](../README.md#automatic-updates) | Unless skipped | Late, so its `apt` runs do not get in the way |
 | 16 | Full update, as `aup` does it | Always | After all scripts, so everything they installed is up to date |
-| 17 | Restart of the container | When the full update needs it | Last, and waits up to 2 minutes until the network works again |
+| 17 | Wrap-up: removes temporary files from the container, restarts it, and writes the script for [what is left to do](#what-is-left-to-do) | Always. The restart and the script only when needed | Last, as only the full update shows if a restart is needed |
 
-If the restart does not work, the setup still finishes, and the end shows the command to run for it.
+After the restart, the setup waits up to 2 minutes until the network works again. If the restart does not work, the setup still finishes, and the end shows the command to run for it.
 
 Harden SSH turns off root logins and password logins, unless you use `--ssh-allow-root-login` or `--ssh-allow-password-login`.
 

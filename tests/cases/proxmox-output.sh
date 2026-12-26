@@ -179,7 +179,14 @@ update_line=$(grep -n "DEBIAN_FRONTEND=noninteractive sh -c for part in update f
     cut -d: -f1)
 check defaults "it comes after the last script and asks nothing" test "$update_line" -gt "$last_script_line"
 check defaults "it keeps changed settings files" called_like "apt-get -y .*--force-confdef .*--force-confold"
-check defaults "nothing says that a restart is needed" not shows "pct reboot"
+
+test_case "container: the wrap-up without a restart and without a to-do script"
+check defaults "it is the last step, and the total stays the same" equals "Step 4 of 5: Full-update
+Step 5 of 5: Wrap-up" "$(grep -Eo "Step [4-9] of [0-9]: (Full|Wrap)[^.]*" "$runs/defaults/output")"
+check defaults "one line says what was removed" shows_times 1 "INFO.*Removed from container '100': the list of script versions\.$"
+check defaults "one line says that no restart is needed" shows_times 1 "INFO.*Container '100' needs no restart\.$"
+check defaults "no restart" not shows "pct reboot"
+check defaults "one end line" shows_times 1 "SUCCESS.*'Wrap-up' finished in '[0-9ms ]*'\.$"
 
 test_case "container step options"
 check defaults "base-system gets the time zone" called_like "base-system.sh --defaults --timezone Europe/London"
@@ -209,10 +216,17 @@ check setup "the output has the SSH command" shows "ssh -p 22 me@10.0.0.5"
 
 test_case "container: restart after the full update"
 check setup "one restart" equals 1 "$(grep -c "^pct reboot 100$" "$runs/setup/calls")"
-check setup "it is a step between the update and the to-do script" equals "Step 4 of 5: Full-update
-Step 5 of 6: Restart
-Step 6 of 6: To-do script" "$(grep -Eo "Step [4-6] of [56]: (Full|Rest|To)[^.]*" "$runs/setup/output")"
-check setup "the result of the restart" shows "'Restart' finished in"
+check setup "the wrap-up is the last step, and the total stays the same" equals "Step 4 of 5: Full-update
+Step 5 of 5: Wrap-up" "$(grep -Eo "Step [4-9] of [0-9]: (Full|Wrap)[^.]*" "$runs/setup/output")"
+check setup "in it: the clean-up, the restart, the to-do script, one end line" equals "Removed from container
+pct reboot 100
+restarted in
+to-do-100.sh
+'Wrap-up' finished in" "$(sed -n '/Step 5 of 5: Wrap-up/,/Stage 7 of 7: .* finished/p' "$runs/setup/output" |
+    grep -Eo "Removed from container|pct reboot 100|restarted in|to-do-100\.sh|'Wrap-up' finished in")"
+check setup "the note has the restart as done" has_note_row_like "^Steps done: .*, full-update, restart$"
+check setup "the note still has the versions of the scripts" \
+    has_note_row_like "^<a .*>auto-updates.sh</a>: @$(version_of auto-updates.sh)$"
 check setup "nothing asks for another restart" not shows "to restart container"
 
 test_case "container to-do script: made by the setup"
@@ -310,11 +324,11 @@ There is nothing to ask in this run.
 6 of 7: Tools
 This stage has nothing to run.
 7 of 7: Finish
-1 of 4: Login-messages
-2 of 4: Quiet-messages
-3 of 4: Auto-updates
-4 of 4: Full-update
-5 of 5: Restart" "$(sed -En "
+1 of 5: Login-messages
+2 of 5: Quiet-messages
+3 of 5: Auto-updates
+4 of 5: Full-update
+5 of 5: Wrap-up" "$(sed -En "
     s/^=== Stage (.*) ===   Total time: $time_spent$/\1/p
     s/.*Step ([0-9] of [0-9]: [^.]*)\. Total time: $time_spent\.$/\1/p
     s/.*(This stage has nothing to run\.|There is nothing to ask in this run\.)$/\1/p" "$runs/failed-restart/output")"
@@ -326,6 +340,9 @@ check failed-restart "a table with 7 times and the total, right before the ready
 test_case "container: a restart that fails"
 check failed-restart "exit code 0" has_exit_code 0
 check failed-restart "a warning" shows_times 1 "WARN.*restart of container '100' did not work"
+check failed-restart "the end line of the wrap-up says it too" \
+    shows_times 1 "INFO.*'Wrap-up' finished in '[0-9ms ]*', but without the restart\.$"
+check failed-restart "the note does not have the restart as done" has_note_row_like "^Steps done: .*, full-update$"
 check failed-restart "the container is ready all the same" shows_times 1 "is ready at '10.0.0.5'"
 check failed-restart "a block for the restart" shows_times 1 "^=== Run this on host 'proxmox' to restart container '100' ===$"
 check failed-restart "the block has the command" shows_times 1 "^pct reboot 100$"
