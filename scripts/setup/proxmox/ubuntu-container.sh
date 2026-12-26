@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.13.0'
+version='1.14.0'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
@@ -1110,74 +1110,59 @@ Other	-	-	-	-"
     fi
 }
 
-# Lists the GitHub users in the notes that this script wrote for the containers of this host, each as TIME ID NAME, with the newest first.
-# TIME is when the note was made, or 0.
-note_github_users() {
-    for value in /etc/pve/lxc/*.conf; do
-        [ -r "$value" ] || continue
-        guest=${value##*/}
-        # The note is at the top, with a # before each line and a colon as %3A. Snapshots follow the first [section].
-        awk -v id="${guest%.conf}" '
-            /^\[/ { exit }
-            !/^#/ { next }
-            { gsub(/%3A/, ":") }
-            match($0, /--github-user [A-Za-z0-9-]+/) { name = substr($0, RSTART + 14, RLENGTH - 14) }
-            match($0, />github\.com\/(<wbr>)?[A-Za-z0-9-]+<\/a>/) {
-                link = substr($0, RSTART + 12, RLENGTH - 16)
-                sub(/^<wbr>/, "", link)
-            }
-            /^#<div>Made .*\/febkosq8\/utils-scripts">ubuntu-container\.sh<\/a>/ {
-                ours = 1
-                if (split($0, part, /[- :]/) > 7) time = sprintf("%04d%02d%02d%02d%02d%02d", part[4],
-                    (index("JanFebMarAprMayJunJulAugSepOctNovDec", part[3]) + 2) / 3, part[2], part[5], part[6], part[7])
-            }
-            END { if (name == "") name = link; if (ours && name != "") print (time == "" ? 0 : time), id, name }
-        ' "$value" 2>/dev/null || :
-    done | sort -k 1,1nr -k 2,2nr
-}
-
-# Usage: git_github_user USER. Prints the GitHub user in the Git settings of USER, or nothing.
+# Prints the GitHub user in the Git settings of root, or nothing.
 git_github_user() {
     command -v git >/dev/null 2>&1 || return 0
     (
         cd /
-        gpg_as "$1" git config --global --get github.user ||
-            gpg_as "$1" git config --global --get user.email | sed -nE 's/^[0-9]+\+([A-Za-z0-9-]+)@users\.noreply\.github\.com$/\1/p'
+        gpg_as root git config --global --get github.user ||
+            gpg_as root git config --global --get user.email | sed -nE 's/^[0-9]+\+([A-Za-z0-9-]+)@users\.noreply\.github\.com$/\1/p'
     ) 2>/dev/null </dev/null | head -n 1
 }
 
-# Looks for a GitHub user name on this host, as the default for the import. Sets $github_found to it, or to nothing, and
-# $github_found_in to where it is from. It never reads a token or a private key, and sends nothing.
-find_github_user() {
-    github_found='' github_found_in=''
-    debug "Looking for a GitHub user name in the notes of the containers, newest first."
-    found_in "$(note_github_users | while read -r _ guest name; do
-        if [ -z "$(github_name "$name")" ]; then
-            echo "# The name '$name' in the note of container '$guest' does not count: it is not a GitHub name."
-            continue
-        fi
-        echo "$guest $name"
-        break
-    done)"
-    if [ -n "$found" ]; then
-        github_found=${found#* } github_found_in="the note of container '${found%% *}'"
-        debug "GitHub user '$github_found' is in $github_found_in, so no other place is searched."
+# Asks GitHub whose SSH keys root has. Sets $github_found to the GitHub user, or to nothing.
+ssh_github_user() {
+    github_found=
+    command -v ssh >/dev/null 2>&1 || { debug "There is no ssh on $this_host, so GitHub is not asked whose SSH keys root has."; return 0; }
+    # Only the names of the files are looked at. ssh uses these keys, or the ones that the config names.
+    if [ -z "$(find "$(home_of root)/.ssh/" \( -name 'id_*' ! -name '*.pub' -o -name config \) 2>/dev/null)" ]; then
+        debug "Root has no SSH key for ssh to use, so GitHub is not asked."
         return 0
     fi
-    github_found=$(github_name "$(git_github_user "${SUDO_USER:-root}")")
-    github_found_in="the Git settings of user '${SUDO_USER:-root}'"
-    debug "No note has one. Next place, $github_found_in: found $(quoted "$github_found")."
+    # It asks nothing, leaves nothing in known_hosts, and uses no agent, as that can have the keys of another machine. With no shared
+    # connection, nothing stays open. A wrong answer does no harm, as the user confirms the profile.
+    set -- timeout 10 ssh -T -n -a -x -S none -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new \
+        -o UserKnownHostsFile=/dev/null -o IdentityAgent=none -o LogLevel=ERROR git@github.com
+    debug "Asking GitHub which account the SSH keys of root on $this_host belong to."
+    show_read "$@"
+    busy_start 'Asking GitHub whose SSH keys these are...'
+    # GitHub gives no shell, so ssh always fails here. The answer is in its text.
+    reply=$(cd / && gpg_as root "$@" 2>&1 </dev/null) || :
+    busy_stop
+    # The name of a deploy key has a slash in it, so it does not count.
+    github_found=$(github_name "$(printf '%s\n' "$reply" | sed -n 's/^Hi \([A-Za-z0-9-]*\)! .*/\1/p' | head -n 1)")
+    case $github_found:$reply in
+        :*'Hi '*/*'!'*) debug "The SSH key of root is a deploy key of a repository, so it gives no GitHub user." ;;
+        :*'Permission denied'*) debug "GitHub refused root: it does not know the SSH key, or the key needs a passphrase." ;;
+        :*) debug "No answer from GitHub for root." ;;
+        *) debug "GitHub knows the SSH key of root as '$github_found'." ;;
+    esac
+}
+
+# Looks for the GitHub user name of root, as the default for the import. Sets $github_found to it, or to nothing, and
+# $github_found_text to where it is from. It never reads a token or a private key itself. Only ssh uses the keys.
+find_github_user() {
+    ssh_github_user
+    github_found_text="Found GitHub user '$github_found', as GitHub knows the SSH key of root on $this_host."
     [ -z "$github_found" ] || return 0
-    [ -n "$key_file" ] || { debug "No file with public SSH keys was given, so there is no other place to search."; return 0; }
-    # ssh-import-id leaves the account behind each key. This only reads the file that the option gave.
-    github_found=$(github_name "$(sed -n 's/.*# ssh-import-id gh:\([A-Za-z0-9-]*\).*/\1/p' "$key_file" 2>/dev/null | head -n 1)")
-    github_found_in="'$key_file'"
-    debug "Comments of the keys in '$key_file': found $(quoted "$github_found")."
+    github_found=$(github_name "$(git_github_user)")
+    github_found_text="Found GitHub user '$github_found' in the Git settings of root on $this_host."
+    debug "Next place, the Git settings of root: found $(quoted "$github_found")."
 }
 
 # Says where the default for the import is from.
 github_found_show() {
-    [ -z "$github_found" ] || log "Found GitHub user '$github_found' in $github_found_in."
+    [ -z "$github_found" ] || log "$github_found_text"
 }
 
 # Usage: ip_number ADDRESS. Prints an IPv4 address as one number.
@@ -1409,6 +1394,8 @@ in_container() {
 
 # The same as in_container, for a command that changes something. It is shown first.
 run_in_container() {
+    # The shell below keeps its own copy of these.
+    line_before=RUN file_gap=
     (umask 022 && run pct exec "$id" -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 "$@" </dev/null)
 }
 
@@ -1424,8 +1411,7 @@ stage_start() {
     stage_head="=== Stage $stage_number of $stage_count: $stage_name ==="
     status_start
     # On the screen too when only the state file gets the title.
-    printf '\n'
-    line_before=empty_line
+    gap
     stage_say "$color_bold$stage_head$color_off   Total time: $(took "$state_t0")"
     [ "$stage_steps" != 0 ] || stage_say "$(log "This stage has nothing to run.")"
 }
@@ -1436,6 +1422,7 @@ stage_end() {
     stage_time=$(took "$stage_t0")
     stage_table="$stage_table$(printf '  %-26s %s' "$stage_number $stage_name" "$stage_time")
 "
+    [ "$stage_steps" = 0 ] || gap
     [ "$stage_steps" = 0 ] || stage_say "$(success "Stage $stage_number of $stage_count: $stage_name ($stage_time) finished. Total time: $(took "$state_t0").")"
     stage_name=
 }
@@ -1446,8 +1433,16 @@ step_name() {
     step_shown=$(printf '%.1s' "$step" | tr '[:lower:]' '[:upper:]')${step#?}
 }
 
-# Usage: stage_step NAME [HOW]. Call it at the start of each step.
+# Usage: stage_step NAME [HOW]. Call it at the start of each step. It puts an empty line after the step before it.
 stage_step() {
+    # step_begin can have shown this step already. Then only the name comes back, as the copy before the step has its own.
+    if [ "$step_begun" = "$1" ]; then
+        step_begun=
+        step_name "$1"
+        stage_where "step $stage_at of $stage_steps: $step_shown"
+        return 0
+    fi
+    [ "$stage_at" -eq 0 ] || gap
     step_name "$1"
     stage_at=$((stage_at + 1))
     stage_where "step $stage_at of $stage_steps: $step_shown"
@@ -1455,11 +1450,17 @@ stage_step() {
     stage_say "$(log "Step $stage_at of $stage_steps: $step_shown${2:-}. Total time: $(took "$state_t0").")"
 }
 
+# Usage: step_begin NAME [HOW]. The same as stage_step, but before root_step or user_step, for a copy that belongs to that step.
+step_begin() {
+    stage_step "$@"
+    step_begun=$1
+}
+
 # Usage: stage_say TEXT. Shows where the run is. The status line shows that too, so with it TEXT only goes to the state file.
 stage_say() {
     if ! status_size; then
         printf '%s\n' "$1"
-        line_before=
+        line_before='' file_gap=''
     elif [ -n "$state_file" ]; then
         # The lines before it are then in the state file already.
         state_flush
@@ -1607,15 +1608,22 @@ versions_read() {
 
 # Usage: metadata_rows running|finished|stopped. Prints the rows of the note about this run, with each script that ran in the container.
 metadata_rows() {
-    note_row 'Main script' "$state_script.sh $version"
+    note_row 'Main script' "$(script_link "proxmox/$state_script.sh") @$version"
     note_row 'Run started' "$(note_html "$made")"
     [ "$1" = running ] || note_row 'Setup took' "$(took "$state_t0")"
     for script in $steps_run; do
-        note_row "$script" "$(printf '%s\n' "$step_versions" | awk -v name="$script" '
-            $1 == name && $2 ~ /^[0-9][0-9.]*$/ { found = substr($2, 1, 20) }
+        note_row "$(script_link "$script")" "$(printf '%s\n' "$step_versions" | awk -v name="${script##*/}" '
+            $1 == name && $2 ~ /^[0-9][0-9.]*$/ { found = "@" substr($2, 1, 20) }
             END { print (found == "" ? "unknown" : found) }')"
     done
-    note_row 'Shared files' "$(note_html "$shared_files")"
+    note_row 'Shared files' "$(printf '%s\n' "$shared_files" | tr , '\n' | while read -r shared_name shared_version; do
+        printf '%s @%s\n' "$(script_link "shared/$shared_name")" "$(note_html "$shared_version")"
+    done | paste -sd , - | sed 's/,/, /g')"
+}
+
+# Usage: script_link PATH. Prints the file name of a script as a link to it on GitHub, for the note. PATH is the one behind $base_url.
+script_link() {
+    source_link "$repo/blob/${base_url#*/utils-scripts/}/$1" "${1##*/}"
 }
 
 # Usage: root_step SCRIPT ARGS... Downloads a setup script inside the container and runs it as root.
@@ -1629,7 +1637,7 @@ root_step() {
     [ -z "$state_given_dir" ] || set -- "$@" --state-dir "$state_given_dir"
     [ "$state_off" -eq 0 ] || set -- "$@" --no-state-file
     show_step root "$script" "$@"
-    steps_run="$steps_run ${script##*/}"
+    steps_run="$steps_run $script"
     in_container sh -c "$step_run" sh "/root/$versions_name" "$base_url/$script" "$@" ||
         step_failed "${state_given_dir:-$root_state}"
     success "'$step_shown' finished in '$(took "$step_t0")'."
@@ -1656,7 +1664,7 @@ user_step() {
             fail "Could not let '$user' use sudo for '$step_shown'."
     fi
     show_step "$user" "$script" "$@"
-    steps_run="$steps_run ${script##*/}"
+    steps_run="$steps_run $script"
     # shellcheck disable=SC2016 # The container's shell expands these.
     in_container runuser -u "$user" -- env HOME="$user_home" USER="$user" LOGNAME="$user" SHELL=/bin/bash XDG_STATE_HOME="$user_home/.local/state" sh -c 'cd "$HOME" || exit 1
 '"$step_run" sh "$user_home/$versions_name" "$base_url/$script" "$@" ||
@@ -1689,6 +1697,30 @@ done'; then
         update_failed=1
         debug "The full update ended with exit code '$in_code' after '$(took "$step_t0")'. The setup goes on without it."
         warn "Could not update every package in container '$id'."
+    fi
+}
+
+# Restarts the container to finish the updates, and waits until it answers and has network again. Nobody uses it yet.
+restart_container() {
+    stage_step restart
+    step_t0=$(date +%s)
+    if run pct reboot "$id" </dev/null; then
+        log "Waiting until container '$id' answers and has network again. This can take up to '2m 0s'."
+        restart_t0=$(date +%s)
+        # The file is gone after the restart, so this never takes the container from before it for the new one.
+        until ! in_container test -f /var/run/reboot-required >/dev/null 2>&1 && in_container getent hosts raw.githubusercontent.com >/dev/null 2>&1; do
+            [ $(($(date +%s) - restart_t0)) -lt 120 ] || { restart_failed=1; break; }
+            sleep 2
+        done
+    else
+        restart_failed=1
+    fi
+    if [ "$restart_failed" -eq 0 ]; then
+        success "'$step_shown' finished in '$(took "$step_t0")'."
+        steps_done="$steps_done $step"
+    else
+        # The setup itself is done, so this does not stop the run. The end says how to do it by hand.
+        warn "The restart of container '$id' did not work after '$(took "$step_t0")'. Its state: '$(pct status "$id" 2>&1)'."
     fi
 }
 
@@ -2005,7 +2037,7 @@ state_script=to-do-$id
 version=$version
 repo=$repo
 title=$(shell_quote "To-do list for container $id ($hostname)")
-desc='Does what is left after the setup, such as a restart, a sign-in or a password.'
+desc='Does what is left after the setup, such as a sign-in or a password.'
 usage=to-do-$id.sh
 shared_files=$(shell_quote "${shared_files%%,*}")
 load_lines=
@@ -2032,6 +2064,7 @@ ask_user() {
 on_terminal() {
     was_copying=$state_copying
     state_stop
+    line_before=
     "$@"
     on_code=$?
     [ "$was_copying" -eq 0 ] || state_resume
@@ -2041,38 +2074,9 @@ on_terminal() {
 # Usage: item_text ITEM.
 item_text() {
     case $1 in
-        restart) echo 'Container restart' ;;
         tailscale) echo 'Tailscale sign-in' ;;
         password:*) echo "Password of '${1#password:}'" ;;
     esac
-}
-
-# Restarts the container, if it still needs that, and waits until it has network again.
-do_restart() {
-    # Else a container that cannot be reached would look like one that needs no restart.
-    pct exec "$id" -- true </dev/null || { debug "Container '$id' runs no command, so it cannot be checked."; return 1; }
-    show_read pct exec "$id" -- test -f /var/run/reboot-required
-    if ! pct exec "$id" -- test -f /var/run/reboot-required </dev/null; then
-        log "Container '$id' no longer needs a restart."
-        return 0
-    fi
-    debug "The file '/var/run/reboot-required' is there, so the container still needs a restart."
-    run pct reboot "$id" </dev/null || return 1
-    log "Waiting until container '$id' answers and has network again. This can take up to '2m 0s'."
-    restart_t0=$(date +%s)
-    # The file is gone after the restart, so this never takes the container from before it for the new one.
-    until ! pct exec "$id" -- test -f /var/run/reboot-required </dev/null >/dev/null 2>&1 &&
-        pct exec "$id" -- getent hosts raw.githubusercontent.com </dev/null >/dev/null 2>&1; do
-        [ "$ctrl_c" -eq 0 ] || { debug "Ctrl-C ended the wait after '$(took "$restart_t0")'."; return 1; }
-        if [ $(($(date +%s) - restart_t0)) -ge 120 ]; then
-            state_flush
-            say ERROR "Container '$id' has no working network '$(took "$restart_t0")' after the restart. Its state: '$(pct status "$id" 2>&1)'." >&2
-            state_flush
-            return 1
-        fi
-        sleep 2
-    done
-    success "Container '$id' is back after '$(took "$restart_t0")'."
 }
 
 do_tailscale() {
@@ -2131,28 +2135,21 @@ $again"
 fi
 
 # Ctrl-C stops the item it is on, and then the next one starts.
-trap 'ctrl_c=1' INT
-count=0 at=0 left='' approve=0 restart_failed=0
+trap : INT
+count=0 at=0 left='' approve=0
 for item in $items; do count=$((count + 1)); done
 for item in $items; do
-    at=$((at + 1)) ctrl_c=0 item_code=0
+    at=$((at + 1)) item_code=0
     text=$(item_text "$item")
-    [ "$line_before" = empty_line ] || printf '\n'
+    gap
     printf '%s=== To do %s of %s: %s ===%s\n' "$color_bold" "$at" "$count" "$text" "$color_off"
-    if [ "$restart_failed" -eq 1 ]; then
-        # Without a working container, this can only fail too.
-        debug "Not tried, as the restart did not work."
-        item_code=1
-    elif [ "$item" = restart ]; then
-        do_restart || item_code=1 restart_failed=1
-    else
-        log "Connecting to container '$id' ('$hostname')."
-        case $item in
-            tailscale) do_tailscale ;;
-            password:*) do_password "${item#password:}" ;;
-        esac || item_code=1
-        log "Back on $this_host."
-    fi
+    line_before='' file_gap=''
+    log "Connecting to container '$id' ('$hostname')."
+    case $item in
+        tailscale) do_tailscale ;;
+        password:*) do_password "${item#password:}" ;;
+    esac || item_code=1
+    log "Back on $this_host."
     if [ "$item_code" -eq 0 ]; then
         success "Done: $text."
     else
@@ -2189,10 +2186,9 @@ todo_write() {
     return 1
 }
 
-# Fills the to-do list with what only the user can do. A restart comes first.
+# Fills the to-do list with what only the user can do.
 todo_fill() {
     todo_count=0 todo_items='' todo_list='' todo_commands=''
-    [ "$restart_needed" -eq 0 ] || todo_add restart "Restart container '$id', to finish the updates" "pct reboot $id"
     approve=
     [ -z "$routes$exit_node" ] || approve='. After that, you approve the shared networks or the exit node in its admin console'
     # The ranges have no character that a shell would change.
@@ -2351,7 +2347,7 @@ main() {
     done
 
     state_left='Nothing was created.'
-    stage_count=7 stage_number=0 stage_name='' stage_table='' status_pid='' state_hook=run_ended
+    stage_count=7 step_begun='' stage_number=0 stage_name='' stage_table='' status_pid='' state_hook=run_ended
     stage_start Checks
     machine_start
     machine_root "on the Proxmox host"
@@ -2778,7 +2774,7 @@ ask_questions() {
     gpg_shown="$gpg_id, $gpg_name"
     [ "$gpg_name" != - ] || gpg_shown="$gpg_id, $none_text"
 
-    printf '\n'
+    gap
     printf '  %-16s %s\n' 'Container ID' "$id" 'Host name' "$hostname" 'Template' "$template_storage:vztmpl/$template" \
         'Disk' "$storage, ${disk} GB" 'CPU and memory' "$cores core$cores_s, $memory MB, swap $swap MB" \
         'Network' "$net_shown" 'Privileged' "$( [ "$privileged" -eq 1 ] && echo yes || echo no)" \
@@ -2791,8 +2787,8 @@ ask_questions() {
     given_rows summary_row
     summary_row 'Skipped steps' "$(note_list "$skip")"
     summary_row Extras "$(note_list "$extras")"
+    line_before='' file_gap=''
     if can_ask; then
-        line_before=
         ask_yes "Create the container?" y
         [ -n "$back" ] || [ "$answer" -eq 1 ] || { state_no=1; exit 1; }
     fi
@@ -2813,7 +2809,7 @@ create_container() {
     made=$(printf '%s\n' "${made:-$(state_stamp)}" | sed 's/\.log$//; s/_/ /g; s/-\([0-9][0-9]\)-\([0-9][0-9]\) UTC$/:\1:\2 UTC/')
     # 1 from when the container exists until the setup is done, so the note is only ever set on the new container.
     unfinished=0
-    trap 'state_rc=$?; status_stop; cleanup; [ "$unfinished" -eq 0 ] || setup_stopped; rm -rf "$work_dir"; state_end "$state_rc"' 0
+    trap 'state_rc=$?; status_stop; [ "$unfinished" -eq 0 ] || gap; cleanup; [ "$unfinished" -eq 0 ] || setup_stopped; rm -rf "$work_dir"; state_end "$state_rc"' 0
 
     stage_start 'Create the container' 5
 
@@ -2895,10 +2891,18 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
     stage_start 'System and user' $((2 + 2 * git))
     root_step base-system.sh --defaults ${timezone:+--timezone "$timezone"}
     set -- --defaults --user "$user"
+    if [ "$git" -eq 0 ]; then
+        debug "Git is off, so the account of '$user' gets no full name."
+    elif [ -z "$(check_full_name "$git_name")" ]; then
+        set -- "$@" --full-name "$git_name"
+    else
+        log "The account of '$user' gets no full name, as it cannot hold every character of '$git_name'. Git still uses that name."
+    fi
     [ -z "$key_file$github$url" ] || set -- "$@" --add-user-public-ssh-keys root
     [ "$add_febkosq8_ssh_keys" -eq 0 ] || set -- "$@" --add-febkosq8-public-ssh-keys
     [ "$passwordless" -eq 0 ] || set -- "$@" --passwordless-sudo
     if [ -n "$private_keys" ]; then
+        step_begin create-user
         # Only root can enter the folder, so no one else can read a key while Proxmox writes it.
         step_name 'private key copy'
         stage_where "$step_shown"
@@ -2923,6 +2927,7 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
         set -- --defaults --git-name "$git_name" --git-email "$git_email"
         [ "$github_ssh" -eq 0 ] || set -- "$@" --git-use-github-ssh
         if [ -n "$gpg_id" ]; then
+            step_begin git " as $user"
             # The folder belongs to root until the key is in it, so the user cannot send the key somewhere else.
             step_name 'GPG key copy'
             stage_where "$step_shown"
@@ -2977,7 +2982,7 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
     [ "$cloudflared" -eq 0 ] || root_step cloudflared.sh
 
     # What only the user can do is left for the to-do script, so the run never waits for it.
-    todo_made=0 restart_needed=0 update_failed=0
+    todo_made=0 restart_failed=0 update_failed=0
     todo_fill
     debug "To do for the user so far: $(quoted "$todo_items")."
     todo_step=0
@@ -2989,12 +2994,11 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
     skipped auto-updates || root_step auto-updates.sh --defaults ${reboot_at:+--auto-updates-reboot-at "$reboot_at"} \
         ${reboot_after:+--auto-updates-reboot-after "$reboot_after"} ${no_reboot:+--auto-updates-no-reboot}
     full_update
-    # Only the update shows if a restart is needed. When that is all there is to do, the stage gets one step more.
+    # Only the update shows if a restart is needed. The stage then gets one step more.
     if in_container test -f /var/run/reboot-required; then
-        restart_needed=1
-        debug "The container has '/var/run/reboot-required', so it needs a restart. That goes on the to-do list."
-        todo_fill
-        [ "$todo_step" -eq 1 ] || [ "$state_off" -eq 1 ] || todo_step=1 stage_steps=$((stage_steps + 1))
+        debug "The container has '/var/run/reboot-required', so it needs a restart."
+        stage_steps=$((stage_steps + 1))
+        restart_container
     else
         debug "The container has no '/var/run/reboot-required', so it needs no restart."
     fi
@@ -3010,7 +3014,10 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
     fi
     stage_end
     status_stop
-    printf '\n%s  %-26s %s\n\n' "$stage_table" 'Total' "$(took "$state_t0")"
+    gap
+    printf '%s  %-26s %s\n' "$stage_table" 'Total' "$(took "$state_t0")"
+    line_before='' file_gap=''
+    gap
 
     address=$(in_container hostname -I 2>/dev/null | awk '{ print $1 }' || true)
     unfinished=0
@@ -3033,6 +3040,12 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
         block_start "$color_yellow" "Run this later on $this_host to update container '$id'"
         block_command "${todo_sudo}pct exec $id -- sh -c 'apt-get update && apt-get full-upgrade'"
         printf '%s\n' "The setup could not update every package. This tries it again."
+        block_end
+    fi
+    if [ "$restart_failed" -eq 1 ]; then
+        block_start "$color_yellow" "Run this on $this_host to restart container '$id'"
+        block_command "${todo_sudo}pct reboot $id"
+        printf '%s\n' "The updates need a restart to finish, and the one of the setup did not work."
         block_end
     fi
     [ "$todo_count" -eq 0 ] || todo_show

@@ -1,15 +1,15 @@
 #!/bin/sh
 # Creates a sudo user and gives it SSH keys. An existing user is kept and updated.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh | sudo sh -s -- --user <userName> [--add-user-public-ssh-keys <existingUserName>] [--github-user <githubNameOrUrl>] [--add-github-user-public-ssh-keys] [--add-url-public-ssh-keys <urlToPublicKeys>] [--add-febkosq8-public-ssh-keys] [--add-private-ssh-key <pathToPrivateKey>] [--passwordless-sudo] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh | sudo sh -s -- --user <userName> [--full-name <fullName>] [--add-user-public-ssh-keys <existingUserName>] [--github-user <githubNameOrUrl>] [--add-github-user-public-ssh-keys] [--add-url-public-ssh-keys <urlToPublicKeys>] [--add-febkosq8-public-ssh-keys] [--add-private-ssh-key <pathToPrivateKey>] [--passwordless-sudo] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.2'
+version='1.8.0'
 title='User setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates a sudo user and gives it SSH keys. An existing user is kept and updated.'
-usage='create-user.sh --user <userName> [--add-user-public-ssh-keys <existingUserName>] [--github-user <githubNameOrUrl>] [--add-github-user-public-ssh-keys] [--add-url-public-ssh-keys <urlToPublicKeys>] [--add-febkosq8-public-ssh-keys] [--add-private-ssh-key <pathToPrivateKey>] [--passwordless-sudo] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
+usage='create-user.sh --user <userName> [--full-name <fullName>] [--add-user-public-ssh-keys <existingUserName>] [--github-user <githubNameOrUrl>] [--add-github-user-public-ssh-keys] [--add-url-public-ssh-keys <urlToPublicKeys>] [--add-febkosq8-public-ssh-keys] [--add-private-ssh-key <pathToPrivateKey>] [--passwordless-sudo] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
   --add-febkosq8-public-ssh-keys lets Febkosq8 log in as the user, with the SSH keys Febkosq8 owns.'
 
 add_keys_url='https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh'
@@ -225,6 +225,7 @@ main() {
     start_masked "$@"
     defaults=0
     user=
+    full_name=
     copy_from=
     github_from=
     add_github=0
@@ -239,6 +240,7 @@ main() {
     while [ $# -gt 0 ]; do
         case $1 in
             --user) [ $# -ge 2 ] || fail "--user needs a value."; user=$2; shift 2 ;;
+            --full-name) [ -n "${2-}" ] || fail "--full-name needs a value."; full_name=$2; shift 2 ;;
             --add-user-public-ssh-keys) [ $# -ge 2 ] || fail "--add-user-public-ssh-keys needs a value."; copy_from=$2; shift 2 ;;
             --github-user) [ $# -ge 2 ] || fail "--github-user needs a value."; github_from=$2; shift 2 ;;
             --add-github-user-public-ssh-keys) add_github=1; shift ;;
@@ -270,6 +272,7 @@ main() {
     machine_end
 
     check_given check_user "$user"
+    check_given check_full_name "$full_name"
     check_given check_copy_from "$copy_from"
     private_keys_check "$private_keys"
     [ -z "$problem" ] || fail "$problem"
@@ -395,6 +398,20 @@ main() {
     else
         run useradd --create-home --shell /bin/bash "$user"
         success "User '$user' created."
+    fi
+
+    if [ -n "$full_name" ]; then
+        account_text=$(getent passwd "$user" | cut -d: -f5)
+        if [ "${account_text%%,*}" = "$full_name" ]; then
+            log "The full name of user '$user' is '$full_name' already."
+        else
+            # Behind the name, after commas, can be a room and phone numbers. They stay.
+            case $account_text in *,*) account_rest=,${account_text#*,} ;; *) account_rest= ;; esac
+            run usermod -c "$full_name$account_rest" "$user"
+            success "The full name of user '$user' is now '$full_name'."
+        fi
+    else
+        debug "No --full-name was given, so the full name of '$user' stays as it is."
     fi
 
     # Lets the user read system logs, which the login summary needs: the journal, and on Debian and Ubuntu the files in /var/log.

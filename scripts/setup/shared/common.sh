@@ -2,7 +2,7 @@
 # Log lines, errors, run time and the state file. Also two helpers that keep files and firewall rules clean.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.9.0
+# Version: 1.10.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Lines look like [25-Dec-2026 17:05:04 UTC] [LEVEL] [script] message, with [core] for the shared parts. The loader block in
@@ -71,14 +71,39 @@ say_as() {
     printf '%s[%s]%s %s[%s]%s [%s] %s\n' "$color_dim" "$(utc_time)" "$color_off" "$say_color" "$2" "$color_off" "$1" "$3"
 }
 
-# $line_before is the level of the last line, or empty_line. question_gap in questions.sh reads it.
+# $line_before is the level of the last line on the screen, or empty_line. question_gap in questions.sh reads it. $file_gap is 1 when the
+# last line of the state file is empty. The two differ after a question or a debug line. Text that is printed without say empties both.
 line_before=
+file_gap=
 # With a value here, log lines are left out: questions.sh then goes over questions that have their answer already.
 say_off=
 say() {
     [ -z "$say_off" ] || return 0
-    line_before=$1
+    line_before=$1 file_gap=
     say_as "$state_script" "$1" "$2"
+}
+
+# Prints an empty line between two parts, on the screen and in the state file, but not where the last line is empty already.
+gap() {
+    [ -z "$say_off" ] || return 0
+    # Errors take another way to the screen.
+    [ "$line_before" != ERROR ] || state_flush
+    if [ "$line_before" = empty_line ]; then
+        [ -n "$file_gap" ] || [ -z "$state_file" ] || { state_flush; state_add ''; }
+    elif [ -n "$file_gap" ] && [ "$state_copying" -eq 1 ]; then
+        state_stop
+        printf '\n'
+        state_resume
+    else
+        printf '\n'
+    fi
+    line_before=empty_line file_gap=1
+}
+
+# The same between the parts of a script that runs alone: the start, the checks, the work and the end. As a step of
+# ubuntu-container.sh a script stays in one piece, as that script has an empty line between the steps.
+part_gap() {
+    [ "${FEBKOSQ8_STEP:-}" = 1 ] || gap
 }
 
 log() {
@@ -104,7 +129,7 @@ warn_alone() {
 # When the user must run something, the title says so, the command comes first, and then what it does.
 block_start() {
     block_color=$color_bold$1 block_title="=== $2 ==="
-    [ "$line_before" = empty_line ] || printf '\n'
+    gap
     printf '%s%s%s\n' "$block_color" "$block_title" "$color_off"
 }
 
@@ -114,8 +139,9 @@ block_command() {
 }
 
 block_end() {
-    printf '%s%s%s\n\n' "$block_color" "$(printf '%s\n' "$block_title" | sed 's/./=/g')" "$color_off"
-    line_before=empty_line
+    printf '%s%s%s\n' "$block_color" "$(printf '%s\n' "$block_title" | sed 's/./=/g')" "$color_off"
+    line_before='' file_gap=''
+    gap
 }
 
 # Says what the script looked at, found and chose. With --verbose it prints to the normal output, so never call it in $(), in a pipe
@@ -149,6 +175,7 @@ fail() {
 
 # The same for a problem in these shared parts.
 core_fail() {
+    line_before=ERROR file_gap=
     say_as core ERROR "$*" >&2
     exit 1
 }
@@ -280,6 +307,7 @@ state_start() {
     case $* in
         *tskey-*) core_fail "An option has a Tailscale key in it. No script takes one, as you sign in with a link." ;;
     esac
+    part_gap
 }
 
 # Prints the name, title, description, version and repository of this script.
@@ -300,7 +328,7 @@ state_as() {
 
 # Usage: state_add TEXT. Adds lines to the state file only.
 state_add() {
-    state_text=$1
+    state_text=$1 file_gap=
     [ -z "$color_strip" ] || state_text=$(printf '%s\n' "$1" | LC_ALL=C sed "$color_strip")
     if [ -n "$state_owner" ]; then
         printf '%s\n' "$state_text" | state_as tee -a "$state_file" >/dev/null || :
@@ -477,6 +505,8 @@ state_end() {
     [ -z "$busy_pid" ] || busy_stop
     [ -z "$ask_dir" ] || ask_restore
     [ -z "$state_hook" ] || "$state_hook"
+    # A closed terminal takes no more text. The rest must still run.
+    part_gap || :
     state_stopped="after '$(took "$state_t0")'${state_where:+, in $state_where}.${state_left:+ $state_left}"
     case $state_rc${state_no:+no} in
         0*) state_line=$(say_as core SUCCESS "Finished in '$(took "$state_t0")'.") ;;
@@ -536,6 +566,7 @@ machine_end() {
         fail "'$machine_bad' of '$machine_count' check$machine_s failed. Nothing was changed."
     fi
     if [ "$machine_count" -gt 1 ]; then success "All '$machine_count' checks passed."; else success "The only check passed."; fi
+    part_gap
 }
 
 # Usage: machine_root [HOW].

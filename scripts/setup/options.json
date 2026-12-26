@@ -97,6 +97,15 @@
           "pattern": "^[a-z_][a-z0-9_-]{0,31}$"
         },
         {
+          "flag": "--full-name",
+          "type": "string",
+          "valueName": "<fullName>",
+          "group": "Setup",
+          "description": "The full name of the user's account. It cannot have a colon, a comma or an equals sign. An existing user also gets it.",
+          "default": "none, and an existing name stays",
+          "pattern": "^[^:,=]+$"
+        },
+        {
           "flag": "--github-user",
           "type": "string",
           "valueName": "<githubNameOrUrl>",

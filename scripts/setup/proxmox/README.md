@@ -146,7 +146,7 @@ Each run writes a state file on the host, and each step writes its own inside th
 | `--zsh` | Installs zsh and makes it the user's default shell. Needs the `shell-profile` step. | On, unless you skip that step |
 | `--no-zsh` | Keeps Bash as the user's shell. | Off |
 | `--git` | Installs the newest Git from the Git team, and sets it up for the user. Needs a name and email. | On with `--github-user`, `--git-name`, `--git-email` or `--git-add-private-gpg-key`, or else off |
-| `--git-name <gitName>` | The name on the user's commits. Includes `--git`. | The GitHub account's with `--github-user`, or else the GPG key's, or else none |
+| `--git-name <gitName>` | The name on the user's commits, and the full name of the user's account if that can hold it. Includes `--git`. | The GitHub account's with `--github-user`, or else the GPG key's, or else none |
 | `--git-email <gitEmail>` | The email on the user's commits. Includes `--git`. | The GitHub account's with `--github-user`, or the GPG key's when they differ, or else none |
 | `--git-add-private-gpg-key <pathToPrivateGpgKey>` | Copies the private GPG key in this file from the host to the user's keyring, and signs every commit with it. The host needs GnuPG. Includes `--git`. | `<none>` |
 | `--git-use-github-ssh` | Git uses SSH for every GitHub address. The user then needs an SSH key that GitHub knows, for example from `--add-private-ssh-key`. Needs `--git`. | On with `--git` and `--add-private-ssh-key`, or else off |
@@ -166,7 +166,7 @@ Public keys let someone log in to the container. The private key lets your user 
 
 Without the option, the script offers to list the private keys in the `~/.ssh` of root and the login users on the host, by path and public key. A key that can log in to the host as root has a note in the list, and you get a warning if you choose it, because whoever gets it in the container then controls the host. A key with a passphrase is checked only as far as possible without that passphrase.
 
-Without `--github-user`, the script asks if it should import from your GitHub profile. It suggests the GitHub user in the note of an earlier container, in your Git settings on the host, or in the file of `--add-file-public-ssh-keys`, if `ssh-import-id` made it.
+Without `--github-user`, the script asks if it should import from your GitHub profile. To suggest your account, it first runs `ssh -T git@github.com` on the host as root. This uses root's SSH keys to ask GitHub which account they belong to. It changes nothing and never asks for a passphrase. Without an answer, it looks in root's Git settings. If those have no GitHub name either, it suggests none. You confirm the profile before it is used.
 
 With `--github-user`, Git gets the public name and email of that GitHub account, or its noreply address when the email is hidden. `--git-name` and `--git-email` replace them. Without a GitHub account, they come from the GPG key, or else Git needs both.
 
@@ -195,9 +195,10 @@ The steps run in this order. Each one is the normal setup script. The ones that 
 | 13 | [Login messages](../README.md#login-messages) | Unless skipped | |
 | 14 | [Quiet messages](../README.md#quiet-messages) | Unless skipped | |
 | 15 | [Automatic updates](../README.md#automatic-updates) | Unless skipped | Late, so its `apt` runs do not get in the way |
-| 16 | Full update, as `aup` does it | Always | Last, so everything the steps installed is up to date |
+| 16 | Full update, as `aup` does it | Always | After all scripts, so everything they installed is up to date |
+| 17 | Restart of the container | When the full update needs it | Last, and waits up to 2 minutes until the network works again |
 
-The setup does not restart the container. If the full update needs a restart, that is the first item of [what is left to do](#what-is-left-to-do).
+If the restart does not work, the setup still finishes, and the end shows the command to run for it.
 
 Harden SSH turns off root logins and password logins, unless you use `--ssh-allow-root-login` or `--ssh-allow-password-login`.
 
@@ -214,7 +215,6 @@ To open a shell in the container from the host, run `pct enter <containerId>`.
 
 After you confirm, the script never waits for you. What is left comes at the end, in a colored block with one line to copy and run on the host. That line does these, one after the other, and leaves out what is not needed:
 
-- Restart the container, when the full update needs it, and wait until it has network again.
 - Sign in to Tailscale, with `--tailscale`. Shared networks and an exit node also need your approval in its admin console.
 - Choose the user's password, with `--no-passwordless-sudo` or `--ssh-allow-password-login`.
 - Choose root's password, with `--ssh-allow-root-login` and `--ssh-allow-password-login`.

@@ -2,7 +2,7 @@
 # Questions, lists to choose from, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.10.0
+# Version: 1.11.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
@@ -1035,6 +1035,12 @@ tick_numbers() {
 # For a list where every answer is fine.
 check_anything() {
     :
+}
+
+# The full name field of an account. A comma starts the next field of it, and chfn refuses a =.
+check_full_name() {
+    ! has_control "$1" || { echo "A full name cannot have line breaks or other control characters."; return 0; }
+    case $1 in *[:,=]*) printf "Not a full name that an account can hold: '%s'. It cannot have a colon, a comma or an equals sign.\n" "$1" ;; esac
 }
 
 # Usage: in_range NUMBER MIN MAX.

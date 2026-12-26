@@ -142,6 +142,7 @@ Creates the user, or updates it if it exists. The user can use `sudo` and read s
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `--user <userName>` | The user to create. | `<none>`, required |
+| `--full-name <fullName>` | The full name of the user's account. It cannot have a colon, a comma or an equals sign. An existing user also gets it. | `<none>`, and an existing name stays |
 | `--github-user <githubNameOrUrl>` | The GitHub account for the option below, by name or `github.com` address. | `<none>` |
 | `--add-user-public-ssh-keys <existingUserName>` | Also accept the public SSH keys of this existing user. | `<none>` |
 | `--add-github-user-public-ssh-keys` | Also accept the public SSH keys of the `--github-user` account. | Off |

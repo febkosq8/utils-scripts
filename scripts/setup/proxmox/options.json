@@ -22,9 +22,9 @@
         "Before creating anything, it shows every setting and asks you to confirm.",
         "It writes a note on the container's Summary page in Proxmox, with its host name as the title, the important details and a command to make another one like it, without a fixed address. While the setup runs, or if it stopped, the note says so.",
         "First you tick the scripts to run. Then each of them that has something to set shows one table of settings. A setting from the command line is not asked again.",
-        "The last step updates every package in the container. If that needs a restart, the end shows the line for it.",
+        "At the end it updates every package in the container, and restarts the container if that needs it.",
         "It never changes a container that already exists.",
-        "It never waits after you confirm. What is left, such as a restart, the Tailscale sign-in and the passwords, goes in a to-do script that you start with one line."
+        "It never waits for you after you confirm. What is left, such as the Tailscale sign-in and the passwords, goes in a to-do script that you start with one line."
       ],
       "options": [
         {
@@ -627,7 +627,7 @@
           "type": "string",
           "valueName": "<gitName>",
           "group": "Extras",
-          "description": "The name on the user's commits. The default is the name on the GitHub profile of --github-user, or else the one of the GPG key. Without both, --git-email is needed too.",
+          "description": "The name on the user's commits, and the full name of the user's account if that can hold it. The default is the name on the GitHub profile of --github-user, or else the one of the GPG key. Without both, --git-email is needed too.",
           "implies": [
             "--git"
           ],
