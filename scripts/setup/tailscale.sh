@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.0'
+version='1.6.1'
 title='Tailscale setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Tailscale, signs in and turns on automatic updates. It can also share networks or act as an exit node.'
@@ -174,7 +174,7 @@ main() {
         ask_yes "Use the networks that your other devices share? This device can then reach them" n
         accept_routes=$answer
     fi
-    debug "Routes: ${routes:-none}. Exit node: $exit_node. Accept routes: $accept_routes."
+    debug "Routes: ${routes:-$none_text}. Exit node: $exit_node. Accept routes: $accept_routes."
 
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0

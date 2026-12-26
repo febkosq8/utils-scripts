@@ -45,13 +45,14 @@ Creates an Ubuntu container, starts it, and runs the [Linux setup](../README.md)
 
 > [!TIP]
 > - The script asks about each option you leave out. Enter picks the default. It does not ask what has only one answer, or where to keep a template that is already downloaded.
-> - Type `$` to go back to the question before. In a list, just press it.
+> - Press `$` to go back to the question before. It needs no Enter.
+> - Press `[Tab]` to type the memory or swap in GB instead of MB.
 > - First you tick the scripts to run. Then each of them that has something to set shows one table, such as "SSH settings (1 of 3)". There `[Space]` switches a row and `[Enter]` accepts the table.
 > - The box of a setting says `on` or `off`. For a value, such as the SSH port, it says `keep` to use the value shown, or `edit` to be asked for another one right after the table.
 > - If you choose two settings that exclude each other, the safer one wins. Blocked SSH forwarding turns X11 forwarding off, and a fixed restart time replaces the minutes after the update.
 > - A setting from the command line is not asked again. See [Options](../README.md#options) for how the questions work.
 > - To set options, type them at the end of the command, right after `-s --`.
-> - Replace the parts in `< >`, with the brackets, by your own values.
+> - Replace the parts in `< >`, with the brackets, by your own values. Only `<none>` is no such part: it shows that there is no value.
 
 Add `--defaults` to skip the questions and use the default for everything you leave out. This also happens when there is no terminal. The script then stops if `--user` is missing.
 
@@ -69,15 +70,15 @@ The script never changes a container that already exists. If the setup stops hal
 | `--hostname <hostName>` | The host name. | `ubuntu-` and 8 random letters or digits, such as `ubuntu-k3f9x2ab` |
 | `--ubuntu <ubuntuVersion>` | The Ubuntu version, such as `26.04`. | The newest LTS that Proxmox offers |
 | `--template-storage <templateStorageName>` | Where the template is kept. | One that has the template already, or else any that can hold it. Of several, `local` or else the first |
-| `--storage <diskStorageName>` | Where the disk is kept. | `local-lvm`, or else the first one that can hold disks |
+| `--storage <diskStorageName>` | Where the disk is kept. | The one with the most free space. Of equal ones, `local-lvm` or else the first |
 | `--disk <sizeInGb>` | The disk size. | `15` GB |
 | `--cores <coreCount>` | CPU cores. | `2` |
 | `--memory <sizeInMb>` | Memory. | `2048` MB |
 | `--swap <sizeInMb>` | Swap. Use `0` for none. | `1024` MB |
 | `--bridge <bridgeName>` | The network bridge. | `vmbr0`, or else the first one |
-| `--vlan <vlanTag>` | The VLAN tag. | None |
+| `--vlan <vlanTag>` | The VLAN tag. | `<none>` |
 | `--ip dhcp` or `--ip <address>/<bits>` | The address, such as `192.168.1.50/24`. | `dhcp` |
-| `--gateway <gatewayAddress>` | The gateway. | None, required with a fixed address |
+| `--gateway <gatewayAddress>` | The gateway. | `<none>`, required with a fixed address |
 | `--dns <dnsAddress>` | The DNS server, such as `1.1.1.1`. | Same as the host |
 | `--privileged` | Makes a privileged container. | Off |
 | `--start-on-boot` | Starts the container when Proxmox starts. | On |
@@ -102,13 +103,13 @@ Each run writes a state file on the host, and each step writes its own inside th
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--user <userName>` | The user to create inside the container. Not a name the system uses itself, such as `games` or `sudo`. | None, required |
-| `--github-user <githubNameOrUrl>` | Your GitHub account, by name or `github.com` address. Git gets its public name and email. It adds no SSH keys by itself. | None |
-| `--add-file-public-ssh-keys <pathToPublicKeys>` | A file on the host with public SSH keys. Root and the user both get them. | None |
+| `--user <userName>` | The user to create inside the container. Not a name the system uses itself, such as `games` or `sudo`. | `<none>`, required |
+| `--github-user <githubNameOrUrl>` | Your GitHub account, by name or `github.com` address. Git gets its public name and email. It adds no SSH keys by itself. | `<none>` |
+| `--add-file-public-ssh-keys <pathToPublicKeys>` | A file on the host with public SSH keys. Root and the user both get them. | `<none>` |
 | `--add-github-user-public-ssh-keys` | The public SSH keys of the `--github-user` account. Root and the user both get them. | Off |
-| `--add-url-public-ssh-keys <urlToPublicKeys>` | The public SSH keys in a text file on the web, one per line. The address must start with `https://`. Root and the user both get them. | None |
+| `--add-url-public-ssh-keys <urlToPublicKeys>` | The public SSH keys in a text file on the web, one per line. The address must start with `https://`. Root and the user both get them. | `<none>` |
 | `--add-febkosq8-public-ssh-keys` | Also gives the user Febkosq8's own public SSH keys, using the [SSH key setup](../../ssh/README.md). Febkosq8 can then log in as this user. | Off |
-| `--add-private-ssh-key <pathToPrivateKey>` | Copies this private SSH key from the host to the user's `~/.ssh`, so the user can sign in to other places, such as GitHub. Repeat it for a key of another type. | None |
+| `--add-private-ssh-key <pathToPrivateKey>` | Copies this private SSH key from the host to the user's `~/.ssh`, so the user can sign in to other places, such as GitHub. Repeat it for a key of another type. | `<none>` |
 | `--passwordless-sudo` | `sudo` never asks the user for a password. | On |
 | `--no-passwordless-sudo` | `sudo` asks the user for a password, which you choose [at the end](#what-is-left-to-do). | Off |
 | `--timezone <area>/<city>` | The time zone. | Same as the host |
@@ -118,8 +119,8 @@ Each run writes a state file on the host, and each step writes its own inside th
 | `--ssh-max-login-tries <tryCount>` | Login tries per SSH connection, from 1 to 10. Each key your SSH program offers counts as one. | `3` |
 | `--ssh-block-forwarding` | Blocks all SSH forwarding, such as tunnels and X11. Not with `--ssh-allow-x11-forwarding`. | Off |
 | `--ssh-allow-x11-forwarding` | Shows windows of the container's programs on your own screen. | Off |
-| `--skip <stepName>` | Skips a step. Repeat it for more. Steps you can skip: `harden-ssh`, `firewall`, `fail2ban`, `shell-profile`, `login-messages`, `quiet-messages` and `auto-updates`. | None |
-| `--firewall-allow-ports <port>,<port>` | Extra ports that other devices can reach, such as `80` for a website or `80,443,51820/udp` for several. A port is TCP, or UDP with `/udp` behind it. Needs the `firewall` step. | None |
+| `--skip <stepName>` | Skips a step. Repeat it for more. Steps you can skip: `harden-ssh`, `firewall`, `fail2ban`, `shell-profile`, `login-messages`, `quiet-messages` and `auto-updates`. | `<none>` |
+| `--firewall-allow-ports <port>,<port>` | Extra ports that other devices can reach, such as `80` for a website or `80,443,51820/udp` for several. A port is TCP, or UDP with `/udp` behind it. Needs the `firewall` step. | `<none>` |
 | `--firewall-interface <interfaceName>` | Where SSH is allowed: `eth0` or `tailscale0`. Repeat it for both. `eth0` must be one of them, so SSH on your main network stays open. | `eth0`, and `tailscale0` with `--tailscale` |
 | `--firewall-forward-tailscale` | Your Tailscale devices can reach the main network through the container. Needs `--tailscale`. | Off |
 | `--fail2ban-never-ban <addressOrRange>` | Fail2Ban never bans this address or range, such as `192.168.1.0/24`, on top of the Proxmox host. Repeat it for more. Needs the `fail2ban` step. | Only the Proxmox host: its addresses on the container's bridge and on its default route |
@@ -127,10 +128,10 @@ Each run writes a state file on the host, and each step writes its own inside th
 | `--fail2ban-ban-after-failed-logins <failedLoginCount>` | Failed logins before a ban. Needs the `fail2ban` step. | `3` |
 | `--fail2ban-ban-duration <banDuration>` | How long a ban lasts, such as `30m`, `1h` or `7d`. Needs the `fail2ban` step. | `1h` |
 | `--auto-updates-reboot-after <minuteCount>` | The container restarts by itself this many minutes after the update has finished, from 1 to 1440, only when an update needs it. Needs the `auto-updates` step. | `20` |
-| `--auto-updates-reboot-at <hour>:<minute>` | Restarts at this time instead, such as `03:45`, only when an update needs it. Needs the `auto-updates` step. | None |
+| `--auto-updates-reboot-at <hour>:<minute>` | Restarts at this time instead, such as `03:45`, only when an update needs it. Needs the `auto-updates` step. | `<none>` |
 | `--auto-updates-no-reboot` | The container never restarts by itself. Use only one of these three. | Off |
 | `--tailscale` | Installs Tailscale and gives the container `/dev/net/tun`. Needs Proxmox 8.1 or newer. You sign in [at the end](#what-is-left-to-do). | Off |
-| `--tailscale-routes <networkRange>,<networkRange>` | Shares these networks with your Tailscale devices, such as `192.168.1.0/24`. Needs `--tailscale`. | None |
+| `--tailscale-routes <networkRange>,<networkRange>` | Shares these networks with your Tailscale devices, such as `192.168.1.0/24`. Needs `--tailscale`. | `<none>` |
 | `--tailscale-exit-node` | Offers the container as an exit node. Needs `--tailscale`. | Off |
 | `--tailscale-accept-routes` | The container uses networks that your other devices share. Needs `--tailscale`. | Off |
 | `--docker` | Installs Docker. In an unprivileged container this also turns on `keyctl`. | Off |
@@ -147,7 +148,7 @@ Each run writes a state file on the host, and each step writes its own inside th
 | `--git` | Installs the newest Git from the Git team, and sets it up for the user. Needs a name and email. | On with `--github-user`, `--git-name`, `--git-email` or `--git-add-private-gpg-key`, or else off |
 | `--git-name <gitName>` | The name on the user's commits. Includes `--git`. | The GitHub account's with `--github-user`, or else the GPG key's, or else none |
 | `--git-email <gitEmail>` | The email on the user's commits. Includes `--git`. | The GitHub account's with `--github-user`, or the GPG key's when they differ, or else none |
-| `--git-add-private-gpg-key <pathToPrivateGpgKey>` | Copies the private GPG key in this file from the host to the user's keyring, and signs every commit with it. The host needs GnuPG. Includes `--git`. | None |
+| `--git-add-private-gpg-key <pathToPrivateGpgKey>` | Copies the private GPG key in this file from the host to the user's keyring, and signs every commit with it. The host needs GnuPG. Includes `--git`. | `<none>` |
 | `--git-use-github-ssh` | Git uses SSH for every GitHub address. The user then needs an SSH key that GitHub knows, for example from `--add-private-ssh-key`. Needs `--git`. | On with `--git` and `--add-private-ssh-key`, or else off |
 | `--no-git-use-github-ssh` | Git uses each GitHub address as it is. | Off |
 | `--defaults` | Skips the questions and uses the defaults. | Off |

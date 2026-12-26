@@ -130,8 +130,8 @@ print_heading 'Session'
 print_row 'User' "$user"
 print_row 'Host' "$(uname -n)"
 print_row 'Remote IP' "$remote_ip"
-print_row 'Last Login' "${last_time:-none}"
-print_row 'Last Login IP' "${last_ip:-none}"
+print_row 'Last Login' "${last_time:-<none>}"
+print_row 'Last Login IP' "${last_ip:-<none>}"
 print_row 'OS' "${os_name:-unknown}"
 print_row 'Kernel' "$(uname -srm)"
 

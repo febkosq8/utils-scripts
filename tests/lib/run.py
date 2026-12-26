@@ -28,8 +28,9 @@ ROOT = os.path.dirname(TESTS)
 SRC = os.path.join(ROOT, "scripts", "setup")
 MARKER = "# ---- cases ----"
 MAC = sys.platform == "darwin"
-# Seconds one script may run, before its part counts as stuck. The slowest take about 10 on a busy Mac.
-RUN_TIMEOUT = 60
+# Seconds one script may run, before its part counts as stuck. The container script with all its questions takes about 65 on a busy
+# Mac. A bit more than ptyrun.py waits, so a question that never comes shows the output of that case.
+RUN_TIMEOUT = 130
 GITHUB = "GITHUB_ACTIONS" in os.environ
 
 # The areas of the tests. Each is a job in .github/workflows/tests.yml, with the title below as its name,

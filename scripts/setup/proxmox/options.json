@@ -71,7 +71,7 @@
           "valueName": "<diskStorageName>",
           "group": "Container",
           "description": "Where the disk is kept.",
-          "default": "local-lvm, or else the first one that can hold disks"
+          "default": "The one with the most free space. Of equal ones, local-lvm or else the first"
         },
         {
           "flag": "--disk",

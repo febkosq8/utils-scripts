@@ -20,7 +20,7 @@ Every setting has an option. The script checks each answer at once, and asks aga
 > - A checkbox list takes several: `[Up/Down] Move`, `[Space] Select`, `[Enter] Accept`, `[A] Select all`, `[C] Clear all selection`.
 > - On a simple terminal you type the numbers instead. A checkbox list then also takes `all` or `none`.
 > - To set options, type them at the end of the command, right after `-s --`.
-> - Replace the parts in `< >`, with the brackets, by your own values.
+> - Replace the parts in `< >`, with the brackets, by your own values. Only `<none>` is no such part: it shows that there is no value.
 
 Add `--defaults` to skip the questions and use the default for everything you leave out. This also happens when there is no terminal, such as in automation. The script then stops if a required option is missing. A wrong option always stops it. Cloudflared, VS Code, Login messages, Latest Git and Quiet messages ask nothing, so they do not take `--defaults`.
 
@@ -141,13 +141,13 @@ Creates the user, or updates it if it exists. The user can use `sudo` and read s
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--user <userName>` | The user to create. | None, required |
-| `--github-user <githubNameOrUrl>` | The GitHub account for the option below, by name or `github.com` address. | None |
-| `--add-user-public-ssh-keys <existingUserName>` | Also accept the public SSH keys of this existing user. | None |
+| `--user <userName>` | The user to create. | `<none>`, required |
+| `--github-user <githubNameOrUrl>` | The GitHub account for the option below, by name or `github.com` address. | `<none>` |
+| `--add-user-public-ssh-keys <existingUserName>` | Also accept the public SSH keys of this existing user. | `<none>` |
 | `--add-github-user-public-ssh-keys` | Also accept the public SSH keys of the `--github-user` account. | Off |
-| `--add-url-public-ssh-keys <urlToPublicKeys>` | Also accept the public SSH keys in a text file on the web, one per line. The address must start with `https://`. | None |
+| `--add-url-public-ssh-keys <urlToPublicKeys>` | Also accept the public SSH keys in a text file on the web, one per line. The address must start with `https://`. | `<none>` |
 | `--add-febkosq8-public-ssh-keys` | Also accept Febkosq8's own public SSH keys, using the [SSH key setup](../ssh/README.md). Febkosq8 can then log in as this user. | Off |
-| `--add-private-ssh-key <pathToPrivateKey>` | Copies this private SSH key to the user's `~/.ssh`, so the user can sign in to other places, such as GitHub. Repeat it for a key of another type. | None |
+| `--add-private-ssh-key <pathToPrivateKey>` | Copies this private SSH key to the user's `~/.ssh`, so the user can sign in to other places, such as GitHub. Repeat it for a key of another type. | `<none>` |
 | `--passwordless-sudo` | `sudo` never asks for a password. | Off |
 
 Public keys let someone log in here. The private key lets your user log in elsewhere. The private key is saved under the usual name for its type, such as `id_ed25519`, so there can be one of each type. The script stops if another key has that name.
@@ -228,11 +228,11 @@ Installs Git if it is missing, and sets your name and email.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--github-user <githubNameOrUrl>` | Takes the name and email from this GitHub account, by name or `github.com` address. A hidden email becomes the account's noreply address. | None |
+| `--github-user <githubNameOrUrl>` | Takes the name and email from this GitHub account, by name or `github.com` address. A hidden email becomes the account's noreply address. | `<none>` |
 | `--git-name <gitName>` | The name on your commits. | The GitHub account's with `--github-user`, or else your current Git name, or else the GPG key's. Required without any |
 | `--git-email <gitEmail>` | The email on your commits. | The GitHub account's with `--github-user`, or else your current Git email, or else the GPG key's. Required without any |
-| `--git-gpg-signing-key <gpgKeyId>` | Signs every commit with this GPG key, which is in your keyring already. | None |
-| `--git-add-private-gpg-key <pathToPrivateGpgKey>` | Imports the private GPG key in this file into your keyring, and signs every commit with it. Installs GnuPG if it is missing. Cannot be used with `--git-gpg-signing-key`. | None |
+| `--git-gpg-signing-key <gpgKeyId>` | Signs every commit with this GPG key, which is in your keyring already. | `<none>` |
+| `--git-add-private-gpg-key <pathToPrivateGpgKey>` | Imports the private GPG key in this file into your keyring, and signs every commit with it. Installs GnuPG if it is missing. Cannot be used with `--git-gpg-signing-key`. | `<none>` |
 | `--git-use-github-ssh` | Uses SSH for every GitHub address, even ones that start with `https://`. | Off |
 
 > [!IMPORTANT]
@@ -275,7 +275,7 @@ Installs Tailscale, prints a sign-in link and turns on automatic updates.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--tailscale-routes <networkRange>,<networkRange>` | Shares these networks with your other Tailscale devices. | None |
+| `--tailscale-routes <networkRange>,<networkRange>` | Shares these networks with your other Tailscale devices. | `<none>` |
 | `--tailscale-exit-node` | Lets your other devices send all their internet traffic through this one. | Off |
 | `--tailscale-accept-routes` | Uses networks that other devices share. | Off |
 | `--tailscale-sign-in-later` | Does not wait for the sign-in. Shows the command that signs in later and then applies your settings. | Off |
@@ -321,8 +321,8 @@ Moves SSH to your port, and turns off root logins and password logins, unless yo
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--ssh-port <sshPort>` | The SSH port. | None, required |
-| `--user <userName>` | A user who may log in. Repeat it for more users. | None, required. The list starts with the user who ran `sudo` ticked, and the users of an earlier run |
+| `--ssh-port <sshPort>` | The SSH port. | `<none>`, required |
+| `--user <userName>` | A user who may log in. Repeat it for more users. | `<none>`, required. The list starts with the user who ran `sudo` ticked, and the users of an earlier run |
 | `--ssh-allow-root-login` | Root can log in too, with an SSH key. With `--ssh-allow-password-login`, a password also works. | Off |
 | `--ssh-allow-password-login` | Users can log in with a password too. | Off |
 | `--ssh-max-login-tries <tryCount>` | How many login tries one connection gets, from 1 to 10. Each key your SSH program offers counts as a try, so raise it if you have many keys. | `3` |
@@ -368,7 +368,7 @@ Installs UFW, blocks incoming traffic and allows SSH. It reads the port from SSH
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `--firewall-interface <interfaceName>` | Allow SSH on this interface instead. Repeat it for more. | The main network interface, `tailscale0` if Tailscale is installed, and the interfaces of an earlier run |
-| `--firewall-allow-ports <port>,<port>` | Also opens these ports, such as `80,443,51820/udp`. A port is TCP, or UDP with `/udp` behind it. They open on the same interfaces as SSH. | None |
+| `--firewall-allow-ports <port>,<port>` | Also opens these ports, such as `80,443,51820/udp`. A port is TCP, or UDP with `/udp` behind it. They open on the same interfaces as SSH. | `<none>` |
 | `--firewall-forward-tailscale` | Lets Tailscale devices reach the main network. Needed for `--tailscale-routes` and `--tailscale-exit-node`. | Off |
 
 Running it again replaces the rules it added before, so an old port does not stay open. In the questions, only the interfaces of an earlier run, or with an SSH rule of your own, start ticked, so tick `tailscale0` yourself if you added Tailscale later. To close SSH on one, untick it, or name only the ones you want with `--firewall-interface`. To close a port from `--firewall-allow-ports` again, run the script with only the ports you want to keep. To close them all, answer `none`, or run it with `--defaults` and without the option. Other UFW rules stay. Allow any other service you use on another interface, such as the Proxmox dashboard, before you run this. For example:
@@ -405,7 +405,7 @@ Bans an address after too many failed SSH logins. By default that is one hour, a
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--fail2ban-never-ban <addressOrRange>` | Never ban this address or range, such as `192.168.1.0/24`. Repeat it for more. This computer and Tailscale devices are never banned. | None |
+| `--fail2ban-never-ban <addressOrRange>` | Never ban this address or range, such as `192.168.1.0/24`. Repeat it for more. This computer and Tailscale devices are never banned. | `<none>` |
 | `--fail2ban-ban-after-failed-logins <failedLoginCount>` | Ban after this many failed logins. | `3` |
 | `--fail2ban-ban-duration <banDuration>` | How long a ban lasts, such as `30m`, `1h` or `7d`. | `1h` |
 
@@ -467,7 +467,7 @@ Installs and starts Docker.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--user <userName>` | Lets this user run Docker without `sudo`. | None |
+| `--user <userName>` | Lets this user run Docker without `sudo`. | `<none>` |
 
 > [!WARNING]
 > Running Docker without `sudo` gives this user the same power as root.
@@ -588,9 +588,9 @@ It does not work on Arch, which has xRDP only in the AUR. Arch does not check th
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--user <userName>` | The user who opens the desktop. | None, required |
-| `--remote-desktop-session <desktopName>` | `xfce`, `gnome` or `kde`. | None, required |
-| `--remote-desktop-interface <interfaceName>` | The only network interface that may connect. | None, required |
+| `--user <userName>` | The user who opens the desktop. | `<none>`, required |
+| `--remote-desktop-session <desktopName>` | `xfce`, `gnome` or `kde`. | `<none>`, required |
+| `--remote-desktop-interface <interfaceName>` | The only network interface that may connect. | `<none>`, required |
 
 > [!WARNING]
 > Everyone on the network you pick sees the login screen, so `tailscale0` is the safest choice.

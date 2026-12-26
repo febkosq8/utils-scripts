@@ -2,7 +2,7 @@
 # Log lines, errors, run time and the state file. Also two helpers that keep files and firewall rules clean.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.6.0
+# Version: 1.7.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Lines look like [25-Dec-2026 17:05:04 UTC] [LEVEL] [script] message, with [core] for the shared parts. The loader block in
@@ -22,8 +22,15 @@ state_left=
 state_no=
 # A function that state_end runs first, for a script that keeps something on the screen, such as a status line.
 state_hook=
+# The spinner of busy_start in questions.sh, while there is one.
+busy_pid=
+# The folder of the pipe and the terminal settings from before ask_open in questions.sh, until ask_restore.
+ask_dir=
+ask_tty=
 state_t0=$load_t0
 verbose=0
+# How a person sees an empty value, without quotes around it. Only for printing, never in a command or an option.
+none_text='<none>'
 # The scripts run on a host and in its containers, so this says which one is meant: this machine ('name').
 this_machine=$(uname -n | tr -cd 'A-Za-z0-9._-')
 this_machine="this machine${this_machine:+ ('$this_machine')}"
@@ -31,7 +38,7 @@ this_machine="this machine${this_machine:+ ('$this_machine')}"
 # The colors, all empty when there is no color. That is without a terminal, in a simple one, and with NO_COLOR, see
 # https://no-color.org. A script on Proxmox sets FEBKOSQ8_COLOR for the scripts it runs in a container, as they have no
 # terminal of their own. The state file never gets the codes: they are taken out on the way there.
-color_off='' color_bold='' color_dim='' color_red='' color_green='' color_yellow='' color_blue='' color_cyan='' color_strip=''
+color_off='' color_bold='' color_dim='' color_red='' color_green='' color_yellow='' color_blue='' color_magenta='' color_cyan='' color_bar='' color_strip=''
 color_start() {
     if [ "${FEBKOSQ8_COLOR:-}" != 1 ]; then
         [ -t 1 ] && [ -t 2 ] && [ -z "${NO_COLOR:-}" ] || return 0
@@ -39,7 +46,8 @@ color_start() {
     fi
     color_esc=$(printf '\033')
     color_off="${color_esc}[0m" color_bold="${color_esc}[1m" color_dim="${color_esc}[2m" color_red="${color_esc}[31m"
-    color_green="${color_esc}[32m" color_yellow="${color_esc}[33m" color_blue="${color_esc}[34m" color_cyan="${color_esc}[36m"
+    color_green="${color_esc}[32m" color_yellow="${color_esc}[33m" color_blue="${color_esc}[34m" color_magenta="${color_esc}[35m"
+    color_cyan="${color_esc}[36m" color_bar="${color_esc}[1;97;44m"
     color_strip="s/${color_esc}\\[[0-9;]*m//g"
 }
 color_start
@@ -209,7 +217,7 @@ state_start() {
     trap state_end 0
     trap_signals
     state_info
-    printf '%-10s : %s\n' 'State file' "${state_file:-none}"
+    printf '%-10s : %s\n' 'State file' "${state_file:-$none_text}"
     if [ "$state_off" -eq 1 ]; then
         say_as core INFO "This run is not saved to a local state file."
     elif [ -z "$state_file" ]; then
@@ -353,8 +361,9 @@ state_open() {
         esac
         state_args="$state_args${state_args:+ }$state_arg"
     done
-    state_add "$(printf '%s\n%s.sh %s\n%s\nShared files: %s\nArgs: %s\nHost: %s\nOS: %s\nUser: %s\nStart: %s' "$title" "$state_script" "$version" "$repo" "$shared_files" "$state_args" \
-        "$(uname -n)" "$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"')" "$(id -un)" "$(utc_time)")
+    state_os=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"')
+    state_add "$(printf '%s\n%s.sh %s\n%s\nShared files: %s\nArgs: %s\nHost: %s\nOS: %s\nUser: %s\nStart: %s' "$title" "$state_script" "$version" "$repo" "$shared_files" "${state_args:-$none_text}" \
+        "$(uname -n)" "${state_os:-$none_text}" "$(id -un)" "$(utc_time)")
 
 ${load_lines%?}"
     # Newest first by file time, as the names do not sort by date.
@@ -411,6 +420,8 @@ state_flush() {
 # Usage: state_end [EXIT_CODE]. Runs on exit: prints the run time and closes the state file.
 state_end() {
     state_rc=${1:-$?}
+    [ -z "$busy_pid" ] || busy_stop
+    [ -z "$ask_dir" ] || ask_restore
     [ -z "$state_hook" ] || "$state_hook"
     state_stopped="after '$(took "$state_t0")'${state_where:+, in $state_where}.${state_left:+ $state_left}"
     case $state_rc${state_no:+no} in

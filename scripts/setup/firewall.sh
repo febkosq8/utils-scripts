@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.0'
+version='1.7.1'
 title='Firewall setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on UFW. It blocks incoming traffic, except SSH and the ports you open, on the chosen network interfaces.'
@@ -170,7 +170,7 @@ main() {
     has_tailscale=0
     # An installed Tailscale counts too. Its interface can come later, and a UFW rule for one that is not there yet is fine.
     if command -v tailscale >/dev/null 2>&1 || ip link show dev tailscale0 >/dev/null 2>&1; then has_tailscale=1; fi
-    debug "Default interface: ${default_interface:-none}. Tailscale found: $has_tailscale."
+    debug "Default interface: ${default_interface:-$none_text}. Tailscale found: $has_tailscale."
 
     check_given check_interfaces "${interfaces# }"
     check_given check_ports "$open_ports"
@@ -241,7 +241,7 @@ $(printf 'tailscale0\tNot connected\t-')"
     else
         from_flag "Let Tailscale devices reach the main network" --firewall-forward-tailscale yes
     fi
-    debug "Interfaces: ${interfaces# }. Open ports: ${open_ports:-none}. Forward Tailscale: $forward."
+    debug "Interfaces: ${interfaces# }. Open ports: ${open_ports:-$none_text}. Forward Tailscale: $forward."
 
     if ! command -v ufw >/dev/null 2>&1; then
         log "Installing UFW."

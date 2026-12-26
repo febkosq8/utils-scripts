@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.8.0'
+version='1.8.1'
 title='Automatic updates setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on daily automatic updates at 03:00, server time. The system restarts 20 minutes after the update, only when an update needs it.'
@@ -285,7 +285,7 @@ main() {
         reboot=true
         reboot_when=${reboot_at:-+$reboot_after}
     fi
-    debug "Restart when needed: $reboot. Time for the shutdown command: ${reboot_when:-none}."
+    debug "Restart when needed: $reboot. Time for the shutdown command: ${reboot_when:-$none_text}."
 
     if command -v apt-get >/dev/null 2>&1; then
         updates_apt

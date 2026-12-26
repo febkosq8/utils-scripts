@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.8.0'
+version='1.9.0'
 title='Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Git if it is missing and sets the current user'\''s name, email and preferences.'
@@ -191,10 +191,10 @@ main() {
         key_now=
         ! can_ask || key_now=$(git config --global user.signingkey 2>/dev/null) || :
         printf '%s\n' "$keys" | cut -f 1 | grep -Fxq -e "${key_now:-none}" || key_now=none
-        table_rows 'Key|Name' "none${keys:+
+        table_rows 'Key|Name' "-	-${keys:+
 $keys}
-file	Import a private key from a file"
-        choose "GPG key that signs your commits" "$key_now" "$table_body" "$table_head"
+File	Import a private key from a file"
+        choose "GPG key that signs your commits" "$key_now" "$(row_values)" "$table_head"
         case $answer in
             none) ;;
             file)
@@ -247,7 +247,7 @@ EOF
         log "Git uses SSH for every GitHub address already."
     fi
     [ -n "$github_ssh" ] || { ask_yes "Use SSH for every GitHub address? Git then uses your SSH key, which GitHub must know" n; github_ssh=$answer; }
-    debug "Name: $git_name. Email: $git_email. Signing key: ${signing_key:-${gpg_file:-none}}. GitHub SSH: $github_ssh."
+    debug "Name: $git_name. Email: $git_email. Signing key: ${signing_key:-${gpg_file:-$none_text}}. GitHub SSH: $github_ssh."
 
     command -v git >/dev/null 2>&1 || install_packages git
 
@@ -261,7 +261,9 @@ EOF
         run gpg --batch --import -- "$gpg_file" </dev/null || :
         [ -z "$(check_signing_key "$gpg_id")" ] || fail "gpg could not import GPG key '$gpg_id'. The lines above say why."
         signing_key=$gpg_id
-        success "GPG key '$gpg_id' of '$gpg_name' is in your keyring. End time of the key: '$gpg_expires'."
+        gpg_shown="'$gpg_name'"
+        [ "$gpg_name" != - ] || gpg_shown=$none_text
+        success "GPG key '$gpg_id' of $gpg_shown is in your keyring. End time of the key: '$gpg_expires'."
     fi
     if [ -n "$signing_key" ]; then
         run git config --global gpg.format openpgp

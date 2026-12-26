@@ -2,7 +2,7 @@
 # Questions, lists to choose from, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.7.0
+# Version: 1.8.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
@@ -20,6 +20,57 @@ find_problem() {
     esac
 }
 
+# Usage: busy_start TEXT. Shows a spinner with TEXT on the terminal when the work until busy_stop takes longer than about 0.3
+# seconds. The work stays in this shell. It must print nothing and read nothing from the terminal, so never use it around a
+# password. Nothing shows in a run without questions, or while kept answers are given again.
+# shortcut: an Enter that is typed during the work leaves a copy of the line. Turn echo off too if that bothers someone.
+busy_start() {
+    [ -z "$busy_pid$say_off" ] && can_ask || return 0
+    case ${TERM:-dumb} in dumb|unknown) return 0 ;; esac
+    state_flush
+    busy_loop "$1" &
+    busy_pid=$!
+}
+
+# Ends the spinner. Its line is gone when this returns.
+busy_stop() {
+    [ -n "$busy_pid" ] || return 0
+    # Not TERM: this script has a trap for that, so a spinner that has just started would lose it and never end.
+    kill -s USR1 "$busy_pid" 2>/dev/null || :
+    wait "$busy_pid" 2>/dev/null || :
+    busy_pid=
+}
+
+# Draws the spinner, each time in one go, as a status line can be drawn at the same time. It also ends when this script is gone.
+busy_loop() {
+    # With exec, no copy of the pipes to the state file stays open here. state_flush would wait for that forever.
+    exec 2>/dev/null </dev/null >/dev/tty 3>&- 4>&-
+    busy_on=1 busy_naps=0
+    trap 'busy_on=' USR1
+    busy_text=$1
+    busy_width=$(stty size </dev/tty) || busy_width=
+    busy_width=${busy_width#* }
+    [ "${busy_width:-0}" -gt 3 ] || busy_width=80
+    set -- '|' / - "\\"
+    while [ -n "$busy_on" ] && kill -0 $$; do
+        if [ "$busy_naps" -ge 3 ]; then
+            printf '\r\033[K%s%s%s %.*s' "$color_cyan" "$1" "$color_off" $((busy_width - 3)) "$busy_text"
+            set -- "$2" "$3" "$4" "$1"
+        fi
+        busy_naps=$((busy_naps + 1))
+        sleep 0.1 &
+        wait $! || :
+    done
+    [ "$busy_naps" -le 3 ] || printf '\r\033[K'
+}
+
+# Usage: find_problem_busy CHECK VALUE. The same as find_problem, with a spinner when the check takes long.
+find_problem_busy() {
+    busy_start Checking...
+    find_problem "$1" "$2"
+    busy_stop
+}
+
 # Usage: check CHECK VALUE. Stops the script when VALUE is wrong.
 check() {
     find_problem "$1" "$2"
@@ -31,14 +82,15 @@ check_given() {
     [ -z "$2" ] || check "$1" "$2"
 }
 
-# Reads the rest of a pasted key and drops it, so that no line of it answers a question or gets into an error. It stops after a
-# second without input, as a paste can lack its last line. It has a shell of its own, which puts the terminal back at every end.
+# Usage: paste_drop [TENTHS]. Reads the rest of a pasted key and drops it, so that no line of it answers a question or gets into an
+# error. It stops after a second without input, or TENTHS of one, as a paste can lack its last line. It has a shell of its own, which
+# puts the terminal back at every end.
 # shortcut: a paste that pauses for over a second gets through. Read on to the END line too if a slow connection needs it.
 paste_drop() (
     paste_tty=$(stty -g </dev/tty) || exit 1
     trap 'stty "$paste_tty" </dev/tty' 0
     trap_signals
-    stty -icanon -echo min 0 time 10 </dev/tty || exit 1
+    stty -icanon -echo min 0 time "${1:-10}" </dev/tty || exit 1
     while [ "$(dd bs=1024 count=1 </dev/tty | wc -c)" -gt 0 ]; do :; done
 ) 2>/dev/null
 
@@ -66,12 +118,15 @@ question_gap() {
 # starts it again from the same values. The answers that stay are then given again, without a word on the screen.
 # They are only in these variables, never in a file. Each line has the question, a tab and the answer.
 back_key=         # 1 when this is on.
+back_hint=        # The line above a typed question that shows the key.
 back=             # 1 from the $ until the questions start again. Every question then returns at once, with an empty answer.
 back_done=        # The questions answered so far.
 back_next=        # The ones that still get the same answer again. $say_off is set for as long as that takes.
 back_later=       # The ones after the point that the user went back to. Their answers become the defaults.
 back_hook=        # A function of the script, called when all answers that stay were given again.
 ask_about=        # What the next question is about, when its text does not say so. An earlier yes then never counts for another thing.
+ask_show=         # A function that prints the lines which the next question is about. It runs when the question comes again after a $.
+ask_with=         # The function that reads the answer in ask, when that is not ask_line.
 once_count=0
 back_tab=$(printf '\t')
 back_nl='
@@ -80,7 +135,10 @@ back_nl='
 # Usage: back_run QUESTIONS NAMES. Runs the function QUESTIONS, with a way back. NAMES are the variables that it starts from and
 # changes. When $back is set after a question, QUESTIONS returns before it does slow work or prints something itself.
 back_run() {
-    ! can_ask || { back_key=1; log 'Type $ to go back to the question before. In a list, just press it.'; }
+    if can_ask; then
+        back_key=1 back_hint="${color_dim}[\$] Back$color_off$back_nl"
+        log 'Press $ to go back to the question before.'
+    fi
     for back_name in $2; do eval "back_was_$back_name=\${$back_name-}"; done
     while :; do
         back=
@@ -93,11 +151,13 @@ back_run() {
         back_later=$back_line$back_later
         back_done=
     done
-    back_key='' back_done='' back_later=''
+    back_key='' back_hint='' back_done='' back_later=''
 }
 
-# Goes back, or says that there is nothing before this question. Then $back stays empty.
+# Goes back, or says that there is nothing before this question. Then $back stays empty. An Enter right after the $ is dropped, as it
+# would answer the question that comes next.
 back_go() {
+    paste_drop 3 || :
     if [ -z "$back_done" ]; then
         log "This is the first question, so there is none before it."
     else
@@ -167,6 +227,7 @@ once() {
 
 # Usage: ask QUESTION DEFAULT CHECK. Asks again until CHECK finds nothing wrong. The reply goes into $answer.
 ask() {
+    ask_lines=$ask_show ask_show=
     [ -z "$back" ] || { answer=; return 0; }
     if ! can_ask; then
         answer=$2
@@ -183,10 +244,13 @@ ask() {
             return 0
         fi
     fi
+    # Its lines were printed without a word when the answers before it were given again.
+    [ -n "$say_off" ] || ask_lines=
     back_live
+    [ -z "$ask_lines" ] || "$ask_lines"
     ask_default=$2 ask_none=
     if back_earlier && [ -n "$back_value" ]; then
-        find_problem "$3" "$back_value"
+        find_problem_busy "$3" "$back_value"
         if [ -z "$problem" ]; then
             ask_default=$back_value
             # Enter keeps that answer. Where an empty one is fine too, that then needs a word.
@@ -197,13 +261,64 @@ ask() {
     if [ -n "$ask_none" ]; then
         kept_check=$3
         ask_line "${1%. Leave empty for none}. Enter keeps it, none clears it" "$ask_default" check_kept
-        [ "$answer" != none ] || answer=
+        case $answer in none|"$none_text") answer= ;; esac
     else
-        ask_line "$1" "$ask_default" "$3"
+        "${ask_with:-ask_line}" "$1" "$ask_default" "$3"
     fi
     [ -z "$back" ] || return 0
     back_keep "$answer"
-    debug "Answer to \"$1\": ${answer:-none}"
+    debug "Answer to \"$1\": ${answer:-$none_text}"
+}
+
+# Call it before a typed question is shown, and then ask_read. With a way back, the terminal hands over the text at each $ from here on,
+# and not only at Enter. The editing of the line stays with the terminal.
+# shortcut: a $ that is typed before that, such as during a slow check, needs an Enter. Read single keys if that bothers someone.
+ask_open() {
+    [ -n "$back_key" ] || return 0
+    ask_pid=''
+    ask_dir=$(mktemp -d) && mkfifo "$ask_dir/line" && exec 5<>"$ask_dir/line" && rm -rf "$ask_dir" && ask_tty=$(stty -g </dev/tty) &&
+        stty eol '$' </dev/tty || fail "Could not get the terminal ready for a question."
+}
+
+# Reads a line from the terminal into $answer. Returns 1 at the end of the input. With a way back, it also returns at a $ that is
+# typed first, and $ask_enter is then empty.
+# dd reads what the terminal hands over, as read would wait for the Enter. It runs beside this shell, as only wait ends at once at
+# any signal. The text goes through a pipe, never through a file. Byte 1 marks its end there, and shows if there was an Enter.
+ask_mark=$(printf '\001')
+ask_read() {
+    ask_enter=1
+    [ -n "$back_key" ] || { read -r answer </dev/tty; return; }
+    answer=
+    while :; do
+        dd bs=4096 count=1 </dev/tty >&5 2>/dev/null &
+        ask_pid=$!
+        wait "$ask_pid" || :
+        ask_pid=
+        printf '%s\n' "$ask_mark" >&5
+        IFS= read -r ask_part <&5
+        case $ask_part in
+            *"$ask_mark") ask_enter='' ask_part=${ask_part%"$ask_mark"} ;;
+            *) IFS= read -r ask_enter <&5 ;;
+        esac
+        answer=$answer$ask_part
+        [ -z "$ask_enter" ] || break
+        [ -n "$ask_part" ] || { ask_restore; return 1; }
+        [ "$answer" != '$' ] || break
+    done
+    ask_restore
+    # Without the spaces around it, as read does it.
+    read -r answer <<EOF
+$answer
+EOF
+}
+
+# Puts the terminal back as it was before ask_open.
+ask_restore() {
+    [ -z "$ask_pid" ] || { kill "$ask_pid" && wait "$ask_pid"; } 2>/dev/null || :
+    [ -z "$ask_tty" ] || stty "$ask_tty" </dev/tty 2>/dev/null || :
+    exec 5>&-
+    rm -rf "$ask_dir"
+    ask_dir='' ask_tty=''
 }
 
 # Usage: ask_line QUESTION DEFAULT CHECK. The part of ask that reads the answer.
@@ -218,11 +333,13 @@ ask_line() {
     esac
     while :; do
         question_gap
-        printf '%s%s: ' "$(question_text "$1")" "$ask_shown" >/dev/tty
-        read -r answer </dev/tty || fail "The terminal sent no more input."
+        ask_open
+        printf '%s%s%s: ' "$back_hint" "$(question_text "$1")" "$ask_shown" >/dev/tty
+        ask_read || fail "The terminal sent no more input."
         line_before=
         if [ "$back_key$answer" = '1$' ]; then
             answer=
+            [ -n "$ask_enter" ] || printf '\n' >/dev/tty
             back_go
             [ -z "$back" ] || return 0
             continue
@@ -232,7 +349,7 @@ ask_line() {
             *-----BEGIN*)
                 paste_drop || fail "A key was pasted, and the rest of it could not be skipped. Give the path of a key file, not the key itself."
                 problem="That is a key, not an answer, so all of the paste was dropped. For a key, give the full path of its file." ;;
-            *) find_problem "$3" "$answer" ;;
+            *) find_problem_busy "$3" "$answer" ;;
         esac
         [ -n "$problem" ] || break
         say ERROR "$problem" >&2
@@ -252,19 +369,108 @@ ask_yes() {
     case $answer in [Yy]*) answer=1 ;; *) answer=0 ;; esac
 }
 
+# Usage: ask_size QUESTION DEFAULT CHECK. For a size in MB, such as "Memory of the container in MB". Tab switches the question to GB and
+# back. The answer, the default and what CHECK gets are always in MB. CHECK can say what was typed: $size_typed in $size_unit.
+ask_size() {
+    ask_with=size_line
+    ask "$1" "$2" "$3"
+    ask_with='' size_unit=MB
+}
+size_unit=MB
+size_typed=
+size_end=
+size_del=$(printf '\177')
+size_bs=$(printf '\b')
+
+# Usage: size_line QUESTION DEFAULT CHECK. The part of ask that reads the answer. Without single keys it is a normal question in MB.
+size_line() {
+    size_unit=MB
+    while :; do
+        question_gap
+        tick_look
+        # The longest default, the 9 digits that fit an answer, and the rest of the line. It must never wrap.
+        if [ "$tick_width" -lt $((${#1} + ${#2} + 24)) ] || [ "$tick_width" -lt 56 ] || ! tick_raw; then
+            size_unit=MB
+            ask_line "$@"
+            return 0
+        fi
+        size_keys "$1" "$2"
+        if [ -n "$tick_back" ]; then
+            answer=
+            [ -z "$back" ] || return 0
+            continue
+        fi
+        answer=${size_typed:-$2}
+        # A default that is no whole number of GB was shown in MB.
+        [ "$size_unit" = MB ] || [ -n "$size_typed" ] || [ $(($2 % 1024)) -ne 0 ] || size_typed=$(($2 / 1024))
+        [ "$size_unit" = MB ] || ! in_range "$size_typed" 0 999999999 || answer=$((size_typed * 1024))
+        find_problem "$3" "$answer"
+        [ -n "$problem" ] || break
+        say ERROR "$problem" >&2
+    done
+    [ "$size_unit" = MB ] || [ -z "$size_typed" ] || log "${1%% *}: '$size_typed GB' ('$answer' MB)"
+}
+
+# Usage: size_keys QUESTION DEFAULT. Call it after tick_raw. Reads keys until Enter, or a $ that goes back, and then puts the terminal
+# back. The digits go into $size_typed. Other keys than the ones in the help line do nothing.
+# shortcut: a window that gets narrower than the question leaves a part of the old line. Count its lines as in tick_keys if it matters.
+size_keys() {
+    size_typed='' size_top='' tick_seq='' tick_back=''
+    tick_esc=$(printf '\033') tick_cr=$(printf '\r') tick_eot=$(printf '\004')
+    # At every end, this takes out the help line.
+    size_end=$(printf '\n\r\033[K')
+    while :; do
+        if [ "$size_unit" = MB ]; then
+            size_text=$1 size_now=$2 size_help='Switch to GB'
+        else
+            size_text="${1%% in MB*} in GB${1#* in MB}" size_now="$2 MB" size_help='Switch to MB'
+            [ $(($2 % 1024)) -ne 0 ] || size_now=$(($2 / 1024))
+        fi
+        size_help="[Tab] $size_help   [Enter] Accept${back_key:+   [\$] Back}"
+        # In one go, as a status line can be drawn at the same time. The cursor ends behind the digits.
+        printf '%s%s [%s]: %s\n\r\033[K%s\033[A\r\033[%sC' "$size_top" "$(question_text "$size_text")" "$size_now" "$size_typed" \
+            "$color_dim$size_help$color_off" $((${#size_text} + ${#size_now} + ${#size_typed} + 9)) >/dev/tty
+        size_top=$(printf '\r\033[K')
+        while :; do
+            tick_read
+            tick_seq=${tick_key:+$tick_seq$tick_key}
+            case $tick_seq in
+                # Part of a key such as Delete, which has a digit in it. The rest follows.
+                "$tick_esc"|"${tick_esc}O"|"${tick_esc}["|"${tick_esc}["*[0-9\;]) continue ;;
+                [0-9]) [ "${#size_typed}" -lt 9 ] || { tick_seq=; continue; }; size_typed=$size_typed$tick_seq ;;
+                "$back_tab") if [ "$size_unit" = MB ]; then size_unit=GB; else size_unit=MB; fi ;;
+                "$size_del"|"$size_bs") size_typed=${size_typed%?} ;;
+                "$tick_cr"|"$back_nl") tick_end; return 0 ;;
+                '$')
+                    [ -n "$back_key" ] || { tick_seq=; continue; }
+                    tick_end
+                    tick_back=1
+                    back_go
+                    return 0 ;;
+                "$tick_eot") tick_end; fail "The terminal sent no more input." ;;
+                # The start of a pasted key. Its digits and lines must not become answers.
+                -) paste_drop || :; tick_seq=; continue ;;
+                *) tick_seq=; continue ;;
+            esac
+            tick_seq=
+            break
+        done
+    done
+}
+
 # Usage: ask_kept QUESTION NOW CHECK. For a list that may be empty. NOW is what an earlier run set. Enter keeps that.
 ask_kept() {
     kept_check=$3
     if [ -n "$2" ]; then
         ask "$1. Enter keeps what is set now, none clears it" "$2" check_kept
-        [ "$answer" != none ] || answer=
+        case $answer in none|"$none_text") answer= ;; esac
     else
         ask "$1. Leave empty for none" '' "$3"
     fi
 }
 
 check_kept() {
-    [ "$1" = none ] || "$kept_check" "$1"
+    case $1 in none|"$none_text") ;; *) "$kept_check" "$1" ;; esac
 }
 
 # Usage: only_one LIST. Prints the entry of LIST, one per line, when it is the only one and a question could be asked. As the
@@ -296,7 +502,7 @@ choose() {
     tick_side=5
     choose_default=$(choose_row "$2")
     if [ "$tick_count" -eq 1 ] && [ -n "$choose_default" ]; then
-        log "${1%%. *}: $answer. There is no other choice."
+        log "${1%%. *}: $(choose_shown). There is no other choice."
         return 0
     fi
     back_name="choose: $1"
@@ -330,7 +536,12 @@ choose() {
     answer=$(printf '%s\n' "$choose_values" | awk -v at="$answer" 'NR == at')
     back_keep "$answer"
     # With "other", the script asks for the value next.
-    [ "$answer" = other ] || log "${1%%. *}: $answer"
+    [ "$answer" = other ] || log "${1%%. *}: $(choose_shown)"
+}
+
+# Prints the answer of choose for a log line.
+choose_shown() {
+    if [ "$answer" = none ]; then printf '%s\n' "$none_text"; else printf '%s\n' "$answer"; fi
 }
 
 # Usage: choose_row VALUE. Prints the number of the row with this value, or nothing.
@@ -342,9 +553,9 @@ choose_row() {
 # its first column.
 choose_rows() {
     table_fit "${choose_default:-0}" | awk -v at="$tick_at" -v first="${choose_default:-0}" \
-        -v bold="$color_bold" -v dim="$color_dim" -v cyan="$color_cyan" -v off="$color_off" '
+        -v head="$color_bold$color_magenta" -v dim="$color_dim" -v cyan="$color_cyan" -v off="$color_off" '
         { kind = substr($0, 1, 1); text = substr($0, 2); side = at > 0 ? "    " : "     " }
-        kind == "#" { print side bold text off; next }
+        kind == "#" { print side head text off; next }
         kind == "=" { n++; side = at == 0 ? sprintf("%3d) ", n) : (n == at ? cyan "  >" off : "   ") " " }
         {
             # The color comes last, as its codes take no room.
@@ -365,14 +576,20 @@ choose_jump() {
 
 # Usage: table_rows HEADER ROWS. Lines up the columns of a list for choose or tick. HEADER has the column names, with | between
 # them, such as 'User|ID|Home'. ROWS has one row per line, with a tab between the cells. The first cell is the value of the
-# row, without spaces. The header goes into $table_head and the rows into $table_body.
+# row, without spaces. The header goes into $table_head and the rows into $table_body. A cell that is empty or only a - shows
+# $none_text, so take a value for a command from the rows before this, not from such a cell.
 table_rows() {
-    table_body=$(printf '%s\n%s\n' "$1" "$2" | awk '
-        NR == 1 { gsub(/[|]/, "\t") }
+    table_body=$(printf '%s\n%s\n' "$1" "$2" | awk -v none="$none_text" '
+        NR == 1 { gsub(/[|]/, "\t"); columns = split($0, cell, "\t") }
         {
-            row[NR] = $0
             cells = split($0, cell, "\t")
-            for (i = 1; i <= cells; i++) if (length(cell[i]) > width[i]) width[i] = length(cell[i])
+            # Without any row there is one empty line, which must not become an entry.
+            if ($0 != "") for (i = 1; i <= columns; i++) if (cell[i] == "-" || (i > 1 && cell[i] == "")) cell[i] = none
+            if ($0 != "" && cells < columns) cells = columns
+            for (i = 1; i <= cells; i++) {
+                row[NR] = row[NR] (i > 1 ? "\t" : "") cell[i]
+                if (length(cell[i]) > width[i]) width[i] = length(cell[i])
+            }
         }
         END {
             for (n = 1; n <= NR; n++) {
@@ -385,6 +602,12 @@ table_rows() {
         }')
     table_head=$(printf '%s\n' "$table_body" | head -n 1)
     table_body=$(printf '%s\n' "$table_body" | tail -n +2)
+}
+
+# Prints the rows in $table_body with their value and a tab in front, for a list with a row that chooses nothing, or a row Other or File.
+# Such a row fills the columns like the others, with - for table_rows where it has nothing to show. The values are none, other and file.
+row_values() {
+    printf '%s\n' "$table_body" | awk -v none="$none_text" '{ print ($1 == none ? "none" : $1 ~ /^(Other|File)$/ ? tolower($1) : $1) "\t" $0 }'
 }
 
 # Usage: table_fit DEFAULT_ROW. Makes the table in $list_head and $tick_entries fit a screen of $tick_width columns, next to the
@@ -555,7 +778,7 @@ tick() {
         say ERROR "$problem" >&2
     done
     ! can_ask || back_keep "$answer|$tick_offered"
-    ! can_ask || debug "Ticked, on or edit for \"$1\": ${answer:-none}"
+    ! can_ask || debug "Ticked, on or edit for \"$1\": ${answer:-$none_text}"
 }
 
 # Sets $tick_size to the rows and columns of the terminal, and $tick_width to the columns that a table can use.
@@ -568,32 +791,48 @@ tick_look() {
     tick_max=0
 }
 
-# Usage: tick_start QUESTION ROWS. Lets the script read single keys. Returns 1 when this terminal cannot do that, or is too
+# Lets the script read single keys, until tick_end. Returns 1 when this terminal cannot do that.
+tick_raw() {
+    case ${TERM:-dumb} in dumb|unknown) return 1 ;; esac
+    tick_tty=$(stty -g </dev/tty 2>/dev/null) || return 1
+    # The signals end the script through this too, as set in state_start.
+    trap 'state_rc=$?; tick_restore; state_end "$state_rc"' 0
+    # A read ends after a second without a key, so a signal never has to wait for one.
+    stty -icanon -echo min 0 time 10 susp undef </dev/tty 2>/dev/null || { tick_restore; trap state_end 0; return 1; }
+}
+
+# Ends tick_raw.
+tick_end() {
+    tick_restore
+    trap state_end 0
+    line_before=
+}
+
+# Reads one key into $tick_key. It is empty after a second without one.
+tick_read() {
+    # The x keeps a new line, which $() would drop. Without a key, only the x comes back.
+    tick_key=$(dd bs=1 count=1 </dev/tty 2>/dev/null && echo x) || fail "The terminal was closed."
+    tick_key=${tick_key%x}
+}
+
+# Usage: tick_start QUESTION ROWS. Gets the screen ready for tick_keys. Returns 1 when this terminal has no single keys, or is too
 # small for the list with its question and its help lines. ROWS is as in tick_keys. A status line on the last row, as in
 # proxmox/ubuntu-container.sh, takes a row too.
 tick_start() {
-    case ${TERM:-dumb} in dumb|unknown) return 1 ;; esac
-    tick_tty=$(stty -g </dev/tty 2>/dev/null) || return 1
     tick_look
     # The rows that are not for the table: the empty line, the question, which can wrap, the help lines and the one of the cursor.
     tick_other=$(((${#1} + 3) / tick_width + 3 + $(tick_help "$2" | wc -l) + ${status_pid:+1}+0))
     [ "${tick_size% *}" -eq 0 ] || [ "$(table_fit "${choose_default:-0}" | wc -l)" -le $((${tick_size% *} - tick_other)) ] || return 1
     [ "${tick_size#* }" -eq 0 ] || [ "${tick_size#* }" -gt 26 ] || return 1
-    # The signals end the script through this too, as set in state_start.
-    trap 'state_rc=$?; tick_restore; state_end "$state_rc"' 0
-    # A read ends after a second without a key, so a signal never has to wait for one.
-    if ! stty -icanon -echo min 0 time 10 susp undef </dev/tty 2>/dev/null; then
-        tick_restore
-        trap state_end 0
-        return 1
-    fi
+    tick_raw || return 1
     printf '\033[?25l' >/dev/tty
 }
 
-# Puts the terminal back as it was, with the cursor visible. It has a shell of its own, as bash keeps text that a closed terminal
+# Puts the terminal back as it was, with the cursor visible and without the help line of size_keys. It has a shell of its own, as bash keeps text that a closed terminal
 # did not take, and would print it later in another place.
 tick_restore() {
-    (stty "$tick_tty" </dev/tty && printf '\033[?25h' >/dev/tty) 2>/dev/null || :
+    (stty "$tick_tty" </dev/tty && printf '%s\033[?25h' "$size_end" >/dev/tty) 2>/dev/null || :
+    size_end=
 }
 
 # Prints the rows: numbered when tick_at is 0, or else with a pointer at row tick_at.
@@ -603,7 +842,7 @@ tick_rows() {
     set -- $tick_values
     while IFS= read -r tick_text; do
         case $tick_text in
-            '#'*) printf '%*s%s%s%s\n' $((tick_side - 1)) '' "$color_bold" "${tick_text#?}" "$color_off"; continue ;;
+            '#'*) printf '%*s%s%s%s\n' $((tick_side - 1)) '' "$color_bold$color_magenta" "${tick_text#?}" "$color_off"; continue ;;
             +*) printf '%*s%s\n' $((tick_side - 1)) '' "${tick_text#?}"; continue ;;
         esac
         tick_n=$((tick_n + 1))
@@ -689,9 +928,7 @@ tick_keys() {
         tick_drawn=$tick_width
         tick_lines=$(printf '%s\n' "$tick_screen" | wc -l | tr -d ' ')
         while :; do
-            # The x keeps a new line, which $() would drop. Without a key, only the x comes back.
-            tick_key=$(dd bs=1 count=1 </dev/tty 2>/dev/null && echo x) || fail "The terminal was closed."
-            tick_key=${tick_key%x}
+            tick_read
             tick_seq=${tick_key:+$tick_seq$tick_key}
             case $2:$tick_seq in
                 # Part of an arrow key. The rest follows.
@@ -703,10 +940,10 @@ tick_keys() {
                 tick_rows:[Cc]) [ -n "$tick_settings" ] || tick_on=' ' ;;
                 choose_rows:[0-9]) choose_jump "$tick_seq" ;;
                 *:"$tick_cr"|*:'
-') tick_restore; trap state_end 0; line_before=; return 0 ;;
+') tick_end; return 0 ;;
                 *:'$')
                     [ -n "$back_key" ] || { tick_seq=; continue; }
-                    tick_restore; trap state_end 0; line_before=
+                    tick_end
                     tick_back=1
                     back_go
                     return 0 ;;
@@ -721,7 +958,7 @@ tick_keys() {
 
 check_tick_numbers() {
     case $1 in
-        [Aa][Ll][Ll]|[Nn][Oo][Nn][Ee]) [ -n "$tick_settings" ] || return 0 ;;
+        [Aa][Ll][Ll]|[Nn][Oo][Nn][Ee]|'<none>') [ -n "$tick_settings" ] || return 0 ;;
         *[!0-9\ ]*) ;;
         *)
             for tick_n in $1; do
@@ -752,7 +989,7 @@ tick_numbers() {
         case $answer in
             '') return 0 ;;
             [Aa]*) tick_all ;;
-            [Nn]*) tick_on=' ' ;;
+            [Nn]*|'<none>') tick_on=' ' ;;
             *) for tick_n in $answer; do tick_flip "$tick_n"; done ;;
         esac
     done

@@ -2,7 +2,7 @@
 # Reads SSH keys and names from GitHub, the web and this machine. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.5.0
+# Version: 1.6.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Usage: github_name VALUE. Prints the account name in a name or github.com address, or nothing if it is neither.
@@ -27,9 +27,11 @@ github_profile() {
     log "Reading the name and email of 'github.com/$1' for Git."
     show_command curl -q -s -g --proto '=https' --connect-timeout 10 --max-time 20 --max-filesize 65536 \
         -o "$profile_dir/answer" -w '%{http_code}' "https://api.github.com/users/$1"
+    busy_start "Reading github.com/$1..."
     # Https only, no redirects, no settings from a .curlrc, and limits on time and size.
     code=$(ulimit -f 256; curl -q -s -g --proto '=https' --connect-timeout 10 --max-time 20 --max-filesize 65536 \
         -o "$profile_dir/answer" -w '%{http_code}' "https://api.github.com/users/$1" 2>/dev/null) || code="curl error $?"
+    busy_stop
     # Without control characters: the one-byte ones, then the two-byte ones of UTF-8.
     profile=$(LC_ALL=C tr -d '\000-\037\177' <"$profile_dir/answer" | LC_ALL=C sed "s/$(printf '\302')[$(printf '\200')-$(printf '\237')]//g")
     rm -rf "$profile_dir"
@@ -81,14 +83,33 @@ ask_github_profile() {
             back_done=$back_mark
             continue
         fi
-        success "Found '$login': '$profile_name', '$profile_email'"
-        ask_about=$login
-        ask_yes "Use this profile?" y
+        profile_show
+        ask_show=profile_show
+        ask_yes "Use GitHub profile '$login'$(profile_named)?" y
         [ "$answer" -eq 0 ] || break
         # Nothing of a refused profile may stay.
         profile_name='' profile_email='' github_email=''
     done
     github_user=$login
+}
+
+# Prints what github_profile read.
+profile_show() {
+    success "Found GitHub profile '$login'. Name: '$profile_name', email: '$profile_email'."
+}
+
+# Prints the name in $profile_name in brackets, or nothing when the account has none. A long one is cut, so that the question fits 80
+# columns.
+profile_named() {
+    [ "$profile_name" != "$login" ] || return 0
+    # In bytes, as some shells count those. A letter of more than one byte is never cut in two.
+    name_room=$((42 - ${#login}))
+    if [ "$(printf '%s' "$profile_name" | wc -c)" -le "$name_room" ]; then
+        printf ' (%s)' "$profile_name"
+    elif [ "$name_room" -gt 6 ]; then
+        printf ' (%s...)' "$(printf "%.$((name_room - 3))s" "$profile_name" |
+            LC_ALL=C sed "s/[$(printf '\300')-$(printf '\377')][$(printf '\200')-$(printf '\277')]*\$//; s/ *\$//")"
+    fi
 }
 
 # Usage: profile_field NAME. Prints a field of the GitHub answer in $profile, or nothing when it is null or missing.
@@ -175,10 +196,12 @@ keys_fetch() {
     case $fetch_url in https://github.com/*.keys) ;; *) fetch_address='<urlToPublicKeys>' ;; esac
     show_command curl -q -s -g --proto '=https' --connect-timeout 10 --max-time 20 --max-filesize 65536 "$@" \
         -o "$fetch_dir/answer" -w '%{http_code}' "$fetch_address"
+    busy_start "Reading $fetch_site..."
     # These keys can log in, so: https only, no redirects unless asked for, no settings from a .curlrc, and limits on
     # time and size. Some curl versions only know the size up front, so ulimit also stops a file that keeps growing.
     code=$(ulimit -f 256; curl -q -s -g --proto '=https' --connect-timeout 10 --max-time 20 --max-filesize 65536 "$@" \
         -o "$fetch_dir/answer" -w '%{http_code}' "$fetch_url" 2>/dev/null) || curl_rc=$?
+    busy_stop
     case $curl_rc:$code in
         0:200) keys_read ;;
         0:404) problem="'$fetch_site' has no such file (HTTP 404). Check the address." ;;
@@ -251,10 +274,21 @@ ask_keys() {
             back_done=$back_mark
             continue
         fi
+        # The question leaves out the part of an address after ?.
         ask_about=$answer
-        if [ "$fetched_count" -eq 1 ]; then ask_yes "Add this key?" n; else ask_yes "Add these '$fetched_count' keys?" n; fi
+        ask_keys_add
         [ "$answer" -eq 0 ] || return 0
     done
+}
+
+# Asks if the keys that were just read should be added.
+ask_keys_add() {
+    ask_show=keys_show
+    if [ "$fetched_count" -eq 1 ]; then
+        ask_yes "Add this SSH key from '$fetch_shown'?" n
+    else
+        ask_yes "Add these '$fetched_count' SSH keys from '$fetch_shown'?" n
+    fi
 }
 
 # Usage: private_key_read FILE DIR. Copies a private SSH key to DIR/key, and prints what is wrong with it, or nothing.
@@ -400,8 +434,11 @@ private_keys_look() {
 
 # Usage: private_keys_check PATHS. Warns about a key that can log in as root. If a key is wrong, $problem says why.
 private_keys_check() {
-    problem=
-    if key_notes=$(private_keys_look "$1"); then
+    problem='' key_bad=0
+    busy_start 'Checking the private SSH keys...'
+    key_notes=$(private_keys_look "$1") || key_bad=1
+    busy_stop
+    if [ "$key_bad" -eq 0 ]; then
         [ -z "$key_notes" ] || printf '%s\n' "$key_notes" | while IFS= read -r key_note; do warn "$key_note"; done
     else
         problem=${key_notes:-Could not read the private keys.}
@@ -444,6 +481,10 @@ private_keys_find() {
     done
 }
 
+private_keys_none() {
+    log "Found no private SSH key to choose from."
+}
+
 # Usage: ask_private_keys USER. Asks which private keys USER gets. Their paths go into $private_keys, one per line.
 ask_private_keys() {
     ask_yes "Copy private SSH keys from $this_machine to '$1'?" n
@@ -451,19 +492,22 @@ ask_private_keys() {
     # With a way back, this can come again.
     if [ -z "${keys_found+set}" ]; then
         log "Looking for private SSH keys of the users on $this_machine."
+        busy_start 'Looking for keys...'
         keys_found=$(private_keys_find)
+        busy_stop
     fi
-    [ -n "$keys_found" ] || log "Found no private SSH key to choose from."
+    [ -n "$keys_found" ] || private_keys_none
     while :; do
         private_keys=
         answer='file'
         if [ -n "$keys_found" ]; then
             table_rows 'Key|File|Public key' "$(printf '%s\n' "$keys_found" | awk -F '\t' '{ print "key" NR "\t" $1 ($3 == "" ? "" : " (" $3 ")") "\t" $2 }')
-file	Another file"
+file	Another file	-"
             tick "Private SSH keys to copy to '$1', one of each type" '' "$table_body" check_anything "$table_head"
         fi
         for key_choice in $answer; do
             if [ "$key_choice" = file ]; then
+                [ -n "$keys_found" ] || ask_show=private_keys_none
                 ask "Private SSH key file. Leave empty for none" '' check_private_key
             else
                 answer=$(printf '%s\n' "$keys_found" | cut -f 1 | sed -n "${key_choice#key}p")

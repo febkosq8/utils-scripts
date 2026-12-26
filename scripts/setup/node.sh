@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.2'
+version='1.6.0'
 title='Node.js setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs nvm and Node.js for the current user, and pnpm or PM2 when asked. A marked block in .bashrc and .zshrc loads them.'
@@ -112,6 +112,7 @@ same_as_registry() {
     rm -rf "$copy"
     mkdir -p "$copy/files"
     show_in_path "$old_bin" npm pack "$1@$2" --ignore-scripts
+    busy_start "Checking $1..."
     if (
         # In an empty folder, so the npm settings of a project do not count.
         cd "$copy" &&
@@ -122,9 +123,11 @@ same_as_registry() {
             find . -type f -exec sha256sum {} + >"$copy/sums" &&
             cd "$3" && sha256sum -c "$copy/sums"
     ) >"$copy/log" 2>&1 </dev/null; then
+        busy_stop
         return 0
     fi
-    debug "'$1' '$2' does not match the registry: $(grep -E 'FAILED|npm (error|ERR!)|not found' "$copy/log" | head -n 1)"
+    busy_stop
+    debug "'$1' '$2' does not match the registry: $(grep -E 'FAILED|npm (error|ERR!)|not found' "$copy/log" | head -n 1 | grep . || echo "$none_text")"
     return 1
 }
 
@@ -136,7 +139,9 @@ find_packages() {
     [ -x "$old_bin/npm" ] || return 0
     # npm also fails when it only has something to say about a package, so the list counts and not the exit code.
     # A line is FOLDER:NAME@VERSION, with NAME@npm:OTHER@VERSION for an alias.
+    busy_start 'Looking at your global packages...'
     found=$(PATH="$old_bin:$PATH" npm ls -g --depth=0 --parseable --long 2>/dev/null </dev/null) || :
+    busy_stop
     [ -n "$found" ] || { warn "npm could not list your global packages, so none are brought along."; return 0; }
     found=$(printf '%s\n' "$found" | grep '^[^:]*/node_modules/' | grep -Ev '^[^:]*/node_modules/(npm|corepack):') || return 0
     found_count=$(printf '%s\n' "$found" | wc -l | tr -d ' ')
@@ -170,7 +175,8 @@ EOF
 ask_packages() {
     packages_count=$(printf '%s\n' "$packages" | wc -l | tr -d ' ')
     table_rows 'Package|Version now' "$packages"
-    printf '%s\n' "$table_head" "$table_body" | awk '{ print "  " $0 }'
+    printf '  %s%s%s\n' "$color_bold$color_magenta" "$table_head" "$color_off"
+    printf '%s\n' "$table_body" | awk '{ print "  " $0 }'
     if [ "$packages_count" -eq 1 ]; then
         ask_yes "Bring your '1' global package along, in its newest version?" y
     else

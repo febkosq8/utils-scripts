@@ -2,7 +2,7 @@
 # Reads private GPG keys, for signing Git commits. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.1.0
+# Version: 1.2.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Succeeds when all of gpg that these functions need is here.
@@ -114,8 +114,11 @@ check_gpg_file() {
 # Usage: gpg_read FILE. Sets $gpg_id, $gpg_password (yes or no), $gpg_expires, $gpg_mails and $gpg_name. If the key is wrong, $problem
 # says why.
 gpg_read() {
-    gpg_id='' problem=''
-    if gpg_look=$(gpg_file_look "$1"); then
+    gpg_id='' problem='' gpg_bad=0
+    busy_start 'Reading the GPG key...'
+    gpg_look=$(gpg_file_look "$1") || gpg_bad=1
+    busy_stop
+    if [ "$gpg_bad" -eq 0 ]; then
         IFS=$(printf '\t') read -r gpg_id gpg_password gpg_expires gpg_mails gpg_name <<EOF
 $gpg_look
 EOF
@@ -153,9 +156,9 @@ ask_git_email() {
             for (i = 1; i <= count; i++) print email[row[i]] "\t" from[row[i]]
         }')
     if [ -n "$email_rows" ] && can_ask; then
-        table_rows 'Email|From' "$email_rows"
-        choose "$1" "$2" "$(printf '%s\n' "$table_body" | awk '{ print $1 "\t" $0 }')
-other	Another email" "$table_head"
+        table_rows 'Email|From' "$email_rows
+Other	-"
+        choose "$1" "$2" "$(row_values)" "$table_head"
         [ "$answer" = other ] || return 0
     fi
     ask "$1" "$2" check_git_email

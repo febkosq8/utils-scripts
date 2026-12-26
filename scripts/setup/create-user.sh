@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.0'
+version='1.7.0'
 title='User setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates a sudo user and gives it SSH keys. An existing user is kept and updated.'
@@ -285,7 +285,7 @@ main() {
     if [ -z "$user" ]; then
         if can_ask; then
             there=$(login_users | paste -sd ' ' -)
-            log "Login users on this machine: ${there:-none}"
+            log "Login users on this machine: ${there:-$none_text}"
         fi
         ask "User to create or update" '' check_user
         user=$answer
@@ -312,7 +312,7 @@ main() {
     if [ -n "$copy_from" ]; then
         from_flag "Copy the SSH keys of" --add-user-public-ssh-keys "$copy_from"
     elif [ -n "$with_keys" ]; then
-        sources="user${tab}Lets in whoever logs in as ${copy_only:-another user of this system}
+        sources="user${tab}Lets in whoever logs in as $(if [ -n "$copy_only" ]; then echo "'$copy_only'"; else echo 'another user of this system'; fi)
 "
     fi
     if [ "$add_github" -eq 1 ]; then
@@ -366,7 +366,7 @@ main() {
         passwordless=$answer
     fi
 
-    debug "User: $user. Copy keys from: ${copy_from:-none}. GitHub: ${github:-none}. Address: ${url_shown:-none}. Febkosq8's keys: $add_febkosq8_ssh_keys. Private keys: $(printf '%s\n' "${private_keys:-none}" | paste -sd ' ' -). Passwordless sudo: $passwordless."
+    debug "User: $user. Copy keys from: ${copy_from:-$none_text}. GitHub: ${github:-$none_text}. Address: ${url_shown:-$none_text}. Febkosq8's keys: $add_febkosq8_ssh_keys. Private keys: $(printf '%s\n' "${private_keys:-$none_text}" | paste -sd ' ' -). Passwordless sudo: $passwordless."
 
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0

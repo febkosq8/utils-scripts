@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.9.0'
+version='1.10.0'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
@@ -170,11 +170,15 @@ check_cores() {
 }
 
 check_memory() {
-    in_range "$1" 16 999999999 || printf "Not a memory size: '%s'. Use a whole number of MB, from 16.\n" "$1"
+    if in_range "$1" 16 999999999; then return 0; fi
+    if [ "$size_unit" = GB ]; then set -- "$size_typed" 1; else set -- "$1" 16; fi
+    printf "Not a memory size: '%s'. Use a whole number of %s, from %s.\n" "$1" "$size_unit" "$2"
 }
 
 check_swap() {
-    in_range "$1" 0 999999999 || printf "Not a swap size: '%s'. Use a whole number of MB, or 0 for none.\n" "$1"
+    if in_range "$1" 0 999999999; then return 0; fi
+    [ "$size_unit" = MB ] || set -- "$size_typed"
+    printf "Not a swap size: '%s'. Use a whole number of %s, or 0 for none.\n" "$1" "$size_unit"
 }
 
 check_bridge() {
@@ -182,7 +186,11 @@ check_bridge() {
 }
 
 check_vlan() {
-    [ -z "$1" ] || in_range "$1" 1 4094 || printf "Not a VLAN tag: '%s'. Use a number from 1 to 4094, or leave it empty.\n" "$1"
+    if [ -z "$1" ]; then
+        echo 'Give a VLAN tag from 1 to 4094. For no VLAN, press $ to go back and answer no.'
+    elif ! in_range "$1" 1 4094; then
+        printf "Not a VLAN tag: '%s'. Use a number from 1 to 4094.\n" "$1"
+    fi
 }
 
 check_ip() {
@@ -325,13 +333,12 @@ check_ssh_port() {
 
 # Asks for the SSH port of the container. The list also has the ports that SSH on this host uses, when they are not 22.
 ask_ssh_port() {
-    # The name has no quotes in a table.
-    entries=$(sshd -T 2>/dev/null | awk -v host="$(printf '%s\n' "${this_machine#this }" | tr -d "'")" '
+    entries=$(sshd -T 2>/dev/null | awk -v host="${this_machine#this }" '
         BEGIN { print "22\tStandard port" }
         tolower($1) == "port" && $2 != 22 && !seen[$2]++ { print $2 "\tThis " host }')
-    table_rows 'Port|Used by' "$entries"
-    choose_table "SSH port of the container" 22 "$table_body
-other	Another port" "$table_head"
+    table_rows 'Port|Used by' "$entries
+Other	-"
+    choose_table "SSH port of the container" 22 "$(row_values)" "$table_head"
     [ "$answer" != other ] || ask "SSH port of the container" 22 check_ssh_port
 }
 
@@ -458,9 +465,9 @@ settings_of() {
             ! skipped harden-ssh || return 0
             settings_title='SSH settings'
             # With only Febkosq8's keys, root has no key to log in with.
-            [ -z "$key_file$github$url$allow_root" ] || switch 'Root login' --ssh-allow-root-login "${allow_root:+yes}" off 'Lets your key log in as root, with full power'
-            switch 'Password login' --ssh-allow-password-login "${allow_password:+yes}" off 'No key needed, but anyone can guess passwords'
-            setting 'SSH port' --ssh-port "$ssh_port" 22 'The door for SSH. Another one cuts login spam'
+            [ -z "$key_file$github$url$allow_root" ] || switch 'Root login' --ssh-allow-root-login "${allow_root:+yes}" off 'Lets your key log in as root. Full power'
+            switch 'Password login' --ssh-allow-password-login "${allow_password:+yes}" off 'No key needed, but anyone can guess it'
+            setting 'SSH port' --ssh-port "$ssh_port" 22 'The door for SSH. Another cuts login spam'
             setting 'Login tries' --ssh-max-login-tries "$max_tries" 3 'Wrong tries before SSH hangs up, keys too'
             # Either of the two settles the other.
             if [ -n "$block_forwarding" ]; then
@@ -476,7 +483,7 @@ settings_of() {
         firewall)
             ! skipped firewall || return 0
             settings_title='Firewall settings'
-            setting 'Extra ports' --firewall-allow-ports "$open_ports" none 'Others can reach an app, such as a website'
+            setting 'Extra ports' --firewall-allow-ports "$open_ports" "$none_text" 'Others can reach an app, like a website'
             [ "$tailscale" -eq 1 ] || return 0
             switch 'SSH over Tailscale' --firewall-interface "$( [ -z "$interfaces" ] || case " $interfaces " in *' tailscale0 '*) echo yes ;; *) echo no ;; esac)" on 'Log in from any device in your Tailscale'
             switch 'Forward Tailscale' --firewall-forward-tailscale "${forward:+yes}" off 'Lets Tailscale devices into your network' ;;
@@ -490,17 +497,17 @@ settings_of() {
             elif [ -n "$never_ban_host" ]; then
                 switch 'Never ban this host' '' '' on 'Proxmox can always log in' Host "$(note_list "$never_ban_host")"
             fi
-            setting 'Never ban others' --fail2ban-never-ban "${never_ban# }" none 'Add your PC, in case of typos' Others ;;
+            setting 'Never ban others' --fail2ban-never-ban "${never_ban# }" "$none_text" 'Add your PC, in case of typos' Others ;;
         tailscale)
             [ "$tailscale" -eq 1 ] || return 0
             settings_title='Tailscale settings'
-            setting 'Subnet routes' --tailscale-routes "$routes" none 'Home networks your devices can reach from afar'
-            switch 'Exit node' --tailscale-exit-node "${exit_node:+yes}" off 'Devices away from home can go online through it'
-            switch 'Accept routes' --tailscale-accept-routes "${accept_routes:+yes}" off 'It can reach networks that your devices share' ;;
+            setting 'Subnet routes' --tailscale-routes "$routes" "$none_text" 'Home networks that your devices can reach'
+            switch 'Exit node' --tailscale-exit-node "${exit_node:+yes}" off 'Devices away from home go online through it'
+            switch 'Accept routes' --tailscale-accept-routes "${accept_routes:+yes}" off 'It can reach networks your devices share' ;;
         docker)
             [ "$docker" -eq 1 ] || return 0
             settings_title='Docker settings'
-            switch 'Docker without sudo' "$(flag_of docker-without-sudo "$docker_no_sudo")" "$(yes_no "$docker_no_sudo")" on 'Less typing, but your user gets root power' ;;
+            switch 'Docker without sudo' "$(flag_of docker-without-sudo "$docker_no_sudo")" "$(yes_no "$docker_no_sudo")" on 'Less typing, but gives root power' ;;
         node)
             [ "$node" -eq 1 ] || return 0
             settings_title='Node.js settings'
@@ -510,8 +517,8 @@ settings_of() {
         git)
             [ "$git" -eq 1 ] || return 0
             settings_title='Git settings' settings_check=check_git
-            setting 'Name' --git-name "$git_name" "${profile_name:-none}" 'Public name on your commits'
-            setting 'Email' --git-email "$git_email" "${profile_email:-none}" 'Public. Links commits to you'
+            setting 'Name' --git-name "$git_name" "${profile_name:-$none_text}" 'Public name on your commits'
+            setting 'Email' --git-email "$git_email" "${profile_email:-$none_text}" 'Public. Links commits to you'
             [ -n "$profile_name" ] || settings_on=Name
             [ -n "$profile_email" ] || settings_on="$settings_on Email"
             # Without a key, Git could not reach GitHub at all.
@@ -530,7 +537,7 @@ settings_of() {
             switch 'Restart if needed' "--auto-updates-${no_reboot:+no-reboot}${reboot_at:+reboot-at}${reboot_after:+reboot-after}" \
                 "${no_reboot:+no}${reboot_at:+yes}${reboot_after:+yes}" on 'If an update needs it, at the time below'
             [ -n "$no_reboot$reboot_at" ] || setting 'Minutes to wait' --auto-updates-reboot-after "${reboot_after:+$reboot_after min}" '20 min' 'Restarts this long after the update' Wait
-            [ -n "$no_reboot$reboot_after" ] || setting 'At a set time' --auto-updates-reboot-at "$reboot_at" none 'Waits for this time instead, like 03:45' Fixed ;;
+            [ -n "$no_reboot$reboot_after" ] || setting 'At a set time' --auto-updates-reboot-at "$reboot_at" "$none_text" 'Waits for this time instead, like 03:45' Fixed ;;
     esac
 }
 
@@ -682,6 +689,10 @@ gpg_export() {
     [ -z "$problem" ] || problem="Could not get key '$2' from the keyring of '$1'.$([ "$3" = no ] || echo ' Was the password right?')"
 }
 
+gpg_keys_none() {
+    log "Found no private GPG key to choose from."
+}
+
 # Asks for the GPG key that signs the user's commits. The copy is made now, as nothing can ask once the container is being made.
 ask_gpg_key() {
     can_ask || return 0
@@ -694,21 +705,24 @@ ask_gpg_key() {
     # After going back, this can come again.
     if [ -z "${gpg_found+set}" ]; then
         log "Looking for private GPG keys of the users on $this_machine."
+        busy_start 'Looking for keys...'
         gpg_found=$(gpg_keys_find)
+        busy_stop
     fi
-    [ -n "$gpg_found" ] || log "Found no private GPG key to choose from."
+    [ -n "$gpg_found" ] || gpg_keys_none
     while :; do
         answer='file'
         back_mark=$back_done
         if [ -n "$gpg_found" ]; then
-            table_rows 'User|ID|Password|Expires|Name' "$gpg_found"
+            table_rows 'User|ID|Password|Expires|Name' "$gpg_found
+File	-	-	-	-"
             # A key can be in the keyrings of two users. The first two columns of the table are the user and the ID.
             choose_table "GPG key to copy to the container" "$(printf '%s\n' "$gpg_found" | awk '{ print $2 " of " $1; exit }')" \
-                "$(printf '%s\n' "$table_body" | awk '{ print $2 " of " $1 "\t" $0 }')
-file	A key file" "$table_head"
+                "$(printf '%s\n' "$table_body" | awk '{ print ($1 == "File" ? "file" : $2 " of " $1) "\t" $0 }')" "$table_head"
             [ -z "$back" ] || return 0
         fi
         if [ "$answer" = file ]; then
+            [ -n "$gpg_found" ] || ask_show=gpg_keys_none
             ask "Private GPG key file. Leave empty for none" '' check_gpg_file
             gpg_file=$answer
             [ -n "$gpg_file" ] || return 0
@@ -758,12 +772,25 @@ bridges_list() {
     } | grep -v '^fwbr' | sort -u || true
 }
 
-# Usage: storages CONTENT. Lists the active storages that can hold this content, as rows for table_rows 'Storage|Type|Free|Total'.
+# Usage: storages CONTENT. Lists the active storages that can hold this content, as rows for choose_storage: name, type, free and
+# total space, and the free space in KB.
 storages() {
     # The sizes are in KB.
     pvesm status --content "$1" 2>/dev/null | awk '
-        function size(kb) { return kb ~ /^[0-9]+$/ ? sprintf("%.0f GB", kb / 1048576) : "-" }
-        NR > 1 && $3 == "active" { print $1 "\t" $2 "\t" size($6) "\t" size($4) }'
+        NR > 1 && $3 == "active" {
+            space = "-"
+            if ($4 ~ /^[0-9]+$/ && $6 ~ /^[0-9]+$/ && $4 > 0) space = sprintf("%.0f GB / %.0f GB (%.0f%%)", $6 / 1048576, $4 / 1048576, 100 * $6 / $4)
+            print $1 "\t" $2 "\t" space "\t" (space == "-" ? "-" : $6)
+        }'
+}
+
+# Usage: most_free ROWS. Prints the storage with the most free space, of the rows from storages. With equal or unknown sizes, that is
+# local-lvm, or else the first.
+most_free() {
+    printf '%s\n' "$1" | awk -F '\t' '
+        { free = $4 == "-" ? -1 : $4 + 0 }
+        NR == 1 || free > most || (free == most && $1 == "local-lvm") { most = free; name = $1 }
+        END { print name }'
 }
 
 # Lists the network bridges of this host, as rows for table_rows 'Bridge|Address|Used by'.
@@ -802,7 +829,7 @@ choose_ubuntu() {
     for value in $versions; do
         lts=No
         ! in_list "$lts_versions" "$value" || lts=Yes
-        here=$(storages_with "$value" | paste -sd , - | sed 's/,/, /g')
+        here=$(storages_with "$value" | sed "s/.*/'&'/" | paste -sd , - | sed 's/,/, /g')
         entries="$entries$value	$lts	${here:+Downloaded on }${here:-Needs download}
 "
     done
@@ -812,7 +839,7 @@ choose_ubuntu() {
 
 # Usage: choose_storage QUESTION DEFAULT ROWS.
 choose_storage() {
-    table_rows 'Storage|Type|Free|Total' "$3"
+    table_rows 'Storage|Type|Free / Total' "$(printf '%s\n' "$3" | cut -f 1-3)"
     choose_table "$1" "$2" "$table_body" "$table_head"
 }
 
@@ -882,41 +909,89 @@ guest_address() {
     fi 2>/dev/null </dev/null
 }
 
-# Usage: guest_rows BRIDGE. Prints rows for table_rows 'VLAN|Used by|IP|Type', by VLAN, or nothing when no guest has a VLAN.
+# Lists the containers and VMs of this host, each as ID STATE. One that Proxmox cannot tell in time is left out.
+guest_states() {
+    timeout 2 pct list | awk 'NR > 1 { print $1, $2 }' &
+    # Only the full list tells a paused VM from a running one. A VM without a name is called "VM 100" there, so this counts from the end.
+    timeout 2 qm list --full 1 | awk 'NR > 1 { print $1, $(NF - 3) }' &
+    wait
+} 2>/dev/null </dev/null
+
+# Usage: guest_rows BRIDGE. Prints rows for table_rows 'VLAN|Used by|State|IP|Type', by VLAN, or nothing when no guest has a VLAN.
 guest_rows() {
-    guest_cards "$1" | (
+    cards=$(guest_cards "$1")
+    [ -n "$cards" ] || return 0
+    states=$(guest_states) || :
+    printf '%s\n' "$cards" | (
         # Side by side, as each lookup can take 2 seconds.
         while read -r guest tag guest_type name card kind address; do
             {
-                case $kind:$card in Static:*|*:-) ;; *) address=$(guest_address "$guest" "$guest_type" "$card" || :) ;; esac
-                printf '%s\t%s %s %s\t%s\t%s\n' "$tag" "$guest_type" "$guest" "$name" "${address:--}" "$kind"
+                case $(printf '%s\n' "$states" | awk -v id="$guest" '$1 == id { print $2; exit }') in
+                    running) state=Running ;;
+                    stopped) state=Stopped ;;
+                    paused) state=Paused ;;
+                    *) state=Unknown ;;
+                esac
+                # A guest that is off or paused has no address to look up.
+                case $kind:$card:$state in
+                    Static:*|*:-:*|*:Stopped|*:Paused) ;;
+                    *) address=$(guest_address "$guest" "$guest_type" "$card" || :) ;;
+                esac
+                [ "$name" != - ] || name=$none_text
+                printf '%s\t%s %s %s\t%s\t%s\t%s\n' "$tag" "$guest_type" "$guest" "$name" "$state" "${address:--}" "$kind"
             } &
         done
         wait
     ) | sort -k 1,1n -k 3,3n
 }
 
-# Asks for the VLAN tag. When guests on this bridge have one, it can be taken from a table of them.
+# Usage: last_guest_first ROWS. Prints the rows of guest_rows, with the guest whose config file changed last on top. Of equal times,
+# that is the highest ID.
+last_guest_first() {
+    last_config='' last_guest=''
+    for value in $(printf '%s\n' "$1" | awk -F '\t' '{ split($2, guest, " "); print guest[2] "/" guest[1] }' | sort -n); do
+        guest=${value%/*}
+        config=/etc/pve/lxc/$guest.conf
+        [ "${value#*/}" = CT ] || config=/etc/pve/qemu-server/$guest.conf
+        [ -n "$last_config" ] && [ -n "$(find "$last_config" -newer "$config" 2>/dev/null)" ] || last_config=$config last_guest=$guest
+    done
+    printf '%s\n' "$1" | awk -F '\t' -v last="$last_guest" '
+        { split($2, guest, " ") }
+        guest[2] == last && top == "" { top = $0; next }
+        { rest = rest "\n" $0 }
+        END { print top rest }'
+}
+
+# Asks if the container gets a VLAN, and which one. When guests on this bridge have one, it can be taken from a table of them. Without
+# a terminal there is none, as nobody saw the choice.
 ask_vlan() {
+    answer=
+    can_ask && [ -z "$back" ] || return 0
     # The lookups take a while, so after going back they only run again for another bridge.
-    if can_ask && [ -z "$back" ] && [ "${guests_on-}" != "$bridge" ]; then
+    if [ "${guests_on-}" != "$bridge" ]; then
+        busy_start 'Looking up the VLANs of other guests...'
         guests=$(guest_rows "$bridge")
+        [ -z "$guests" ] || guests=$(last_guest_first "$guests")
+        busy_stop
         guests_on=$bridge
     fi
-    answer=other
-    if [ -n "${guests-}" ]; then
-        table_rows 'VLAN|Used by|IP|Type' "$guests"
-        choose_table "VLAN for this container. Pick one that your other guests use" none "none	No VLAN
-$(printf '%s\n' "$table_body" | awk '{ print $1 "\t" $0 }')
-other	Another VLAN" "$table_head"
+    if [ -n "$guests" ]; then ask_yes "Use a VLAN for the container?" y; else ask_yes "Use a VLAN for the container?" n; fi
+    if [ "$answer" -eq 0 ]; then
+        answer=
+        [ -n "$back" ] || log "VLAN of the container: $none_text"
+        return 0
     fi
-    case $answer in
-        none) answer= ;;
-        other)
-            ask "VLAN tag from 1 to 4094. Leave empty for none" '' check_vlan
-            ! can_ask || log "VLAN for this container: ${answer:-none}"
-            ;;
-    esac
+    answer=other
+    if [ -n "$guests" ]; then
+        table_rows 'VLAN|Used by|State|IP|Type' "$guests
+Other	-	-	-	-"
+        # The first row is the one that was used last. choose says in the log what was picked.
+        choose_table "VLAN of the container" "${guests%%	*}" "$(row_values)" "$table_head"
+    fi
+    if [ "$answer" = other ]; then
+        ask "VLAN tag from 1 to 4094" '' check_vlan
+        [ -n "$back" ] || log "VLAN of the container: $answer"
+    fi
 }
 
 # Usage: pick_default LIST PREFERRED. Prints PREFERRED if it is in LIST, or else the first entry.
@@ -1017,7 +1092,8 @@ status_start() {
 # Ends the status line and clears its row.
 status_stop() {
     [ -n "$status_pid" ] || return 0
-    kill "$status_pid" 2>/dev/null || :
+    # Not TERM, for the same reason as in busy_stop.
+    kill -s USR1 "$status_pid" 2>/dev/null || :
     wait "$status_pid" 2>/dev/null || :
     status_pid=
 }
@@ -1028,7 +1104,7 @@ status_loop() {
     exec 2>/dev/null </dev/null >/dev/tty 3>&- 4>&-
     state_copying=0
     status_nap='' status_seen='' status_on=1
-    trap 'status_on=0; kill "$status_nap" || :' TERM
+    trap 'status_on=0; kill "$status_nap" || :' USR1
     trap : WINCH
     while [ "$status_on" -eq 1 ] && kill -0 $$; do
         if ! status_size; then
@@ -1057,7 +1133,8 @@ status_clear() {
     printf '\0337\033[r\0338\033[J'
 }
 
-# Prints the status line, cut to the width. The step is cut first, so both times stay visible.
+# Prints the status line, cut to the width. The step is cut first, so both times stay visible. With color it is a bar, which spaces
+# fill up to the last column but one.
 status_text() {
     status_left=" Stage $stage_number of $stage_count: $stage_name" status_step=
     status_time=" ($(took "$stage_t0"))"
@@ -1066,7 +1143,9 @@ status_text() {
     status_room=$((status_cols - 1 - ${#status_time} - ${#status_total}))
     status_left=$(printf "%.${status_room}s" "$status_left")
     status_room=$((status_room - ${#status_left}))
-    printf "%s%s%.${status_room}s%s" "$status_left" "$status_time" "$status_step" "$status_total"
+    status_line=$(printf "%s%s%.${status_room}s%s" "$status_left" "$status_time" "$status_step" "$status_total")
+    [ -z "$color_bar" ] || status_line=$(printf "%s%-$((status_cols - 1))s%s" "$color_bar" "$status_line" "$color_off")
+    printf '%s' "$status_line"
 }
 
 # Usage: stage_where [STEP]. Sets where the run is, for its last line when it stops.
@@ -1317,19 +1396,21 @@ source_link() {
     printf '%s%s\n' "$source_shown" "${3:+ ($3)}"
 }
 
-# Usage: key_sources source_text|source_link. Prints where the public SSH keys come from, or "none".
+# Usage: key_sources source_text|source_link. Prints where the public SSH keys come from, or $none_text, for the note as HTML.
 key_sources() {
+    no_source=$none_text
+    [ "$1" = source_text ] || no_source=$(note_escape "$none_text")
     {
         [ -z "$key_file" ] || "$1" '' "$key_file"
         [ -z "$github" ] || "$1" "https://github.com/$github.keys" "github.com/$github" "$(printf '%s\n' "$github_keys" | grep -c .)"
         [ -z "$url" ] || "$1" "$url" "$(if [ "$1" = source_text ]; then printf '%s' "$url_shown"; else printf '%s' "$url"; fi)" "$(printf '%s\n' "$url_keys" | grep -c .)"
         [ "$add_febkosq8_ssh_keys" -eq 0 ] || "$1" "https://$febkosq8_keys" "$febkosq8_keys"
-    } | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 } END { print NR ? "" : "none" }'
+    } | awk -v none="$no_source" '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 } END { print NR ? "" : none }'
 }
 
-# Usage: note_list ' A B'. Prints "A, B", or "none".
+# Usage: note_list ' A B'. Prints "A, B", or $none_text. In the note, a list that can be empty also needs note_html.
 note_list() {
-    printf '%s\n' "$1" | sed 's/^ *//; s/ *$//; s/  */, /g; s/^$/none/'
+    printf '%s\n' "$1" | sed "s/^ *//; s/ *\$//; s/  */, /g; s/^\$/$none_text/"
 }
 
 # Usage: note_row NAME HTML. Prints one table row.
@@ -1409,15 +1490,15 @@ note_text() {
         note_row 'Public SSH keys' "$(key_sources source_link)"
         note_row 'Private SSH keys' "$(note_html "$private_shown")"
         note_row Git "$(note_html "${git_as:-not set up}")"
-        [ -z "$gpg_id" ] || note_row 'GPG key' "$(note_html "$gpg_id, $gpg_name")"
+        [ -z "$gpg_id" ] || note_row 'GPG key' "$(note_html "$gpg_shown")"
         note_row 'Root login' "$root_login"
         note_row 'Password login' "$password_login"
         given_rows note_row
         note_row Sudo "$( [ "$passwordless" -eq 1 ] && echo 'no password needed' || echo 'asks for a password')"
         note_row Privileged "$( [ "$privileged" -eq 1 ] && echo yes || echo no)"
-        note_row 'Steps done' "$(note_list "$steps_done")"
-        note_row 'Steps skipped' "$(note_list "$skip")"
-        note_row Extras "$(note_list "$extras")"
+        note_row 'Steps done' "$(note_html "$(note_list "$steps_done")")"
+        note_row 'Steps skipped' "$(note_html "$(note_list "$skip")")"
+        note_row Extras "$(note_html "$(note_list "$extras")")"
         printf '</table>\n'
     } | note_fold 'What was set up'
     {
@@ -1434,10 +1515,10 @@ note_text() {
         printf '</table>\n'
     } | note_fold 'Script metadata'
     container_state="<samp>$(note_html "${state_given_dir:-$root_state}")</samp>${user_state:+<br><samp>$(note_html "$user_state")</samp>}"
-    [ "$state_off" -eq 0 ] || container_state='<samp>none</samp>'
+    [ "$state_off" -eq 0 ] || container_state="<samp>$(note_html "$none_text")</samp>"
     {
         printf '<table width="100%%">\n'
-        note_row 'On the host' "<samp>$(note_html "${state_file:-none}")</samp>"
+        note_row 'On the host' "<samp>$(note_html "${state_file:-$none_text}")</samp>"
         note_row 'In the container' "$container_state"
         printf '</table>\n'
     } | note_fold 'Log files'
@@ -1747,8 +1828,11 @@ main() {
     if [ "$machine_ok" -eq 1 ]; then
         machine_check "which Ubuntu templates does Proxmox have"
         show_command pveam update
-        pveam update >/dev/null 2>&1 || warn "Could not update the template list. Using the list from before."
-        available=$(pveam available --section system | awk '{ print $2 }' | grep -E '^ubuntu-[0-9]+\.[0-9]+-standard_' || true)
+        busy_start 'Updating the list of templates...'
+        pveam update >/dev/null 2>&1 || { busy_stop; warn "Could not update the template list. Using the list from before."; }
+        busy_start 'Reading the list of templates...'
+        available=$(pveam available --section system 2>/dev/null | awk '{ print $2 }' | grep -E '^ubuntu-[0-9]+\.[0-9]+-standard_' || true)
+        busy_stop
         versions=$(printf '%s\n' "$available" | sed -E 's/^ubuntu-([0-9.]+)-.*/\1/' | sort -un)
         if [ -n "$available" ]; then
             machine_passed "Ubuntu templates: $(one_line "$versions")."
@@ -1756,7 +1840,9 @@ main() {
             machine_failed "Proxmox lists no Ubuntu templates. Check that this host can reach the internet."
         fi
         machine_check "which storages can hold templates"
+        busy_start 'Looking at the storages...'
         template_rows=$(storages vztmpl)
+        busy_stop
         template_storages=$(printf '%s\n' "$template_rows" | cut -f 1)
         if [ -n "$template_storages" ]; then
             machine_passed "storages for templates: $(one_line "$template_storages")."
@@ -1764,7 +1850,9 @@ main() {
             machine_failed "no active storage can hold container templates."
         fi
         machine_check "which storages can hold container disks"
+        busy_start 'Looking at the storages...'
         disk_rows=$(storages rootdir)
+        busy_stop
         disk_storages=$(printf '%s\n' "$disk_rows" | cut -f 1)
         if [ -n "$disk_storages" ]; then
             machine_passed "storages for container disks: $(one_line "$disk_storages")."
@@ -1870,10 +1958,19 @@ main() {
 # returns before it does slow work or prints something itself.
 ask_questions() {
     # Container questions.
-    [ -n "$id" ] || [ -n "${next_id+set}" ] || next_id=$(pvesh get /cluster/nextid) || :
+    if [ -z "$id" ] && [ -z "${next_id+set}" ]; then
+        busy_start 'Looking for a free container ID...'
+        # When it fails, it runs again to show why. An error would be drawn into the spinner.
+        next_id=$(pvesh get /cluster/nextid 2>/dev/null) || { busy_stop; next_id=$(pvesh get /cluster/nextid) || :; }
+        busy_stop
+    fi
     given "Container ID" --id "$id" || { ask "Container ID" "$next_id" check_id; id=$answer; }
     given "Host name" --hostname "$hostname" || { ask "Host name" "$default_hostname" check_hostname; hostname=$answer; }
-    [ -n "$ubuntu" ] && [ -n "$template_storage" ] || [ -n "${downloaded+set}" ] || downloaded=$(templates_list)
+    if [ -z "$ubuntu" ] || [ -z "$template_storage" ] && [ -z "${downloaded+set}" ]; then
+        busy_start 'Looking for downloaded templates...'
+        downloaded=$(templates_list)
+        busy_stop
+    fi
     given "Ubuntu version" --ubuntu "$ubuntu" || { choose_ubuntu; ubuntu=$answer; }
     # A storage that has the template already is used without a question, so nothing is downloaded twice.
     if ! given "Storage for the template" --template-storage "$template_storage"; then
@@ -1885,17 +1982,17 @@ ask_questions() {
             log "The template is already downloaded on '$template_storage'."
         fi
     fi
-    given "Storage for the disk" --storage "$storage" || { choose_storage "Storage for the disk of the container" "$(pick_default "$disk_storages" local-lvm)" "$disk_rows"; storage=$answer; }
+    given "Storage for the disk" --storage "$storage" || { choose_storage "Storage for the disk of the container" "$(most_free "$disk_rows")" "$disk_rows"; storage=$answer; }
     given "Disk size in GB" --disk "$disk" || { ask "Disk size in GB" 15 check_disk; disk=$answer; }
     given "CPU cores" --cores "$cores" || { ask "CPU cores" 2 check_cores; cores=$answer; }
-    given "Memory in MB" --memory "$memory" || { ask "Memory in MB" 2048 check_memory; memory=$answer; }
-    given "Swap in MB" --swap "$swap" || { ask "Swap in MB. 0 for none" 1024 check_swap; swap=$answer; }
-    given "Network bridge" --bridge "$bridge" || { table_rows 'Bridge|Address|Used by' "$(bridge_rows)"; choose_table "Network bridge that connects the container" "$(pick_default "$bridges" vmbr0)" "$table_body" "$table_head"; bridge=$answer; }
+    given "Memory in MB" --memory "$memory" || { ask_size "Memory of the container in MB" 2048 check_memory; memory=$answer; }
+    given "Swap in MB" --swap "$swap" || { ask_size "Swap of the container in MB. 0 for none" 1024 check_swap; swap=$answer; }
+    given "Network bridge" --bridge "$bridge" || { busy_start 'Looking at the network bridges...'; table_rows 'Bridge|Address|Used by' "$(bridge_rows)"; busy_stop; choose_table "Network bridge that connects the container" "$(pick_default "$bridges" vmbr0)" "$table_body" "$table_head"; bridge=$answer; }
     given "VLAN" --vlan "$vlan" || { ask_vlan; vlan=$answer; }
     given "IP address" --ip "$ip" || { ask "IP address as <address>/<bits>, or dhcp" dhcp check_ip; ip=$answer; }
     [ "$ip" = dhcp ] || given "Gateway address" --gateway "$gateway" || { ask "Gateway address" '' check_gateway; gateway=$answer; }
-    given "Privileged container" --privileged "${privileged:+yes}" || { ask_yes "Make it a privileged container? Root inside is then root on this host" n; privileged=$answer; }
-    given "Start when Proxmox starts" "$(flag_of start-on-boot "$onboot")" "$(yes_no "$onboot")" || { ask_yes "Start it when Proxmox starts?" y; onboot=$answer; }
+    given "Privileged container" --privileged "${privileged:+yes}" || { ask_yes "Make the container privileged? Root inside is then root on this host" n; privileged=$answer; }
+    given "Start when Proxmox starts" "$(flag_of start-on-boot "$onboot")" "$(yes_no "$onboot")" || { ask_yes "Start the container when Proxmox starts?" y; onboot=$answer; }
     [ -z "$back" ] || return 0
 
     # Setup questions. The scripts to run come before the SSH keys and the settings, which depend on them.
@@ -1964,7 +2061,7 @@ ask_questions() {
     entries=
     [ -n "$key_file" ] || entries="file	The keys in your .pub file, if it is on this host
 "
-    [ -n "$github" ] || entries="${entries}github	$(if [ -n "$github_user" ]; then echo "All keys of github.com/$github_user can log in"; else echo 'All keys of a GitHub profile. Handy if it is yours'; fi)
+    [ -n "$github" ] || entries="${entries}github	$(if [ -n "$github_user" ]; then echo "All keys of 'github.com/$github_user' can log in"; else echo 'All keys of a GitHub profile. Handy if it is yours'; fi)
 "
     [ -n "$url" ] || entries="${entries}url	Keys from a web page. Its owner decides who gets in
 "
@@ -1987,7 +2084,7 @@ ask_questions() {
                             if [ -n "$problem" ]; then
                                 say ERROR "$problem" >&2
                             else
-                                ask_yes "Add these keys of 'github.com/$github'?" n
+                                ask_keys_add
                                 [ "$answer" -eq 1 ] || github='' github_keys=''
                             fi
                         fi ;;
@@ -2005,7 +2102,7 @@ ask_questions() {
     add_febkosq8_ssh_keys=${add_febkosq8_ssh_keys:-0}
     github_user=${github_user:-$github}
     given "Private SSH keys" --add-private-ssh-key "$(printf '%s\n' "$private_keys" | paste -sd , - | sed 's/,/, /g')" || ask_private_keys "$user"
-    private_shown=$(printf '%s\n' "${private_keys:-none}" | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')
+    private_shown=$(printf '%s\n' "${private_keys:-$none_text}" | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')
     [ "$git" -eq 0 ] || given "GPG key" --git-add-private-gpg-key "$gpg_file" || ask_gpg_key
     [ -z "$gpg_id" ] || warn "Anyone with root in the container gets the file of GPG key '$gpg_id'.$(if [ "$gpg_password" = yes ]; then echo ' Its password still protects it.'; else echo ' It has no password, so they can sign as you.'; fi)"
     # On by default, as the owner of this repository chose for these containers. create-user.sh by itself keeps it off.
@@ -2074,6 +2171,8 @@ ask_questions() {
     [ "$pm2" -eq 0 ] || extras="$extras pm2"
     [ "$cloudflared" -eq 0 ] || extras="$extras cloudflared"
     git_as="${git_name:+$git_name <$git_email>}"
+    gpg_shown="$gpg_id, $gpg_name"
+    [ "$gpg_name" != - ] || gpg_shown="$gpg_id, $none_text"
 
     printf '\n'
     printf '  %-16s %s\n' 'Container ID' "$id" 'Host name' "$hostname" 'Template' "$template_storage:vztmpl/$template" \
@@ -2084,7 +2183,7 @@ ask_questions() {
         'Sudo password' "$( [ "$passwordless" -eq 1 ] && echo 'not needed' || echo needed)" \
         'Time zone' "${timezone:-unchanged}" 'SSH port' "${ssh_port:-unchanged}" \
         'Root login' "$root_login" 'Password login' "$password_login"
-    [ -z "$gpg_id" ] || summary_row 'GPG key' "$gpg_id, $gpg_name"
+    [ -z "$gpg_id" ] || summary_row 'GPG key' "$gpg_shown"
     given_rows summary_row
     summary_row 'Skipped steps' "$(note_list "$skip")"
     summary_row Extras "$(note_list "$extras")"

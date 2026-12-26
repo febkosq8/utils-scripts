@@ -1,9 +1,10 @@
 """Pipes a script into dash inside a real terminal, as curl | sh does, and types one answer per question.
 Usage: ptyrun.py SCRIPT OUTPUT_FILE ANSWERS_SEPARATED_BY_| [OPTIONS...]
-A checkbox list is a question too: its answer is the raw keys, and Enter is added as for the others, but not after a $.
+A checkbox list is a question too: its answer is the raw keys, and Enter is added as for the others. No Enter comes after an answer
+that is only a $, or after a $ at the end of the keys for a list, as that goes back at once.
 A \\1 in an answer is a pause of over a second.
-The output ends with TTY SAME when the terminal has the settings it had before the script. It has no status line in it, as that
-comes at any moment. OUTPUT_FILE.raw has everything."""
+The output ends with TTY SAME when the terminal has the settings it had before the script. It has no status line and no
+spinner in it, as those come at any moment. OUTPUT_FILE.raw has everything."""
 import fcntl, os, pty, re, select, signal, struct, sys, termios, time
 script, out, answers, opts = sys.argv[1], sys.argv[2], sys.argv[3].split("|"), sys.argv[4:]
 pid, fd = pty.fork()
@@ -17,7 +18,13 @@ if pid == 0:
            '[ "$a" != "$(look)" ] || echo TTY SAME; exit $rc')
     os.execvp("bash", ["bash", "-c", run, script, *opts])
 # What ubuntu-container.sh writes for its status line: the line itself, the start and the end.
-status = re.compile(rb"\x1b7\x1b\[\d+;1H\x1b\[2K[^\x1b]*\x1b8|\x1bD\x1b7\x1b\[1;\d+r\x1b8\x1b\[A|\x1b7\x1b\[r\x1b8\x1b\[J")
+status = re.compile(rb"\x1b7\x1b\[\d+;1H\x1b\[2K(?:[^\x1b]|\x1b\[[\d;]*m)*\x1b8|\x1bD\x1b7\x1b\[1;\d+r\x1b8\x1b\[A|\x1b7\x1b\[r\x1b8\x1b\[J")
+# What busy_start in questions.sh draws, and how it clears that.
+busy = re.compile(rb"\r\x1b\[K(?:(?:\x1b\[\d+m)?[|/\\-](?:\x1b\[0m)? [^\r\n\x1b]*)?")
+def clean(text):
+    return busy.sub(b"", status.sub(b"", text))
+# A question with a size draws its line again after each key. That is not a new question.
+again = re.compile(rb"\r\x1b\[K(?:\x1b\[\d+m)*==>[^\n]*\n?")
 buf, seen, end = b"", 0, time.time() + 120
 while time.time() < end:
     if not select.select([fd], [], [], 0.5)[0]:
@@ -30,7 +37,7 @@ while time.time() < end:
         break
     buf += data
     # A question ends with ": " and no new line. A half-read line of the start block ends with " : ".
-    new = status.sub(b"", buf[seen:])
+    new = clean(again.sub(b"", buf[seen:]))
     last = new.split(b"\n")[-1]
     asked = last.endswith(b": ") and not last.endswith(b" : ") and not last.startswith(b"[")
     # A list has its title, and then its keys below the rows. A redraw has no title, so it is not a new question.
@@ -41,16 +48,19 @@ while time.time() < end:
             break
         seen = len(buf)
         answer = answers.pop(0)
-        # In a list with arrow keys, $ goes back at once. An Enter would then answer the question before.
-        answer += "" if answer.endswith("$") and not asked else "\n"
+        answer += "" if answer == "$" or answer.endswith("$") and not asked else "\n"
         for number, part in enumerate(answer.split("\1")):
-            time.sleep(1.3 if number else 0)
+            # A Ctrl-C drops what was not read yet, so this reads during the pause.
+            pause = time.time() + (1.3 if number else 0)
+            while time.time() < pause:
+                if select.select([fd], [], [], 0.05)[0]:
+                    buf += os.read(fd, 4096)
             os.write(fd, part.encode())
 else:
     os.kill(pid, 9)
     buf += b"\nTIMEOUT\n"
 open(out + ".raw", "wb").write(buf)
-open(out, "wb").write(status.sub(b"", buf))
+open(out, "wb").write(clean(buf))
 os.close(fd)  # Without this, macOS can wait forever for unread output.
 ended = os.waitpid(pid, 0)[1]
 if answers and answers != [""]:
