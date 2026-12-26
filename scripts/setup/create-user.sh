@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.0'
+version='1.7.1'
 title='User setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates a sudo user and gives it SSH keys. An existing user is kept and updated.'
@@ -467,7 +467,8 @@ main() {
             passwd "$user" </dev/tty || passwd "$user" </dev/tty || passwd "$user" </dev/tty ||
                 warn "User '$user' still has no password, so sudo will not work yet. Run: sudo passwd $user"
         else
-            warn "User '$user' has no password, so sudo will not work yet. Run: sudo passwd $user"
+            # The to-do list of ubuntu-container.sh has this too.
+            warn_alone "User '$user' has no password, so sudo will not work yet. Run: sudo passwd $user"
         fi
     fi
 
@@ -480,7 +481,7 @@ main() {
         ' '|*" $user "*) ;;
         *) warn "SSH does not let '$user' log in yet. Run harden-ssh.sh again, and choose '$user' too." ;;
     esac
-    warn "Log in as '$user' from a new terminal before you remove any other user."
+    warn_alone "Log in as '$user' from a new terminal before you remove any other user."
 }
 
 main "$@"

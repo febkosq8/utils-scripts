@@ -2,7 +2,7 @@
 # Log lines, errors, run time and the state file. Also two helpers that keep files and firewall rules clean.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.7.0
+# Version: 1.8.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Lines look like [25-Dec-2026 17:05:04 UTC] [LEVEL] [script] message, with [core] for the shared parts. The loader block in
@@ -32,8 +32,14 @@ verbose=0
 # How a person sees an empty value, without quotes around it. Only for printing, never in a command or an option.
 none_text='<none>'
 # The scripts run on a host and in its containers, so this says which one is meant: this machine ('name').
-this_machine=$(uname -n | tr -cd 'A-Za-z0-9._-')
-this_machine="this machine${this_machine:+ ('$this_machine')}"
+host_name=$(uname -n | tr -cd 'A-Za-z0-9._-')
+this_machine="this machine${host_name:+ ('$host_name')}"
+# For what runs on a Proxmox host and not in a container: host 'name', with the short name that its prompt shows.
+this_host='this host'
+[ -z "$host_name" ] || this_host="host '${host_name%%.*}'"
+# The text of this file, for the to-do script that ubuntu-container.sh makes. That script has it inside, and then there is no load_dir.
+common_text=
+[ -z "${load_dir:-}" ] || common_text=$(cat "$load_dir/common.sh")
 
 # The colors, all empty when there is no color. That is without a terminal, in a simple one, and with NO_COLOR, see
 # https://no-color.org. A script on Proxmox sets FEBKOSQ8_COLOR for the scripts it runs in a container, as they have no
@@ -85,6 +91,31 @@ success() {
 
 warn() {
     say WARN "$*"
+}
+
+# A warning for someone who is logged in to this machine, such as to keep the session open. ubuntu-container.sh sets FEBKOSQ8_STEP
+# for the scripts it runs in a new container, where nobody is logged in. In every other run the warning shows.
+warn_alone() {
+    [ "${FEBKOSQ8_STEP:-}" = 1 ] || warn "$*"
+}
+
+# A block stands out from the log lines, for a result or for what the user must do. It has no time or level, and no signs at the
+# sides, so a command in it can be copied. Usage: block_start COLOR TITLE, then block_command and lines of text, then block_end.
+# When the user must run something, the title says so, the command comes first, and then what it does.
+block_start() {
+    block_color=$color_bold$1 block_title="=== $2 ==="
+    [ "$line_before" = empty_line ] || printf '\n'
+    printf '%s%s%s\n' "$block_color" "$block_title" "$color_off"
+}
+
+# Usage: block_command COMMAND. Shows a command to copy. It can be several lines.
+block_command() {
+    printf '\n%s%s%s\n\n' "$color_bold$color_cyan" "$1" "$color_off"
+}
+
+block_end() {
+    printf '%s%s%s\n\n' "$block_color" "$(printf '%s\n' "$block_title" | sed 's/./=/g')" "$color_off"
+    line_before=empty_line
 }
 
 debug() {
@@ -410,6 +441,11 @@ state_stop() {
 state_flush() {
     [ "$state_copying" -eq 1 ] || return 0
     state_stop
+    state_resume
+}
+
+# Copies again after state_stop.
+state_resume() {
     if state_tmp=$(mktemp -d) && mkfifo "$state_tmp/out" "$state_tmp/err"; then
         state_copy
     else

@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.0'
+version='1.5.1'
 title='Shell profile setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Adds Febkosq8'\''s shell settings to a marked block in the current user'\''s .bashrc, and to .zshrc when asked.'
@@ -161,7 +161,7 @@ main() {
         run sudo usermod -s "$(command -v zsh)" "$(id -un)"
         success "zsh is now your default shell."
     fi
-    warn "Log out and in again to use the new settings."
+    warn_alone "Log out and in again to use the new settings."
 }
 
 main "$@"

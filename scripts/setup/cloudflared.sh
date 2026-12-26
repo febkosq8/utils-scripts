@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.1'
+version='1.4.2'
 title='Cloudflare Tunnel setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs cloudflared, the Cloudflare Tunnel program. It does not create or start a tunnel.'
@@ -114,7 +114,8 @@ main() {
         run pacman -S --needed --noconfirm cloudflared </dev/null
     fi
     success "Installed: $(cloudflared --version)"
-    warn "To sign in, run: cloudflared tunnel login"
+    # The end of ubuntu-container.sh shows this too.
+    warn_alone "To sign in, run: cloudflared tunnel login"
 }
 
 main "$@"

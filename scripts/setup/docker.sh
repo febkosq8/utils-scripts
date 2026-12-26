@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.0'
+version='1.6.1'
 title='Docker setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Docker, starts it, and can let a user run it without sudo.'
@@ -135,7 +135,8 @@ main() {
 
     if [ -n "$user" ]; then
         run usermod -aG docker "$user"
-        warn "User '$user' can use Docker without sudo after logging in again. This gives them the same power as root."
+        warn "User '$user' can use Docker without sudo. This gives them the same power as root."
+        warn_alone "It works after '$user' logs in again."
     fi
     success "Installed: $(docker --version)"
 }

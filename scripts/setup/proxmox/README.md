@@ -195,7 +195,7 @@ The steps run in this order. Each one is the normal setup script. The ones that 
 | 15 | [Automatic updates](../README.md#automatic-updates) | Unless skipped | Late, so its `apt` runs do not get in the way |
 | 16 | Full update, as `aup` does it | Always | Last, so everything the steps installed is up to date |
 
-The setup does not restart the container. If the full update needs a restart, the end shows the line for it: `pct reboot <containerId>`.
+The setup does not restart the container. If the full update needs a restart, that is the first item of [what is left to do](#what-is-left-to-do).
 
 Harden SSH turns off root logins and password logins, unless you use `--ssh-allow-root-login` or `--ssh-allow-password-login`.
 
@@ -210,13 +210,14 @@ To open a shell in the container from the host, run `pct enter <containerId>`.
 
 ### What is left to do
 
-After you confirm, the script never waits for you. What only you can do comes at the end, as a to-do list with one line to copy and run on the host:
+After you confirm, the script never waits for you. What is left comes at the end, in a colored block with one line to copy and run on the host. That line does these, one after the other, and leaves out what is not needed:
 
+- Restart the container, when the full update needs it, and wait until it has network again.
 - Sign in to Tailscale, with `--tailscale`. Shared networks and an exit node also need your approval in its admin console.
 - Choose the user's password, with `--no-passwordless-sudo` or `--ssh-allow-password-login`.
 - Choose root's password, with `--ssh-allow-root-login` and `--ssh-allow-password-login`.
 
 > [!TIP]
-> That line runs a small script, `to-do-<containerId>.sh`, in root's `~/.local/state/febkosq8-utils-scripts`. You can run it later or again: it does only what is left, and removes itself when all is done. It holds no password, key or sign-in link.
+> That line runs a small script, `to-do-<containerId>.sh`, in root's `~/.local/state/febkosq8-utils-scripts`. You can run it later or again: it does only what is left, and removes itself when all is done. It holds no password, key or sign-in link. It shows each command before it runs, and keeps a state file like the other scripts, without what you type and without the sign-in link.
 
 It is in your `--state-dir` instead if only root can change that folder. With `--no-state-file` there is no such script, and the list shows plain commands.

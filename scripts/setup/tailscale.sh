@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.1'
+version='1.6.2'
 title='Tailscale setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Tailscale, signs in and turns on automatic updates. It can also share networks or act as an exit node.'
@@ -209,11 +209,11 @@ main() {
         run sysctl -p /etc/sysctl.d/99-tailscale.conf
         [ -z "$routes" ] || apply "--advertise-routes=$routes" "Shared networks: $routes"
         [ "$exit_node" -eq 0 ] || apply --advertise-exit-node=true "This device is offered as an exit node."
-        warn "Approve this in the Tailscale admin console${later_settings:+ after you sign in}: https://login.tailscale.com/admin/machines"
+        warn_alone "Approve this in the Tailscale admin console${later_settings:+ after you sign in}: https://login.tailscale.com/admin/machines"
     fi
     if [ "$later" -eq 1 ]; then
-        # Automatic updates go last, as they are not available everywhere.
-        warn "This device is not signed in to Tailscale yet. To do that later, run on this device: sudo sh -c 'tailscale up && tailscale set --accept-dns=true$later_settings && tailscale set --auto-update=true'"
+        # Automatic updates go last, as they are not available everywhere. The to-do list of ubuntu-container.sh has this too.
+        warn_alone "This device is not signed in to Tailscale yet. To do that later, run on this device: sudo sh -c 'tailscale up && tailscale set --accept-dns=true$later_settings && tailscale set --auto-update=true'"
     else
         warn "Run firewall.sh next, so SSH also works over Tailscale."
     fi

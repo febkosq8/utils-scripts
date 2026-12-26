@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.0'
+version='1.6.1'
 title='SSH hardening'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Moves SSH to a chosen port and lets only chosen users log in, by default only with a key. Undoes itself if SSH does not come back.'
@@ -440,9 +440,9 @@ main() {
         success "SSH uses port '$port' and accepts keys only."
     fi
     if [ "$port_before" != "$port" ] && { command -v ufw || command -v fail2ban-client; } >/dev/null 2>&1; then
-        warn "The SSH port changed. If you use firewall.sh or fail2ban.sh, run them again."
+        warn_alone "The SSH port changed. If you use firewall.sh or fail2ban.sh, run them again."
     fi
-    warn "Keep this session open. Test from a new terminal: ssh -p $port ${users##* }@<address>"
+    warn_alone "Keep this session open. Test from a new terminal: ssh -p $port ${users##* }@<address>"
 }
 
 main "$@"

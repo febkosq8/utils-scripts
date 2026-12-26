@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.10.0'
+version='1.11.0'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
@@ -1049,13 +1049,19 @@ stage_end() {
     stage_name=
 }
 
+# Usage: step_name NAME. Sets $step, and $step_shown for text: the same name with a capital first letter.
+step_name() {
+    step=$1
+    step_shown=$(printf '%.1s' "$step" | tr '[:lower:]' '[:upper:]')${step#?}
+}
+
 # Usage: stage_step NAME [HOW]. Call it at the start of each step.
 stage_step() {
-    step=$1
+    step_name "$1"
     stage_at=$((stage_at + 1))
-    stage_where "step $stage_at of $stage_steps: $step"
+    stage_where "step $stage_at of $stage_steps: $step_shown"
     status_start
-    stage_say "$(log "Step $stage_at of $stage_steps: $step${2:-}. Total time: $(took "$state_t0").")"
+    stage_say "$(log "Step $stage_at of $stage_steps: $step_shown${2:-}. Total time: $(took "$state_t0").")"
 }
 
 # Usage: stage_say TEXT. Shows where the run is. The status line shows that too, so with it TEXT only goes to the state file.
@@ -1139,7 +1145,7 @@ status_text() {
     status_left=" Stage $stage_number of $stage_count: $stage_name" status_step=
     status_time=" ($(took "$stage_t0"))"
     status_total=" | Total $(took "$state_t0")"
-    [ "$stage_at" -eq 0 ] || status_step=" | Step $stage_at of $stage_steps: $step"
+    [ "$stage_at" -eq 0 ] || status_step=" | Step $stage_at of $stage_steps: $step_shown"
     status_room=$((status_cols - 1 - ${#status_time} - ${#status_total}))
     status_left=$(printf "%.${status_room}s" "$status_left")
     status_room=$((status_room - ${#status_left}))
@@ -1162,7 +1168,7 @@ count_kept() {
 
 # Usage: step_failed DIR. DIR is the folder in the container where the step keeps its state file.
 step_failed() {
-    step_error="'$step' failed after '$(took "$step_t0")'."
+    step_error="'$step_shown' failed after '$(took "$step_t0")'."
     # Only a file written since the step started is from this run. A step that failed in the download has none.
     step_file=$(in_container find "$1" -name "$step-*_UTC.log" -newermt "@$step_t0" 2>/dev/null | head -n 1)
     if [ -n "$step_file" ]; then
@@ -1178,9 +1184,11 @@ setup_stopped() {
     write_note stopped
     # Errors take another way to the screen, so this keeps the lines in order.
     state_flush
-    warn "Container '$id' is still there, but its setup is not finished. To remove it with everything in it, copy the next line and run it on this host:"
+    block_start "$color_yellow" "Run this on $this_host to remove the unfinished container '$id'"
     # Without --force, Proxmox refuses to remove a running container.
-    printf '\n%s\n\n' "${todo_sudo}pct destroy $id --force"
+    block_command "${todo_sudo}pct destroy $id --force"
+    printf '%s\n' "The setup stopped, but the container is still there. This removes it with everything in it."
+    block_end
 }
 
 # Usage: show_step USER SCRIPT ARGS... Shows how a step starts. The step itself shows the commands that it runs.
@@ -1191,12 +1199,12 @@ show_step() {
 }
 
 # What the shell in the container does for a step: VERSIONS URL ARGS... It downloads the script, adds its name and version to the
-# file VERSIONS for the note, and runs it.
+# file VERSIONS for the note, and runs it. FEBKOSQ8_STEP turns off warn_alone of common.sh.
 # shellcheck disable=SC2016 # The container's shell expands these.
 step_run='f=$(mktemp) || exit 1
 curl -fsSL "$2" -o "$f" || { rm -f "$f"; echo "Could not download $2" >&2; exit 1; }
 { printf "%s %s\n" "${2##*/}" "$(sed -n "s/^version=.\([0-9.]*\).\$/\1/p" "$f")" >>"$1"; } 2>/dev/null || :
-trap : INT; shift 2; sh "$f" "$@"; rc=$?; rm -f "$f"; exit $rc'
+trap : INT; shift 2; FEBKOSQ8_STEP=1 sh "$f" "$@"; rc=$?; rm -f "$f"; exit $rc'
 
 # Usage: versions_read. Takes the versions that the steps left in the container, for the note, and removes those files.
 versions_read() {
@@ -1232,7 +1240,7 @@ root_step() {
     steps_run="$steps_run ${script##*/}"
     in_container sh -c "$step_run" sh "/root/$versions_name" "$base_url/$script" "$@" ||
         step_failed "${state_given_dir:-$root_state}"
-    success "'$step' finished in '$(took "$step_t0")'."
+    success "'$step_shown' finished in '$(took "$step_t0")'."
     steps_done="$steps_done $step"
 }
 
@@ -1252,7 +1260,7 @@ user_step() {
         temp_sudo_added=1
         # shellcheck disable=SC2016 # The container's shell expands these.
         run_in_container sh -c 'printf "%s ALL=(ALL:ALL) NOPASSWD: ALL\n" "$1" > "$2" && chmod 440 "$2"' sh "$user" "$temp_sudo" ||
-            fail "Could not let '$user' use sudo for '$step'."
+            fail "Could not let '$user' use sudo for '$step_shown'."
     fi
     show_step "$user" "$script" "$@"
     steps_run="$steps_run ${script##*/}"
@@ -1261,7 +1269,7 @@ user_step() {
 '"$step_run" sh "$user_home/$versions_name" "$base_url/$script" "$@" ||
         step_failed "$user_state"
     cleanup
-    success "'$step' finished in '$(took "$step_t0")'."
+    success "'$step_shown' finished in '$(took "$step_t0")'."
     steps_done="$steps_done $step"
 }
 
@@ -1280,11 +1288,12 @@ full_update() {
         sleep 20
     done
 done'; then
-        success "'$step' finished in '$(took "$step_t0")'."
+        success "'$step_shown' finished in '$(took "$step_t0")'."
         steps_done="$steps_done $step"
     else
-        # The setup itself is done, so this does not stop the run.
-        warn "Could not update every package in container '$id'. To do that later, run inside it: sudo apt update && sudo apt full-upgrade"
+        # The setup itself is done, so this does not stop the run. The end says how to do it later.
+        update_failed=1
+        warn "Could not update every package in container '$id'."
     fi
 }
 
@@ -1463,7 +1472,7 @@ note_text() {
     note_status=
     case $1 in
         running) note_status='<i class="fa fa-clock-o warning"></i> Setup is running' ;;
-        stopped) note_status="<i class=\"fa fa-times-circle critical\"></i> Setup stopped at $step" ;;
+        stopped) note_status="<i class=\"fa fa-times-circle critical\"></i> Setup stopped at $step_shown" ;;
     esac
     # harden-ssh sets the port, so without it SSH stays on 22.
     note_port=22
@@ -1539,7 +1548,8 @@ write_note() {
         warn "Could not write the note of container '$id'."
 }
 
-# Usage: todo_add ITEM TEXT COMMAND. Adds something that only the user can do. COMMAND does it without the to-do script.
+# Usage: todo_add ITEM TEXT COMMAND. Adds something that only the user can do. TEXT says what the to-do script does for it, after
+# "It will:". COMMAND does it without that script.
 todo_add() {
     todo_count=$((todo_count + 1))
     todo_items="$todo_items${todo_items:+ }$1"
@@ -1568,7 +1578,8 @@ todo_path() {
     todo_run="${todo_sudo}sh $(shell_quote "$todo_file")"
 }
 
-# Prints the to-do script. It needs nothing else, and has no password, key or sign-in link in it.
+# Prints the to-do script. It has common.sh inside, so it needs nothing else and works offline. It has no password, key or sign-in
+# link in it.
 todo_script() {
     cat <<EOF
 #!/bin/sh
@@ -1581,90 +1592,182 @@ hostname=$(shell_quote "$hostname")
 items=$(shell_quote "$todo_items")
 file=$(shell_quote "$todo_file")
 again=$(shell_quote "$todo_run")
+state_dir_wanted=$(shell_quote "$state_given_dir")
 tailscale_routes=$(shell_quote "$routes")
 tailscale_exit_node=${exit_node:-0}
 tailscale_accept_routes=${accept_routes:-0}
+
+# For the part from common.sh.
+state_script=to-do-$id
+version=$version
+repo=$repo
+title=$(shell_quote "To-do list for container $id ($hostname)")
+desc='Does what is left after the setup, such as a restart, a sign-in or a password.'
+usage=to-do-$id.sh
+shared_files=$(shell_quote "${shared_files%%,*}")
+load_lines=
 EOF
     cat <<'EOF'
-
-# Usage: tell LEVEL TEXT.
-tell() {
-    printf '[%s] [%s] [to-do] %s\n' "$(LC_ALL=C date -u '+%d-%b-%Y %H:%M:%S UTC')" "$1" "$2"
+load_t0=$(date +%s)
+utc_time() {
+    LC_ALL=C date -u '+%d-%b-%Y %H:%M:%S UTC'
 }
 
-stop() {
-    tell ERROR "$1 Nothing was done." >&2
-    exit 1
+EOF
+    printf '%s\n' "$common_text"
+    cat <<'EOF'
+
+# Usage: ask_user TITLE TEXT. Says what to do right now.
+ask_user() {
+    block_start "$color_yellow" "$1"
+    printf '%s\n' "$2"
+    block_end
+}
+
+# Usage: on_terminal COMMAND... Runs a command that the user works with. It gets the terminal itself, so what it prints and what
+# the user types is not in the state file.
+on_terminal() {
+    was_copying=$state_copying
+    state_stop
+    "$@"
+    on_code=$?
+    [ "$was_copying" -eq 0 ] || state_resume
+    return "$on_code"
 }
 
 # Usage: item_text ITEM.
 item_text() {
     case $1 in
+        restart) echo 'Container restart' ;;
         tailscale) echo 'Tailscale sign-in' ;;
-        password:*) echo "password of '${1#password:}'" ;;
+        password:*) echo "Password of '${1#password:}'" ;;
     esac
 }
 
+# Restarts the container, if it still needs that, and waits until it has network again.
+do_restart() {
+    # Else a container that cannot be reached would look like one that needs no restart.
+    pct exec "$id" -- true </dev/null || return 1
+    show_read pct exec "$id" -- test -f /var/run/reboot-required
+    if ! pct exec "$id" -- test -f /var/run/reboot-required </dev/null; then
+        log "Container '$id' no longer needs a restart."
+        return 0
+    fi
+    run pct reboot "$id" </dev/null || return 1
+    log "Waiting until container '$id' answers and has network again. This can take up to '2m 0s'."
+    restart_t0=$(date +%s)
+    # The file is gone after the restart, so this never takes the container from before it for the new one.
+    until ! pct exec "$id" -- test -f /var/run/reboot-required </dev/null >/dev/null 2>&1 &&
+        pct exec "$id" -- getent hosts raw.githubusercontent.com </dev/null >/dev/null 2>&1; do
+        [ "$ctrl_c" -eq 0 ] || return 1
+        if [ $(($(date +%s) - restart_t0)) -ge 120 ]; then
+            state_flush
+            say ERROR "Container '$id' has no working network '$(took "$restart_t0")' after the restart. Its state: '$(pct status "$id" 2>&1)'." >&2
+            state_flush
+            return 1
+        fi
+        sleep 2
+    done
+    success "Container '$id' is back after '$(took "$restart_t0")'."
+}
+
 do_tailscale() {
+    show_read pct exec "$id" -- tailscale status
     if pct exec "$id" -- tailscale status </dev/null >/dev/null 2>&1; then
-        tell INFO "Already signed in."
+        log "Already signed in."
     else
-        tell INFO "Open the link below to sign in."
-        pct exec "$id" -- tailscale up || return 1
+        show_command pct exec "$id" -- tailscale up
+        ask_user "Do this now: sign in to Tailscale" "Open the link below in your browser and sign in. After that, this goes on by itself."
+        on_terminal pct exec "$id" -- tailscale up || return 1
     fi
     # Only now, as the first "tailscale up" puts every setting back to its default.
-    pct exec "$id" -- tailscale set --accept-dns=true </dev/null || return 1
-    [ "$tailscale_accept_routes" -eq 0 ] || pct exec "$id" -- tailscale set --accept-routes=true </dev/null || return 1
-    [ -z "$tailscale_routes" ] || pct exec "$id" -- tailscale set --advertise-routes="$tailscale_routes" </dev/null || return 1
-    [ "$tailscale_exit_node" -eq 0 ] || pct exec "$id" -- tailscale set --advertise-exit-node=true </dev/null || return 1
-    [ -z "$tailscale_routes" ] && [ "$tailscale_exit_node" -eq 0 ] ||
-        tell WARN "Approve the shared networks or the exit node in the Tailscale admin console: https://login.tailscale.com/admin/machines"
-    pct exec "$id" -- tailscale set --auto-update=true </dev/null || tell WARN "Automatic updates are not available here. Continuing."
+    run pct exec "$id" -- tailscale set --accept-dns=true </dev/null || return 1
+    [ "$tailscale_accept_routes" -eq 0 ] || run pct exec "$id" -- tailscale set --accept-routes=true </dev/null || return 1
+    [ -z "$tailscale_routes" ] || run pct exec "$id" -- tailscale set --advertise-routes="$tailscale_routes" </dev/null || return 1
+    [ "$tailscale_exit_node" -eq 0 ] || run pct exec "$id" -- tailscale set --advertise-exit-node=true </dev/null || return 1
+    [ -z "$tailscale_routes" ] && [ "$tailscale_exit_node" -eq 0 ] || approve=1
+    run pct exec "$id" -- tailscale set --auto-update=true </dev/null || warn "Automatic updates are not available here. Continuing."
 }
 
 # Usage: do_password USER.
 do_password() {
+    show_read pct exec "$id" -- passwd -S "$1"
     if pct exec "$id" -- passwd -S "$1" </dev/null 2>/dev/null | awk '$2 ~ /^PS?$/ { found = 1 } END { exit !found }'; then
-        tell INFO "'$1' already has a password."
+        log "'$1' already has a password."
     else
-        tell INFO "Type a new password for '$1'."
-        pct exec "$id" -- passwd "$1"
+        show_command pct exec "$id" -- passwd "$1"
+        ask_user "Do this now: choose a password for '$1'" "Type a new password for '$1' in container '$id', two times. You do not see it while you type."
+        on_terminal pct exec "$id" -- passwd "$1"
     fi
 }
 
+# Usage: stop TEXT. For a problem before the first item.
+stop() {
+    fail "$1 Nothing was done."
+}
+
+if [ -n "$state_dir_wanted" ]; then state_start --state-dir "$state_dir_wanted"; else state_start; fi
 [ "$(id -u)" -eq 0 ] || stop "Run this as root on the Proxmox host."
-command -v pct >/dev/null 2>&1 || stop "This is not a Proxmox host."
-config=$(pct config "$id" 2>/dev/null) || stop "There is no container '$id' on this host. If you removed it, you can delete '$file' too."
+command -v pct >/dev/null 2>&1 || stop "There is no Proxmox on $this_machine."
+config=$(pct config "$id" 2>/dev/null) || stop "There is no container '$id' on $this_host. If you removed it, you can delete '$file' too."
 name=$(printf '%s\n' "$config" | sed -n 's/^hostname: //p' | head -n 1)
 [ "$name" = "$hostname" ] || stop "Container '$id' is now called '$name', not '$hostname', so '$file' is not for it. You can delete that file."
-[ "$(pct status "$id" 2>/dev/null)" = 'status: running' ] || stop "Container '$id' is not running. Start it with: pct start $id"
+log "This script runs on $this_host. Its 'pct exec' commands run inside container '$id' ('$hostname')."
+if [ "$(pct status "$id" 2>/dev/null)" != 'status: running' ]; then
+    block_start "$color_yellow" "Run these lines one by one on $this_host to start container '$id' first"
+    block_command "${again%%sh *}pct start $id
+$again"
+    printf '%s\n' "The container is not running, so nothing was done. The first line starts it, the second one runs this script again."
+    block_end
+    exit 1
+fi
 
 # Ctrl-C stops the item it is on, and then the next one starts.
-trap : INT
-count=0 at=0 left=
+trap 'ctrl_c=1' INT
+count=0 at=0 left='' approve=0 restart_failed=0
 for item in $items; do count=$((count + 1)); done
 for item in $items; do
-    at=$((at + 1))
+    at=$((at + 1)) ctrl_c=0 item_code=0
     text=$(item_text "$item")
-    tell INFO "$at of $count: $text."
-    case $item in
-        tailscale) do_tailscale ;;
-        password:*) do_password "${item#password:}" ;;
-    esac
-    # shellcheck disable=SC2181 # The result of the item above.
-    if [ $? -eq 0 ]; then
-        tell SUCCESS "Done: $text."
+    [ "$line_before" = empty_line ] || printf '\n'
+    printf '%s=== To do %s of %s: %s ===%s\n' "$color_bold" "$at" "$count" "$text" "$color_off"
+    if [ "$restart_failed" -eq 1 ]; then
+        # Without a working container, this can only fail too.
+        item_code=1
+    elif [ "$item" = restart ]; then
+        do_restart || item_code=1 restart_failed=1
     else
-        tell WARN "Not done: $text."
+        log "Connecting to container '$id' ('$hostname')."
+        case $item in
+            tailscale) do_tailscale ;;
+            password:*) do_password "${item#password:}" ;;
+        esac || item_code=1
+        log "Back on $this_host."
+    fi
+    if [ "$item_code" -eq 0 ]; then
+        success "Done: $text."
+    else
+        warn "Not done: $text."
         left="$left${left:+, }$text"
     fi
 done
+if [ "$approve" -eq 1 ]; then
+    block_start "$color_yellow" 'Open this in your browser to approve what the container shares'
+    block_command 'https://login.tailscale.com/admin/machines'
+    printf '%s\n' "This is the Tailscale admin console. The shared networks or the exit node of container '$id' work only after you approve them there."
+    block_end
+fi
 if [ -n "$left" ]; then
-    tell WARN "Still left: $left. To go on, run: $again"
+    block_start "$color_yellow" "Run this on $this_host to finish what is left"
+    block_command "$again"
+    printf 'Still left: %s\n' "$left"
+    block_end
     exit 1
 fi
-rm -f -- "$file"
-tell SUCCESS "All done. This file is no longer needed, so it was removed."
+run rm -f "$file"
+block_start "$color_green" "All is done for container '$id'"
+printf '%s\n' "The to-do script is no longer needed, so it was removed from $this_host."
+block_end
 EOF
 }
 
@@ -1677,17 +1780,44 @@ todo_write() {
     return 1
 }
 
-# Shows what is left to do, and one line that does it. Without the to-do script, it shows a command for each item.
+# Fills the to-do list with what only the user can do. A restart comes first.
+todo_fill() {
+    todo_count=0 todo_items='' todo_list='' todo_commands=''
+    [ "$restart_needed" -eq 0 ] || todo_add restart "Restart container '$id', to finish the updates" "pct reboot $id"
+    approve=
+    [ -z "$routes$exit_node" ] || approve='. After that, you approve the shared networks or the exit node in its admin console'
+    # The ranges have no character that a shell would change.
+    [ "$tailscale" -eq 0 ] || todo_add tailscale "Sign you in to Tailscale. You get a link to open$approve" \
+        "pct exec $id -- sh -c 'tailscale up && tailscale set --accept-dns=true${accept_routes:+ --accept-routes=true}${routes:+ --advertise-routes=$routes}${exit_node:+ --advertise-exit-node=true} && tailscale set --auto-update=true'"
+    needs=
+    [ "$passwordless" -eq 1 ] || needs=sudo
+    [ "$allow_password" -eq 0 ] || needs="${needs:+$needs and }password logins"
+    [ -z "$needs" ] || todo_add "password:$user" "Ask you for a new password for '$user'. It is needed for '$needs'" "pct exec $id -- passwd $user"
+    [ "$allow_root$allow_password" != 11 ] || todo_add password:root "Ask you for a new password for root. It is needed for root logins with a password" "pct exec $id -- passwd root"
+}
+
+# Shows the one line that does what is left, and then what it does. Without the to-do script, it shows a command for each item.
 todo_show() {
-    log "Left to do for container '$id':"
-    printf '%s' "$todo_list"
     if [ "$todo_made" -eq 1 ]; then
-        log "To do this now, copy the next line and run it on this host:"
-        printf '\n%s\n\n' "$todo_run"
+        block_start "$color_yellow" "Run this on $this_host to finish the setup"
+        block_command "$todo_run"
+        printf 'It will:\n%s' "$todo_list"
     else
-        log "To do this now, copy these lines one by one and run them on this host:"
-        printf '\n%s\n' "$todo_commands"
+        block_start "$color_yellow" "Run these lines one by one on $this_host to finish the setup"
+        block_command "${todo_commands%?}"
+        printf 'They will:\n%s' "$todo_list"
     fi
+    block_end
+}
+
+# Usage: left_inside PATH TEXT. Says how to remove a temporary PATH from the container when the script could not.
+left_inside() {
+    # Errors take another way to the screen, so this keeps the lines in order.
+    state_flush
+    block_start "$color_yellow" "Run this on $this_host to remove a temporary file from container '$id'"
+    block_command "${todo_sudo}pct exec $id -- rm -rf $1"
+    printf '%s\n' "The setup could not remove '$1' itself. $2"
+    block_end
 }
 
 # Removes the temporary sudo rule and the copies of the private keys and the GPG key. If that fails, the next call tries again. The last one is on exit.
@@ -1696,21 +1826,21 @@ cleanup() {
         if run_in_container rm -rf "$temp_key_dir"; then
             temp_key_added=0
         else
-            warn "Could not remove '$temp_key_dir' inside container '$id'. It has private SSH keys, so remove it yourself."
+            left_inside "$temp_key_dir" 'It has private SSH keys.'
         fi
     fi
     if [ "$temp_gpg_added" -eq 1 ]; then
         if run_in_container rm -rf "$temp_gpg_dir"; then
             temp_gpg_added=0
         else
-            warn "Could not remove '$temp_gpg_dir' inside container '$id'. It has the GPG key, so remove it yourself."
+            left_inside "$temp_gpg_dir" 'It has the GPG key.'
         fi
     fi
     [ "$temp_sudo_added" -eq 1 ] || return 0
     if run_in_container rm -f "$temp_sudo"; then
         temp_sudo_added=0
     else
-        warn "Could not remove '$temp_sudo' inside container '$id'. Remove it yourself."
+        left_inside "$temp_sudo" "It lets '$user' use sudo without a password."
     fi
 }
 
@@ -2238,7 +2368,7 @@ create_container() {
         set -- "$@" --ssh-public-keys "$work_dir/keys"
     fi
     # Stopped at this point, Proxmox can have made the container already, or a part of it.
-    state_left="Container '$id' may be there already. To check, run on this host: pct config $id"
+    state_left="Container '$id' may be there already. To check, run on $this_host: pct config $id"
     # With a umask of 077, Proxmox makes the container's /etc unreadable to its network service.
     (umask 022 && run "$@") || fail "Proxmox did not create the container."
     todo_path
@@ -2292,8 +2422,8 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
     [ "$passwordless" -eq 0 ] || set -- "$@" --passwordless-sudo
     if [ -n "$private_keys" ]; then
         # Only root can enter the folder, so no one else can read a key while Proxmox writes it.
-        step='private key copy'
-        stage_where "$step"
+        step_name 'private key copy'
+        stage_where "$step_shown"
         temp_key_added=1
         run_in_container mkdir -m 700 "$temp_key_dir" || fail "Could not make a folder for the private SSH keys in container '$id'."
         for key_part in "$work_dir"/private/id_*; do
@@ -2315,8 +2445,8 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
         [ "$github_ssh" -eq 0 ] || set -- "$@" --git-use-github-ssh
         if [ -n "$gpg_id" ]; then
             # The folder belongs to root until the key is in it, so the user cannot send the key somewhere else.
-            step='GPG key copy'
-            stage_where "$step"
+            step_name 'GPG key copy'
+            stage_where "$step_shown"
             temp_gpg_added=1
             run_in_container mkdir -m 700 "$temp_gpg_dir" &&
                 run pct push "$id" "$gpg_dir/key" "$temp_gpg_dir/key" --perms 0600 &&
@@ -2367,17 +2497,8 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
     [ "$cloudflared" -eq 0 ] || root_step cloudflared.sh
 
     # What only the user can do is left for the to-do script, so the run never waits for it.
-    todo_count=0 todo_items='' todo_list='' todo_commands='' todo_made=0
-    approve=
-    [ -z "$routes$exit_node" ] || approve=' Then approve the shared networks or the exit node in its admin console.'
-    # The ranges have no character that a shell would change.
-    [ "$tailscale" -eq 0 ] || todo_add tailscale "Sign in to Tailscale. You get a link to open.$approve" \
-        "pct exec $id -- sh -c 'tailscale up && tailscale set --accept-dns=true${accept_routes:+ --accept-routes=true}${routes:+ --advertise-routes=$routes}${exit_node:+ --advertise-exit-node=true} && tailscale set --auto-update=true'"
-    needs=
-    [ "$passwordless" -eq 1 ] || needs=sudo
-    [ "$allow_password" -eq 0 ] || needs="${needs:+$needs and }password logins"
-    [ -z "$needs" ] || todo_add "password:$user" "Choose a password for '$user'. It is needed for '$needs'." "pct exec $id -- passwd $user"
-    [ "$allow_root$allow_password" != 11 ] || todo_add password:root "Choose a password for root. It is needed for root logins with a password." "pct exec $id -- passwd root"
+    todo_made=0 restart_needed=0 update_failed=0
+    todo_fill
     todo_step=0
     [ "$todo_count" -eq 0 ] || [ "$state_off" -eq 1 ] || todo_step=1
 
@@ -2387,6 +2508,12 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
     skipped auto-updates || root_step auto-updates.sh --defaults ${reboot_at:+--auto-updates-reboot-at "$reboot_at"} \
         ${reboot_after:+--auto-updates-reboot-after "$reboot_after"} ${no_reboot:+--auto-updates-no-reboot}
     full_update
+    # Only the update shows if a restart is needed. When that is all there is to do, the stage gets one step more.
+    if in_container test -f /var/run/reboot-required; then
+        restart_needed=1
+        todo_fill
+        [ "$todo_step" -eq 1 ] || [ "$state_off" -eq 1 ] || todo_step=1 stage_steps=$((stage_steps + 1))
+    fi
     if [ "$todo_step" -eq 1 ]; then
         stage_step 'to-do script'
         show_write "$todo_file"
@@ -2399,14 +2526,25 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
     address=$(in_container hostname -I 2>/dev/null | awk '{ print $1 }' || true)
     unfinished=0
     write_note finished
-    success "Container '$id' is ready${address:+ at '$address'}."
-    log "Open a shell from this host: pct enter $id"
-    skipped harden-ssh || log "Log in over SSH: ssh -p $ssh_port $user@${address:-<address>}"
     [ "$state_off" -eq 1 ] || log "State files of the steps, inside the container: ${state_given_dir:-$root_state}${user_state:+ and $user_state}"
 
-    if in_container test -f /var/run/reboot-required; then
-        warn "Container '$id' needs a restart to finish the updates. To restart it, copy the next line and run it on this host:"
-        printf '\n%s\n\n' "${todo_sudo}pct reboot $id"
+    block_start "$color_green" "Container '$id' is ready${address:+ at '$address'}"
+    printf '%s\n' "To open a shell in it, run this on $this_host:"
+    block_command "${todo_sudo}pct enter $id"
+    if ! skipped harden-ssh; then
+        printf '%s\n' "To log in over SSH, run this on your own computer:"
+        block_command "ssh -p $ssh_port $user@${address:-<address>}"
+    fi
+    if [ "$cloudflared" -eq 1 ]; then
+        printf '%s\n' "To put an app online with Cloudflared, sign in first. Run this inside the container:"
+        block_command 'cloudflared tunnel login'
+    fi
+    block_end
+    if [ "$update_failed" -eq 1 ]; then
+        block_start "$color_yellow" "Run this later on $this_host to update container '$id'"
+        block_command "${todo_sudo}pct exec $id -- sh -c 'apt-get update && apt-get full-upgrade'"
+        printf '%s\n' "The setup could not update every package. This tries it again."
+        block_end
     fi
     [ "$todo_count" -eq 0 ] || todo_show
 }

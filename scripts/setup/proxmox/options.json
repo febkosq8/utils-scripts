@@ -24,7 +24,7 @@
         "First you tick the scripts to run. Then each of them that has something to set shows one table of settings. A setting from the command line is not asked again.",
         "The last step updates every package in the container. If that needs a restart, the end shows the line for it.",
         "It never changes a container that already exists.",
-        "It never waits after you confirm. What only you can do, such as the Tailscale sign-in and the passwords, is left for a to-do script that you start with one line."
+        "It never waits after you confirm. What is left, such as a restart, the Tailscale sign-in and the passwords, goes in a to-do script that you start with one line."
       ],
       "options": [
         {

@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.1'
+version='1.4.2'
 title='Login messages setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Shows a warning banner before SSH login and a short system summary after it.'
@@ -136,7 +136,7 @@ main() {
     debug "SSH service: $service."
     # Does nothing when systemd starts SSH on demand; the next login reads the new settings.
     run systemctl try-reload-or-restart "$service.service"
-    warn "Open a new SSH session to see the messages."
+    warn_alone "Open a new SSH session to see the messages."
 }
 
 main "$@"
