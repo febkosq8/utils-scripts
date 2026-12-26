@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.1'
+version='1.6.2'
 title='Docker setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Docker, starts it, and can let a user run it without sudo.'
@@ -104,7 +104,7 @@ main() {
     if [ -z "$user" ]; then
         # This script takes it from no one, so only the users who do not have it yet are listed.
         members=$(getent group docker | cut -d: -f4)
-        [ -z "$members" ] || ! can_ask || log "Users who can run Docker without sudo already: $members"
+        if [ -n "$members" ] && can_ask; then log "Users who can run Docker without sudo already: $members"; else debug "Members of the group 'docker' now: $(quoted "$members")."; fi
         table_rows 'User|ID|Home' "$(printf '%s\t' - -; echo -; login_users | grep -vxF -e "$(printf '%s\n' "$members" | tr , '\n')" | user_rows)"
         choose "User who may run Docker without sudo. This gives them root power" none "$(row_values)" "$table_head"
         [ "$answer" = none ] || user=$answer
@@ -119,6 +119,7 @@ main() {
     # Docker's own installer does not support Arch or Kali, so those use their own packages.
     if command -v docker >/dev/null 2>&1; then
         log "Docker is already installed."
+        debug "Path of Docker: '$(command -v docker)'. It is not updated here."
     elif command -v pacman >/dev/null 2>&1; then
         debug "Package manager: pacman."
         run pacman -S --needed --noconfirm docker docker-buildx docker-compose </dev/null
@@ -131,7 +132,9 @@ main() {
         run curl -fsSL https://get.docker.com -o "$work_dir/get-docker.sh" || fail "Could not download the Docker installer."
         run sh "$work_dir/get-docker.sh" </dev/null
     fi
+    service_state docker before
     run systemctl enable --now docker
+    service_state docker after
 
     if [ -n "$user" ]; then
         run usermod -aG docker "$user"

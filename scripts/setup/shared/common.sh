@@ -2,7 +2,7 @@
 # Log lines, errors, run time and the state file. Also two helpers that keep files and firewall rules clean.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.8.0
+# Version: 1.9.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Lines look like [25-Dec-2026 17:05:04 UTC] [LEVEL] [script] message, with [core] for the shared parts. The loader block in
@@ -96,7 +96,7 @@ warn() {
 # A warning for someone who is logged in to this machine, such as to keep the session open. ubuntu-container.sh sets FEBKOSQ8_STEP
 # for the scripts it runs in a new container, where nobody is logged in. In every other run the warning shows.
 warn_alone() {
-    [ "${FEBKOSQ8_STEP:-}" = 1 ] || warn "$*"
+    if [ "${FEBKOSQ8_STEP:-}" = 1 ]; then debug "Not shown as a warning, as nobody is logged in here: $*"; else warn "$*"; fi
 }
 
 # A block stands out from the log lines, for a result or for what the user must do. It has no time or level, and no signs at the
@@ -118,6 +118,8 @@ block_end() {
     line_before=empty_line
 }
 
+# Says what the script looked at, found and chose. With --verbose it prints to the normal output, so never call it in $(), in a pipe
+# that another command reads, or between busy_start and busy_stop. It always succeeds. Never give it a secret.
 debug() {
     [ -z "$say_off" ] || return 0
     if [ "$verbose" -eq 1 ]; then
@@ -125,6 +127,18 @@ debug() {
     elif [ -n "$state_file" ]; then
         state_add "$(say DEBUG "$*")"
     fi
+}
+
+# Usage: quoted VALUE. Prints VALUE in single quotes for a debug line, with spaces between its lines, or $none_text when it is empty.
+quoted() {
+    if [ -n "$1" ]; then printf "'%s'\n" "$(printf '%s\n' "$1" | paste -sd ' ' -)"; else printf '%s\n' "$none_text"; fi
+}
+
+# Usage: service_state SERVICE WHEN. Notes if the service starts at boot and if it runs. WHEN is a word such as before or after.
+service_state() {
+    service_boot=$(systemctl is-enabled "$1" 2>/dev/null) || :
+    service_runs=$(systemctl is-active "$1" 2>/dev/null) || :
+    debug "Service '$1' $2 this: at boot $(quoted "$service_boot"), now $(quoted "$service_runs")."
 }
 
 fail() {
@@ -164,10 +178,14 @@ command_text() {
 
 # Usage: run COMMAND ARGS... Shows a command that changes the system, and then runs it. Its exit code, input and output stay
 # the same. The line goes to the normal output, so use show_command for a command whose output goes somewhere else.
-# Never give it a secret, such as a password or an address that can hold a token: show a placeholder with "say RUN" instead.
+# Never give it a secret, such as a password: show a placeholder with "say RUN" instead.
 run() {
     say RUN "$(command_text "$@")"
-    "$@"
+    "$@" || {
+        run_rc=$?
+        debug "'$1' ended with exit code '$run_rc'."
+        return "$run_rc"
+    }
 }
 
 # Usage: show_command COMMAND ARGS... Only shows it. The command itself comes right after.
@@ -255,6 +273,7 @@ state_start() {
         say_as core WARN "This run is not saved to a local state file, as it could not be made."
     fi
     state_flush
+    [ -z "$state_file" ] || debug "State folder '$state_dir' comes from $state_from."
     # No option takes a control character. A text with line breaks can be a private key, so it stops here, before an error can
     # repeat it.
     ! has_control "$*" || core_fail "An option has a line break or another control character in it. Use plain text only."
@@ -286,7 +305,8 @@ state_add() {
     if [ -n "$state_owner" ]; then
         printf '%s\n' "$state_text" | state_as tee -a "$state_file" >/dev/null || :
     else
-        printf '%s\n' "$state_text" >>"$state_file"
+        # A full disk must not stop the script.
+        printf '%s\n' "$state_text" >>"$state_file" || :
     fi
 }
 
@@ -361,7 +381,9 @@ state_create() {
 
 # Starts the state file and copies everything the script prints into it.
 state_open() {
+    state_from="the home folder of user '$(id -un)'"
     if [ -n "$state_given_dir" ]; then
+        state_from=--state-dir
         case $state_given_dir in /*) ;; *) state_given_dir=$PWD/$state_given_dir ;; esac
         state_dir=$state_given_dir
         if [ "$(id -u)" -eq 0 ]; then
@@ -371,8 +393,9 @@ state_open() {
             [ ! -d "$state_dir" ] || state_dir=${state_real:-$state_dir}
         fi
     elif [ "$(id -u)" -eq 0 ]; then
-        state_sudo_user || state_dir=$(state_root_dir)
+        if state_sudo_user; then state_from="user '$state_owner', who called sudo"; else state_dir=$(state_root_dir); fi
     else
+        [ -z "${XDG_STATE_HOME:-}" ] || state_from=XDG_STATE_HOME
         state_dir=${XDG_STATE_HOME:-$HOME/.local/state}/febkosq8-utils-scripts
     fi
     if ! state_create; then
@@ -381,15 +404,10 @@ state_open() {
     fi
     state_tmp=$(mktemp -d) && mkfifo "$state_tmp/out" "$state_tmp/err" || return 0
     state_file=$state_new
-    # A text with a line break can be a private key that was pasted into the wrong option. The part of an address after ? can
-    # be a token.
+    # A text with a line break can be a private key that was pasted into the wrong option.
     state_args=
     for state_arg in "$@"; do
         ! has_control "$state_arg" || state_arg='[has a control character]'
-        case $state_arg in
-            *tskey-*) state_arg='[not shown]' ;;
-            *://*\?*) state_arg="${state_arg%%\?*}?[not shown]" ;;
-        esac
         state_args="$state_args${state_args:+ }$state_arg"
     done
     state_os=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"')
@@ -558,6 +576,7 @@ machine_packages() {
 machine_packages_find() {
     machine_problem=$1
     shift
+    debug "Package managers looked for, first one wins: '$*'."
     for machine_tool in "$@"; do
         command -v "$machine_tool" >/dev/null 2>&1 || continue
         machine_passed "package manager is '${machine_tool%-get}'."
@@ -579,9 +598,10 @@ machine_installs() {
 # Adds EPEL, the extra package source of the Fedora project, on RHEL-like systems. They need it for packages such as UFW.
 # It does nothing on Fedora, which has these packages itself, and on systems without dnf.
 enable_epel() {
-    command -v dnf >/dev/null 2>&1 || return 0
-    ! grep -Eq '^ID="?fedora"?$' /etc/os-release || return 0
-    ! dnf -q repolist </dev/null | grep -qi epel || return 0
+    command -v dnf >/dev/null 2>&1 || { debug "EPEL is not needed, as this system has no dnf."; return 0; }
+    ! grep -Eq '^ID="?fedora"?$' /etc/os-release || { debug "EPEL is not needed, as Fedora has these packages itself."; return 0; }
+    show_read dnf -q repolist
+    ! dnf -q repolist </dev/null | grep -qi epel || { debug "EPEL is a package source of this system already."; return 0; }
     log "Adding EPEL, the extra package source of the Fedora project."
     epel_major=$(sed -n 's/^VERSION_ID="\{0,1\}\([0-9]*\).*/\1/p' /etc/os-release)
     # RHEL itself has no epel-release package, so that one comes from the Fedora project.
@@ -605,6 +625,7 @@ update_block() {
     begin="# <--Febkosq8 $3 - start-->"
     end="# <--Febkosq8 $3 - end-->"
     [ "$(head -n 1 "$2")" = "$begin" ] && [ "$(tail -n 1 "$2")" = "$end" ] || fail "The settings for '$3' are incomplete."
+    [ -e "$1" ] || debug "'$1' does not exist yet, so it is made."
     touch "$1"
 
     # Without a matching end line, removing the old block could remove your own settings.
@@ -622,6 +643,13 @@ update_block() {
         $0 == end { inside = 0 }
         END { if (!added) { if (last != "") print ""; add() } }
     ' "$1" > "$work_dir/new"
+    if cmp -s "$1" "$work_dir/new"; then
+        debug "The '$3' block in '$1' is right already, so the text stays the same."
+    elif grep -Fxq -e "$begin" "$1"; then
+        debug "The '$3' block in '$1' is replaced, in the same place."
+    else
+        debug "'$1' has no '$3' block yet, so it goes at the end."
+    fi
     show_write "$1"
     # Write into the file, so its owner, permissions and any link stay the same.
     cat "$work_dir/new" > "$1"
@@ -652,6 +680,7 @@ add_rule() {
     if [ -n "$by_hand" ]; then
         log "Your own rule '$by_hand' is there already. It stays as it is."
     else
+        debug "You have no rule of your own that does the same."
         # The rule is plain words, so splitting it is safe.
         # shellcheck disable=SC2086
         run ufw $1 comment "$ufw_mark$2"
@@ -664,24 +693,29 @@ remove_old_rules() {
     prefix=$ufw_mark$1
     kept=$2
     show_read ufw show added
-    ufw show added | while IFS= read -r line; do
-        case $line in
-            "ufw "*" comment '$prefix"*"'") ;;
-            *) continue ;;
-        esac
-        note=${line#*" comment '$ufw_mark"}
-        note=${note%"'"}
-        ! printf '%s\n' "$kept" | grep -qxF -- "$note" || continue
-        rule=${line#ufw }
-        rule=${rule%" comment '"*}
-        log "Removing the old rule '$note'."
-        # The rule is plain words such as "allow in on eth0 to any port 22 proto tcp", so splitting it is safe.
-        # shellcheck disable=SC2086
-        case $rule in
-            "route "*) run ufw route delete ${rule#route } ;;
-            *) run ufw delete $rule ;;
-        esac
-    done
+    ufw show added | {
+        rules_kept=0 rules_gone=0
+        while IFS= read -r line; do
+            case $line in
+                "ufw "*" comment '$prefix"*"'") ;;
+                *) continue ;;
+            esac
+            note=${line#*" comment '$ufw_mark"}
+            note=${note%"'"}
+            if printf '%s\n' "$kept" | grep -qxF -- "$note"; then rules_kept=$((rules_kept + 1)); continue; fi
+            rules_gone=$((rules_gone + 1))
+            rule=${line#ufw }
+            rule=${rule%" comment '"*}
+            log "Removing the old rule '$note'."
+            # The rule is plain words such as "allow in on eth0 to any port 22 proto tcp", so splitting it is safe.
+            # shellcheck disable=SC2086
+            case $rule in
+                "route "*) run ufw route delete ${rule#route } ;;
+                *) run ufw delete $rule ;;
+            esac
+        done
+        debug "Rules with a note that starts with '$prefix': '$rules_kept' still wanted, '$rules_gone' old."
+    }
 }
 
 # The loader checks this last line, so a file that was cut off is never used.

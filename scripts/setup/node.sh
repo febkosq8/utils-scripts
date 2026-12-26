@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.1'
+version='1.6.2'
 title='Node.js setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs nvm and Node.js for the current user, and pnpm or PM2 when asked. A marked block in .bashrc and .zshrc loads them.'
@@ -124,6 +124,7 @@ same_as_registry() {
             cd "$3" && sha256sum -c "$copy/sums"
     ) >"$copy/log" 2>&1 </dev/null; then
         busy_stop
+        debug "'$1' '$2' matches the registry."
         return 0
     fi
     busy_stop
@@ -134,16 +135,17 @@ same_as_registry() {
 # Puts the global packages of the default Node.js version in $packages, one per line with a tab before the version, and the
 # names of those that must not be fetched by name in $left_out.
 find_packages() {
-    old_bin=$(with_nvm nvm which default 2>/dev/null) || return 0
+    old_bin=$(with_nvm nvm which default 2>/dev/null) || { debug "nvm has no default Node.js version, so there are no global packages to bring along."; return 0; }
     old_bin=${old_bin%/*}
-    [ -x "$old_bin/npm" ] || return 0
+    debug "Folder of the Node.js version of now: '$old_bin'."
+    [ -x "$old_bin/npm" ] || { debug "It has no npm, so there are no global packages to bring along."; return 0; }
     # npm also fails when it only has something to say about a package, so the list counts and not the exit code.
     # A line is FOLDER:NAME@VERSION, with NAME@npm:OTHER@VERSION for an alias.
     busy_start 'Looking at your global packages...'
     found=$(PATH="$old_bin:$PATH" npm ls -g --depth=0 --parseable --long 2>/dev/null </dev/null) || :
     busy_stop
     [ -n "$found" ] || { warn "npm could not list your global packages, so none are brought along."; return 0; }
-    found=$(printf '%s\n' "$found" | grep '^[^:]*/node_modules/' | grep -Ev '^[^:]*/node_modules/(npm|corepack):') || return 0
+    found=$(printf '%s\n' "$found" | grep '^[^:]*/node_modules/' | grep -Ev '^[^:]*/node_modules/(npm|corepack):') || { debug "There are no global packages next to npm and corepack."; return 0; }
     found_count=$(printf '%s\n' "$found" | wc -l | tr -d ' ')
     found_s=s
     [ "$found_count" -gt 1 ] || found_s=
@@ -161,6 +163,8 @@ find_packages() {
             packages="$packages$name$tab$found_version
 "
         else
+            [ ! -L "$folder" ] || debug "'$name' is a link to another folder, so it did not come from the registry."
+            [ -n "$found_version" ] || debug "npm shows no plain version for '$name', such as for one with another name in the registry."
             left_out="$left_out${left_out:+, }'$name'"
         fi
     done <<EOF
@@ -209,7 +213,7 @@ update_npm() {
 # Installs the packages in $packages in the new Node.js version. pnpm and PM2 have their own step when they were asked for.
 bring_packages() {
     while IFS=$tab read -r name found_version; do
-        case $name:$pnpm:$pm2 in pnpm:1:*|pm2:*:1) continue ;; esac
+        case $name:$pnpm:$pm2 in pnpm:1:*|pm2:*:1) debug "'$name' was installed in a step of its own already."; continue ;; esac
         log "Installing the newest '$name'. It was version '$found_version'."
         if run_in_path "$node_bin" npm install -g "$name@latest"; then
             log_version "$name"
@@ -226,7 +230,8 @@ EOF
 update_pnpm_packages() {
     pnpm_home=${PNPM_HOME:-$HOME/.local/share/pnpm}
     pnpm_path=$node_bin:$pnpm_home/bin:$pnpm_home
-    PATH="$pnpm_path:$PATH" pnpm ls -g --depth=0 --parseable 2>/dev/null </dev/null | grep -q '/node_modules/' || return 0
+    PATH="$pnpm_path:$PATH" pnpm ls -g --depth=0 --parseable 2>/dev/null </dev/null | grep -q '/node_modules/' ||
+        { debug "pnpm is not installed or has no global packages of its own, so there are none to update."; return 0; }
     log "Updating the global packages of pnpm."
     run_in_path "$pnpm_path" pnpm update --global --latest || warn "Could not update the global packages of pnpm."
 }
@@ -276,6 +281,7 @@ main() {
         # nvm keeps the version that was asked for in an earlier run here, such as 26 or lts/*.
         version_now=
         ! can_ask || version_now=$(head -n 1 "$HOME/.nvm/alias/default" 2>/dev/null) || :
+        ! can_ask || debug "Version that an earlier run set in '$HOME/.nvm/alias/default': $(quoted "$version_now")."
         [ -z "$(check_version "$version_now")" ] || version_now=
         ask "Node.js version, such as 26. lts/* is the newest long-term version" "${version_now:-lts/*}" check_version
         node_version=$answer
@@ -289,7 +295,7 @@ main() {
     export NVM_DIR="$HOME/.nvm"
     # Without an earlier nvm, there is nothing to bring along and no question.
     if [ ! -s "$NVM_DIR/nvm.sh" ]; then
-        :
+        debug "There is no nvm in '$NVM_DIR' yet, so there are no global packages to bring along."
     elif [ "$bring" -eq 0 ]; then
         from_flag "Bring your global packages along" --node-skip-global-packages no
     else
@@ -297,6 +303,7 @@ main() {
         [ -z "$packages" ] || ask_packages
     fi
     ! systemctl is-enabled --quiet "pm2-$(id -un)" 2>/dev/null || pm2_boot=1
+    if [ "$pm2_boot" -eq 1 ]; then debug "PM2 starts at boot already."; else debug "PM2 does not start at boot now."; fi
     pnpm_given=$pnpm pm2_given=$pm2
     # A package that comes along needs no question of its own.
     if can_ask && [ "$bring" -eq 1 ]; then
@@ -328,6 +335,7 @@ main() {
 
     nvm_now=
     [ ! -s "$NVM_DIR/nvm.sh" ] || nvm_now=$(with_nvm nvm --version 2>/dev/null) || :
+    debug "nvm version now: $(quoted "$nvm_now"). This script installs '${nvm_version#v}', unless a version that is not older is there."
     if [ -s "$NVM_DIR/nvm.sh" ] &&
         { [ -z "$nvm_now" ] || [ "$(printf '%s\n' "$nvm_now" "${nvm_version#v}" | sort -V | tail -n 1)" = "$nvm_now" ]; }; then
         log "nvm is already installed."
@@ -392,10 +400,16 @@ EOF
     update_block "$HOME/.bashrc" "$work_dir/block" node
     if [ -f "$HOME/.zshrc" ] || command -v zsh >/dev/null 2>&1; then
         update_block "$HOME/.zshrc" "$work_dir/block" node
+    else
+        debug "There is no '$HOME/.zshrc' and no zsh, so only .bashrc gets the block."
     fi
 
-    if [ -f "$HOME/.bash_profile" ] && ! grep -q 'bashrc' "$HOME/.bash_profile"; then
+    if [ ! -f "$HOME/.bash_profile" ]; then
+        debug "There is no '$HOME/.bash_profile' that could keep .bashrc from loading."
+    elif ! grep -q 'bashrc' "$HOME/.bash_profile"; then
         warn "'$HOME/.bash_profile' does not load .bashrc, so node may be missing after login."
+    else
+        debug "'$HOME/.bash_profile' loads .bashrc."
     fi
     warn_alone "Open a new terminal to use Node.js '$("$node_bin/node" --version)'."
     if [ "$pm2_boot" -eq 1 ] && [ $((pm2 + pm2_brought)) -gt 0 ]; then

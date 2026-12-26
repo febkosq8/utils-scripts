@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.1'
+version='1.5.2'
 title='Shell profile setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Adds Febkosq8'\''s shell settings to a marked block in the current user'\''s .bashrc, and to .zshrc when asked.'
@@ -119,6 +119,11 @@ main() {
         # After an earlier run with zsh, a no would leave its old settings in place.
         zsh_now=n
         ! can_ask || ! grep -qs '^# <--Febkosq8 \.zshrc - start-->' "$HOME/.zshrc" || zsh_now=y
+        if [ "$zsh_now" = y ]; then
+            debug "'$HOME/.zshrc' has the block of an earlier run, so yes is the default."
+        elif can_ask; then
+            debug "'$HOME/.zshrc' has no block of an earlier run, so no is the default."
+        fi
         ask_yes "Also set up zsh? It is a shell like Bash that suggests commands as you type" "$zsh_now"
         zsh=$answer
     elif [ -n "$default_zsh" ]; then
@@ -126,10 +131,11 @@ main() {
     else
         from_flag "Set up zsh" --zsh yes
     fi
+    debug "Default shell now: $(quoted "$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f7)")."
     if [ -z "$default_zsh" ]; then
         default_zsh=0
         if [ "$zsh" -eq 0 ]; then
-            :
+            debug "Not asked about the default shell, as zsh is not set up."
         elif can_ask && case $(getent passwd "$(id -un)" 2>/dev/null) in */zsh) true ;; *) false ;; esac; then
             log "zsh is your default shell already."
         else

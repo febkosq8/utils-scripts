@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.0'
+version='1.7.1'
 title='Remote desktop setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs xRDP, so a Linux desktop can be opened with Remote Desktop, and allows it on one network interface only.'
@@ -146,13 +146,22 @@ main() {
         if command -v ufw >/dev/null 2>&1 && ufw status verbose | grep -q '^Default: deny (incoming)'; then
             machine_passed "UFW is on and blocks incoming traffic."
         else
+            if command -v ufw >/dev/null 2>&1; then
+                debug "'ufw status verbose' has no line that starts with 'Default: deny (incoming)'."
+            else
+                debug "The command 'ufw' was not found."
+            fi
             machine_failed "UFW must be on and block incoming traffic. Run firewall.sh first."
         fi
     fi
     machine_check "is there a desktop to open"
     installed=
+    debug "Programs looked for: 'xfce4-session', 'gnome-session' and 'startplasma-x11'."
     for name in xfce gnome kde; do
-        if [ "$name" = gnome ] && gnome_too_new; then continue; fi
+        if [ "$name" = gnome ] && gnome_too_new; then
+            debug "GNOME is left out, as xRDP cannot open version '$gnome_version'."
+            continue
+        fi
         ! command -v "$(desktop_session "$name")" >/dev/null 2>&1 || installed="$installed${installed:+
 }$name"
     done
@@ -186,7 +195,11 @@ main() {
     fi
     if [ -z "$interface" ]; then
         # The one of an earlier run is the default. Without that it is always asked, as this opens a port.
-        ! can_ask || interface=$(ufw show added | sed -n "s/.* comment '${ufw_mark}Remote Desktop over \(.*\)'\$/\1/p" | head -n 1)
+        if can_ask; then
+            show_read ufw show added
+            interface=$(ufw show added | sed -n "s/.* comment '${ufw_mark}Remote Desktop over \(.*\)'\$/\1/p" | head -n 1)
+            debug "Interface that an earlier run opened: $(quoted "$interface")."
+        fi
         table_rows 'Interface|State|Addresses' "$(interface_rows)"
         choose "Network interface to open Remote Desktop on. tailscale0 is the safest" "$interface" "$table_body" "$table_head"
         interface=$answer
@@ -223,13 +236,19 @@ EOF
         backup="$session_file.$(state_stamp).bak"
         run runuser -u "$user" -- cp -p "$session_file" "$backup" </dev/null || fail "Could not save '$session_file' as '$backup' as user '$user'."
         warn "Old '$session_file' saved as '$backup'."
+    elif [ -f "$session_file" ]; then
+        debug "'$session_file' has the right text already, so no copy of it is saved."
+    else
+        debug "There is no '$session_file' yet, so no copy is saved."
     fi
     user_write "$user" "$session_file" 755 <"$work_dir/xsession" || fail "Could not write '$session_file' as user '$user'."
 
     add_rule "allow in on $interface to any port 3389 proto tcp" "Remote Desktop over $interface"
     remove_old_rules 'Remote Desktop over ' "Remote Desktop over $interface"
+    service_state xrdp before
     run systemctl enable --quiet xrdp
     run systemctl restart xrdp
+    service_state xrdp after
     warn "Connect to port 3389 through '$interface' and log in as '$user' with their Linux password."
 }
 

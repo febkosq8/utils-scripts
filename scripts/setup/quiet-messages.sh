@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.1'
+version='1.5.2'
 title='Quiet login messages setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Hides the welcome text of the system at login, and the package news of Ubuntu.'
@@ -95,7 +95,10 @@ main() {
     # Most systems show the text from the sshd file. Arch does it from system-login, which logins at the machine itself use too.
     turned_off=0
     for pam_file in /etc/pam.d/sshd /etc/pam.d/system-login; do
-        grep -Eqs '^[^#].*pam_motd\.so' "$pam_file" || continue
+        if ! grep -Eqs '^[^#].*pam_motd\.so' "$pam_file"; then
+            if [ -f "$pam_file" ]; then debug "'$pam_file' has no line that shows the welcome text."; else debug "There is no '$pam_file' on this system."; fi
+            continue
+        fi
         run sed -i '/^[^#].*pam_motd\.so/s/^/#/' "$pam_file"
         turned_off=1
         success "Welcome text turned off in '$pam_file'."
@@ -112,6 +115,7 @@ main() {
         run pro config set apt_news=false
         success "Apt news turned off."
     else
+        debug "The command 'pro', which shows the news of Ubuntu, was not found."
         log "This system has no package news to turn off."
     fi
 }

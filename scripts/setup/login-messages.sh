@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.2'
+version='1.4.3'
 title='Login messages setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Shows a warning banner before SSH login and a short system summary after it.'
@@ -112,11 +112,16 @@ main() {
         [ -s "$work_dir/$file" ] || fail "The downloaded '$file' is empty."
     done
     sh -n "$work_dir/login-summary.sh" || fail "The downloaded login-summary.sh is broken."
+    debug "Both downloads have text in them, and the shell can read login-summary.sh."
 
     if [ -f "$summary_file" ] && ! cmp -s "$work_dir/login-summary.sh" "$summary_file"; then
         backup="$summary_file.$(state_stamp).bak"
         run cp -p "$summary_file" "$backup"
         warn "Old '$summary_file' saved as '$backup'."
+    elif [ -f "$summary_file" ]; then
+        debug "'$summary_file' is the same as the download, so no copy of it is saved."
+    else
+        debug "There is no '$summary_file' yet, so no copy is saved."
     fi
     run install -m 644 "$work_dir/login-banner.txt" "$banner_file"
     run install -m 644 "$work_dir/login-summary.sh" "$summary_file"
@@ -129,13 +134,16 @@ main() {
         run rm -f "$config_file"
         fail "SSH did not accept the banner setting, so it was removed."
     fi
+    debug "SSH accepts the settings."
 
     # Debian and Ubuntu call the service ssh. Other systems call it sshd.
     service=sshd
     ! systemctl cat ssh.service >/dev/null 2>&1 || service=ssh
     debug "SSH service: $service."
+    service_state "$service.service" before
     # Does nothing when systemd starts SSH on demand; the next login reads the new settings.
     run systemctl try-reload-or-restart "$service.service"
+    service_state "$service.service" after
     warn_alone "Open a new SSH session to see the messages."
 }
 

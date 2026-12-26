@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.1'
+version='1.5.2'
 title='Latest Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs the newest Git from a source that the system trusts, such as the Git team'\''s own one for Ubuntu.'
@@ -86,8 +86,9 @@ git_debian() {
     backports_file=/etc/apt/sources.list.d/debian-backports.sources
     backports_added=0
     show_read apt-cache policy
-    if ! apt-cache policy | grep -q "n=$backports" &&
-        show_read curl -fsSL "https://deb.debian.org/debian/dists/$backports/Release" -o /dev/null &&
+    if apt-cache policy | grep -q "n=$backports"; then
+        debug "'$backports' is a package source of this system already."
+    elif show_read curl -fsSL "https://deb.debian.org/debian/dists/$backports/Release" -o /dev/null &&
         curl -fsSL "https://deb.debian.org/debian/dists/$backports/Release" -o /dev/null; then
         log "Adding Debian's own package source '$backports'."
         show_write "$backports_file"
@@ -100,8 +101,12 @@ Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 EOF
         backports_added=1
         run apt-get update </dev/null
+    else
+        debug "Debian has no '$backports', or its address did not answer. It is not added."
     fi
+    show_read apt-cache madison git
     if apt-cache madison git | grep -q " $backports/"; then
+        debug "'$backports' has Git."
         run apt-get -o DPkg::Lock::Timeout=120 install -y -t "$backports" git </dev/null
         return 0
     fi
@@ -130,6 +135,7 @@ main() {
     machine_packages "this script supports apt, dnf and pacman. None of them was found." apt-get dnf pacman
     machine_end
 
+    debug "Git before this: $(quoted "$(git --version 2>/dev/null)"). System ID: $(quoted "$(sed -n 's/^ID=//p' /etc/os-release | tr -d '"')")."
     if command -v apt-get >/dev/null 2>&1; then
         run export DEBIAN_FRONTEND=noninteractive
         run apt-get update </dev/null

@@ -2,7 +2,7 @@
 # Reads SSH keys and names from GitHub, the web and this machine. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.7.0
+# Version: 1.8.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Usage: github_name VALUE. Prints the account name in a name or github.com address, or nothing if it is neither.
@@ -32,6 +32,7 @@ github_profile() {
     code=$(ulimit -f 256; curl -q -s -g --proto '=https' --connect-timeout 10 --max-time 20 --max-filesize 65536 \
         -o "$profile_dir/answer" -w '%{http_code}' "https://api.github.com/users/$1" 2>/dev/null) || code="curl error $?"
     busy_stop
+    debug "GitHub answered for '$1' with '$code'."
     # Without control characters: the one-byte ones, then the two-byte ones of UTF-8.
     profile=$(LC_ALL=C tr -d '\000-\037\177' <"$profile_dir/answer" | LC_ALL=C sed "s/$(printf '\302')[$(printf '\200')-$(printf '\237')]//g")
     rm -rf "$profile_dir"
@@ -51,7 +52,11 @@ github_profile() {
     [ "$code" = 200 ] && [ -n "$login" ] && [ "$(github_name "$login")" = "$login" ] || problem=odd
     case $account_id in ''|*[!0-9]*) problem=odd ;; esac
     case $profile_email in *\\*) problem=odd ;; esac
-    [ -n "$problem" ] || return 0
+    if [ -z "$problem" ]; then
+        [ "$profile_name" != "$login" ] || debug "The profile has no name that can be used, so the name is '$login'."
+        [ "$github_email_from" = 'GitHub profile' ] || debug "The profile shows no email, so the private address of GitHub is used."
+        return 0
+    fi
     profile_name='' profile_email='' github_email=''
     case $code in
         404) problem="No GitHub user '$1'." ;;
@@ -123,8 +128,7 @@ profile_field() {
         sed 's/^null$//; s/^"//; s/"$//'
 }
 
-# Takes only https, and no name or password. The message for those does not repeat the address. The others leave out the part
-# after ?, as that can be a token.
+# Takes only https, and no name or password.
 check_url() {
     host=${1#*://}
     host=${host%%[/?#]*}
@@ -133,10 +137,10 @@ check_url() {
         *[[:space:]]*) echo "An address has no spaces." ;;
         *)
             case $host in *@*) echo "Leave the name and password out of the address."; return 0 ;; esac
-            case $1 in https://*) ;; *) printf "Not an https address: '%s'. It must start with https://\n" "${1%%\?*}"; return 0 ;; esac
+            case $1 in https://*) ;; *) printf "Not an https address: '%s'. It must start with https://\n" "$1"; return 0 ;; esac
             [ "${#1}" -le 1000 ] && printf '%s\n' "$1" | LC_ALL=C grep -Eq \
                 "^https://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?([/?#][][A-Za-z0-9._~:/?#@!\$&'()*+,;=%-]*)?\$" ||
-                printf "Not a valid address: '%s'. Use one such as https://example.com/keys.pub\n" "${1%%\?*}" ;;
+                printf "Not a valid address: '%s'. Use one such as https://example.com/keys.pub\n" "$1" ;;
     esac
 }
 
@@ -155,36 +159,35 @@ github_fetch() {
 }
 
 # Usage: url_fetch ADDRESS. The same for a text file on the web, with $url_keys and $url. Redirects must stay on https.
-# $url_shown is for the screen and the state file. It leaves out the part after ?, as that can be a token.
 url_fetch() {
-    url='' url_shown='' url_keys=''
+    url='' url_keys=''
     find_problem check_url "$1"
     [ -n "$1" ] && [ -z "$problem" ] || return 0
     keys_fetch_once "$1" "$1" -L --max-redirs 5 --proto-redir '=https'
     [ -n "$fetched" ] || return 0
     keys_show
-    url=$1 url_shown=${1%%\?*} url_keys=$fetched
+    url=$1 url_keys=$fetched
 }
 
 # The same as keys_fetch, but a script with a way back reads each address only once.
 keys_fetch_once() {
-    once 'fetched fetched_count fetch_prints fetch_bad fetch_site fetch_shown code curl_rc problem' keys_fetch "$@"
+    once 'fetched fetched_count fetch_prints fetch_bad fetch_site fetch_name code curl_rc problem' keys_fetch "$@"
 }
 
 # Prints the fingerprints of the keys that keys_fetch read.
 keys_show() {
     [ -z "$say_off" ] || return 0
     [ "$fetch_bad" -eq 0 ] || warn "Left out '$fetch_bad' lines from '$fetch_site' that are not plain SSH keys."
-    log "SSH keys from '$fetch_shown'. Whoever holds one of them can log in:"
+    log "SSH keys from '$fetch_name'. Whoever holds one of them can log in:"
     printf '%s' "$fetch_prints"
 }
 
 # Usage: keys_fetch ADDRESS NAME [CURL_OPTION...]. Downloads public SSH keys, for keys_show.
-# NAME is shown to the user, without a part after ?, and becomes the comment of each key. The keys go into $fetched and their number into
+# NAME is shown to the user, and becomes the comment of each key. The keys go into $fetched and their number into
 # $fetched_count. If it fails, $fetched stays empty and $problem says why.
 keys_fetch() {
     fetched='' code='' curl_rc=0
-    fetch_url=$1 fetch_name=$2 fetch_shown=${2%%\?*}
+    fetch_url=$1 fetch_name=$2
     fetch_site=${1#https://}
     fetch_site=${fetch_site%%[/?#]*}
     shift 2
@@ -194,18 +197,16 @@ keys_fetch() {
     fi
     fetch_dir=$(mktemp -d)
     : >"$fetch_dir/answer"
-    log "Reading the SSH keys from '$fetch_shown'."
-    # Any address but the one of GitHub can hold a token.
-    fetch_address=$fetch_url
-    case $fetch_url in https://github.com/*.keys) ;; *) fetch_address='<urlToPublicKeys>' ;; esac
+    log "Reading the SSH keys from '$fetch_name'."
     show_command curl -q -s -g --proto '=https' --connect-timeout 10 --max-time 20 --max-filesize 65536 "$@" \
-        -o "$fetch_dir/answer" -w '%{http_code}' "$fetch_address"
+        -o "$fetch_dir/answer" -w '%{http_code}' "$fetch_url"
     busy_start "Reading $fetch_site..."
     # These keys can log in, so: https only, no redirects unless asked for, no settings from a .curlrc, and limits on
     # time and size. Some curl versions only know the size up front, so ulimit also stops a file that keeps growing.
     code=$(ulimit -f 256; curl -q -s -g --proto '=https' --connect-timeout 10 --max-time 20 --max-filesize 65536 "$@" \
         -o "$fetch_dir/answer" -w '%{http_code}' "$fetch_url" 2>/dev/null) || curl_rc=$?
     busy_stop
+    debug "'$fetch_site' answered with HTTP code '$code'. Exit code of curl: '$curl_rc'."
     case $curl_rc:$code in
         0:200) keys_read ;;
         0:404) problem="'$fetch_site' has no such file (HTTP 404). Check the address." ;;
@@ -232,7 +233,7 @@ keys_read() {
     # Files made on Windows can start with a byte order mark, and end their lines with a carriage return.
     LC_ALL=C tr -d '\r' <"$fetch_dir/answer" | LC_ALL=C sed "1s/^$(printf '\357\273\277')//" >"$fetch_dir/lines"
     if LC_ALL=C grep -Eq 'BEGIN .*PRIVATE KEY|PRIVATE KEY FILE FORMAT|^PuTTY-User-Key-File' "$fetch_dir/lines"; then
-        problem="There is a private key in '$fetch_shown'. Nothing from it was used. Others may have read that key, so stop using it, and give the address of the public key."
+        problem="There is a private key in '$fetch_name'. Nothing from it was used. Others may have read that key, so stop using it, and give the address of the public key."
         return 0
     fi
     : >"$fetch_dir/keys"
@@ -256,11 +257,12 @@ keys_read() {
     done <"$fetch_dir/lines"
     if [ ! -s "$fetch_dir/keys" ]; then
         problem="'$fetch_site' gave an answer that is not keys."
-        [ "$fetch_bad" -gt 0 ] || problem="'$fetch_shown' has no SSH keys."
+        [ "$fetch_bad" -gt 0 ] || problem="'$fetch_name' has no SSH keys."
         return 0
     fi
     fetched=$(cat "$fetch_dir/keys")
     fetched_count=$(wc -l <"$fetch_dir/keys" | tr -d ' ')
+    debug "Different SSH keys that can be used: '$fetched_count'. Lines left out: '$fetch_bad'."
 }
 
 # Usage: ask_keys FETCH QUESTION CHECK. FETCH is github_fetch or url_fetch. Asks until the keys are read and agreed to.
@@ -278,8 +280,6 @@ ask_keys() {
             back_done=$back_mark
             continue
         fi
-        # The question leaves out the part of an address after ?.
-        ask_about=$answer
         ask_keys_add
         [ "$answer" -eq 0 ] || return 0
     done
@@ -289,9 +289,9 @@ ask_keys() {
 ask_keys_add() {
     ask_show=keys_show
     if [ "$fetched_count" -eq 1 ]; then
-        ask_yes "Add this SSH key from '$fetch_shown'?" n
+        ask_yes "Add this SSH key from '$fetch_name'?" n
     else
-        ask_yes "Add these '$fetched_count' SSH keys from '$fetch_shown'?" n
+        ask_yes "Add these '$fetched_count' SSH keys from '$fetch_name'?" n
     fi
 }
 
@@ -444,6 +444,8 @@ private_keys_check() {
     busy_stop
     if [ "$key_bad" -eq 0 ]; then
         [ -z "$key_notes" ] || printf '%s\n' "$key_notes" | while IFS= read -r key_note; do warn "$key_note"; done
+        [ -z "$1" ] || debug "Private SSH keys that can be used: $(quoted "$1")."
+        [ -z "$1" ] || [ -n "$key_notes" ] || debug "None of them can log in to $this_machine as root."
     else
         problem=${key_notes:-Could not read the private keys.}
     fi
@@ -499,6 +501,8 @@ ask_private_keys() {
         busy_start 'Looking for keys...'
         keys_found=$(private_keys_find)
         busy_stop
+        debug "Looked in the .ssh folders of 'root' and $(quoted "$(login_users | grep -vx root)"), without links and .pub files."
+        debug "Private SSH keys found: $(quoted "$(printf '%s\n' "$keys_found" | cut -f 1)")."
     fi
     [ -n "$keys_found" ] || private_keys_none
     while :; do

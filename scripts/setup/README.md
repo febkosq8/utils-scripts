@@ -37,7 +37,7 @@ These options are shared:
 
 In a terminal the log lines have colors. To turn them off, put `NO_COLOR=1` right before `sh` in the command.
 
-A line with `[RUN]` shows each command that changes your system, or each file a script writes, right before it happens. Keys, passwords and web addresses that can hold a token are never in it.
+A line with `[RUN]` shows each command that changes your system, or each file a script writes, right before it happens. Keys and passwords are never in it.
 
 Every script takes these:
 

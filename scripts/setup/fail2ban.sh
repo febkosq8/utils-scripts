@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.0'
+version='1.7.1'
 title='Fail2ban setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Fail2Ban and bans addresses with too many failed SSH logins. By default for one hour, after three in ten minutes.'
@@ -134,6 +134,9 @@ main() {
         never_now=$(sed -n 's/^ignoreip = //p' "$config_file" | tr ' ' '\n' | grep -vxF -e "$(printf '%s\n' "$ignore" | tr ' ' '\n')" | paste -sd ' ' -)
         failed_now=$(sed -n 's/^maxretry = //p' "$config_file")
         ban_now=$(sed -n 's/^bantime = //p' "$config_file")
+        debug "An earlier run set in '$config_file': never ban $(quoted "$never_now"), failed logins $(quoted "$failed_now"), ban time $(quoted "$ban_now"). These are the defaults."
+    elif can_ask; then
+        debug "There is no '$config_file' of an earlier run, so the usual defaults are used."
     fi
     if [ -z "$extra" ]; then
         ask_kept "Addresses to never ban, next to this computer and Tailscale devices, separated by spaces" "$never_now" check_addresses
@@ -174,7 +177,12 @@ main() {
 
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
-    [ ! -f "$config_file" ] || cp "$config_file" "$work_dir/previous"
+    if [ -f "$config_file" ]; then
+        cp "$config_file" "$work_dir/previous"
+        debug "The old '$config_file' is kept until Fail2Ban accepts the new one."
+    else
+        debug "There is no old '$config_file'. If Fail2Ban does not accept the new one, it is removed."
+    fi
 
     log "Fail2Ban will watch SSH on port '$ports'."
     show_write "$config_file"
@@ -201,14 +209,18 @@ EOF
         fail "Fail2Ban did not accept the settings. The old settings are back."
     fi
 
+    service_state fail2ban before
     run systemctl enable --quiet fail2ban
     run systemctl restart fail2ban
+    show_read fail2ban-client status sshd
     tries=0
     until fail2ban-client status sshd 2>/dev/null; do
         tries=$((tries + 1))
         [ "$tries" -lt 15 ] || fail "Fail2Ban did not start. Check: sudo journalctl -u fail2ban"
         sleep 1
     done
+    debug "Fail2Ban watches SSH. Tries that failed before that: '$tries'."
+    service_state fail2ban after
     success "Never banned: $ignore"
 }
 

@@ -2,12 +2,19 @@
 # Questions, lists to choose from, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.9.0
+# Version: 1.10.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
 can_ask() {
     [ "$defaults" -eq 0 ] && ( : </dev/tty ) 2>/dev/null
+}
+
+# Usage: not_asked QUESTION ANSWER. Notes the answer that a run without questions uses, and why it asks nothing.
+not_asked() {
+    not_asked_why='as there is no terminal'
+    [ "$defaults" -eq 0 ] || not_asked_why='because of --defaults'
+    debug "Not asked, $not_asked_why: \"$1\" Used: ${2:-$none_text}"
 }
 
 # Usage: find_problem CHECK VALUE. CHECK is a function that prints what is wrong with VALUE, or nothing.
@@ -95,7 +102,7 @@ paste_drop() (
 ) 2>/dev/null
 
 # Usage: from_flag LABEL FLAG [VALUE]. Says that a question is left out, as an option has the answer. It says nothing when
-# this run asks nothing. Never give it a key, a password or a web address with a query.
+# this run asks nothing. Never give it a key or a password.
 from_flag() {
     ! can_ask || log "$1: ${3:+'$3', }from $2. Not asked."
 }
@@ -231,6 +238,7 @@ ask() {
     [ -z "$back" ] || { answer=; return 0; }
     if ! can_ask; then
         answer=$2
+        not_asked "$1" "$answer"
         check "$3" "$answer"
         return 0
     fi
@@ -267,7 +275,7 @@ ask() {
     fi
     [ -z "$back" ] || return 0
     back_keep "$answer"
-    debug "Answer to \"$1\": ${answer:-$none_text}"
+    debug "Answer to \"$1\": ${answer:-$none_text} (default: ${ask_default:-$none_text})"
 }
 
 # Call it before a typed question is shown, and then ask_read. With a way back, the terminal hands over the text at each $ from here on,
@@ -324,8 +332,6 @@ ask_restore() {
 # Usage: ask_line QUESTION DEFAULT CHECK. The part of ask that reads the answer.
 ask_line() {
     ask_shown=${2:+ [$2]}
-    # An earlier web address. The part after ? can be a token.
-    case $2 in https://*\?*) ask_shown=" [${2%%\?*}?...]" ;; esac
     # The capital letter is the default.
     case $3:$2 in
         check_yes:[Yy]*) ask_shown=; set -- "$1 (Y/n)" "$2" "$3" ;;
@@ -494,7 +500,7 @@ check_number() {
 choose() {
     [ -z "$back" ] || { answer=; return 0; }
     answer=$2
-    can_ask || return 0
+    can_ask || { not_asked "$1" "$answer"; return 0; }
     choose_values=$(printf '%s\n' "$3" | awk '{ if (!sub(/\t.*/, "")) $0 = $1; print }')
     tick_entries=$(printf '%s\n' "$3" | awk '{ sub(/^[^\t]*\t/, ""); print }')
     list_head=${4-}
@@ -516,6 +522,7 @@ choose() {
         choose_earlier=$(choose_row "$back_value")
         choose_default=${choose_earlier:-$choose_default}
     fi
+    debug "Choices for \"$1\": $(printf '%s\n' "$choose_values" | paste -sd , - | sed 's/,/, /g') (default: $(printf '%s\n' "$choose_values" | awk -v at="$choose_default" -v none="$none_text" 'NR == at { found = $0 } END { print (found == "" ? none : found) }'))"
     while :; do
         question_gap
         tick_back=
@@ -524,6 +531,7 @@ choose() {
             tick_keys "$1" choose_rows
             answer=$tick_at
         else
+            debug "The list gets numbers, as this terminal has no single keys or is too small for it."
             tick_at=0
             tick_side=6
             tick_look
@@ -752,7 +760,11 @@ tick() {
                     esac
                 done
             fi
+            # shellcheck disable=SC2086 # Without the spaces around it.
+            debug "Choices for \"$1\": ${tick_offered% } (ticked at the start, if in the list: $(set -f; set -- $tick_on; echo "${*:-$none_text}"))"
         fi
+    else
+        not_asked "$1" "$2"
     fi
     while :; do
         if [ -n "$tick_ask" ]; then
@@ -763,6 +775,7 @@ tick() {
                 tick_at=1
                 tick_keys "$1" tick_rows
             else
+                debug "The list gets numbers, as this terminal has no single keys or is too small for it."
                 tick_numbers "$1"
             fi
             [ -z "$back" ] || { answer=; return 0; }

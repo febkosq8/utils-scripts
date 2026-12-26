@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.1'
+version='1.6.2'
 title='SSH hardening'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Moves SSH to a chosen port and lets only chosen users log in, by default only with a key. Undoes itself if SSH does not come back.'
@@ -83,9 +83,11 @@ load_shared() {
 restart_ssh() {
     run systemctl daemon-reload
     if systemctl is-enabled --quiet "$service.socket" 2>/dev/null; then
+        debug "'$service.socket' is on, so systemd holds the port for SSH."
         # Here systemd holds the port for SSH. It cannot move while the service runs.
         run systemctl stop "$service.service" && run systemctl restart "$service.socket"
     else
+        debug "'$service.socket' is not on, so SSH opens the port itself."
         run systemctl enable --quiet "$service.service" && run systemctl restart "$service.service"
     fi
 }
@@ -95,14 +97,20 @@ check_firewall() {
     if command -v ufw >/dev/null 2>&1; then
         show_read ufw status
         rules=$(ufw status)
+        debug "UFW: $(quoted "$(printf '%s\n' "$rules" | grep '^Status: ')"). Rules that allow port '$port': '$(printf '%s\n' "$rules" | grep -Ec "^$port(/tcp)?[[:space:]].*ALLOW")'."
         if printf '%s\n' "$rules" | grep -q '^Status: active' &&
             ! printf '%s\n' "$rules" | grep -Eq "^$port(/tcp)?[[:space:]].*ALLOW"; then
             fail "The firewall does not allow port '$port'. Run: sudo ufw allow $port/tcp comment '${ufw_mark}SSH over every interface on port $port'"
         fi
+    else
+        debug "UFW is not installed, so it blocks nothing."
     fi
-    if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --quiet --state 2>/dev/null &&
-        ! firewall-cmd --quiet --query-port="$port/tcp"; then
+    if ! command -v firewall-cmd >/dev/null 2>&1 || ! firewall-cmd --quiet --state 2>/dev/null; then
+        debug "firewalld is not running, so it blocks nothing."
+    elif ! firewall-cmd --quiet --query-port="$port/tcp"; then
         fail "The firewall does not allow port '$port'. Run: sudo firewall-cmd --permanent --add-port=$port/tcp && sudo firewall-cmd --reload"
+    else
+        debug "firewalld is running and allows port '$port'."
     fi
 }
 
@@ -117,24 +125,34 @@ allow_port_in_selinux() {
     if ! semanage port -l | awk '$1 == "ssh_port_t"' | tr -d ',' | tr ' ' '\n' | grep -Fxq "$port"; then
         run semanage port -a -t ssh_port_t -p tcp "$port" || fail "SELinux did not allow SSH on port '$port'. Choose another port."
         success "SELinux now allows SSH on port '$port'."
+    else
+        debug "SELinux allows SSH on port '$port' already."
     fi
 }
 
 restore() {
     if [ -s "$work_dir/previous.conf" ]; then
+        debug "Going back to the settings file from before this run."
         run cp "$work_dir/previous.conf" "$config_file"
     else
+        debug "There was no settings file before this run, so the new one is removed."
         run rm -f "$config_file"
     fi
 }
 
 is_listening() {
+    show_read ss -Hltn "sport = :$port"
     tries=0
     while [ "$tries" -lt 10 ]; do
-        [ -z "$(ss -Hltn "sport = :$port")" ] || return 0
+        if [ -n "$(ss -Hltn "sport = :$port")" ]; then
+            debug "A program listens on port '$port'. Looks that found none before that: '$tries'."
+            return 0
+        fi
         tries=$((tries + 1))
         sleep 1
     done
+    debug "Nothing listens on port '$port' after '$tries' looks, one second apart."
+    service_state "$service.service" after
     return 1
 }
 
@@ -257,10 +275,13 @@ main() {
     ssh_now=$(sshd -T 2>/dev/null | tr '[:upper:]' '[:lower:]')
     port_before=$(printf '%s\n' "$ssh_now" | awk '$1 == "port" { print $2 }' | sort -u | paste -sd ' ' -)
     # Root and password logins start at no in the questions, also when they are on. So this line says what is on now.
-    ! can_ask || log "SSH now: port '${port_before:-unknown}', root login '$(ssh_setting permitrootlogin)', password login '$(ssh_setting passwordauthentication)'."
+    ssh_line="SSH now: port '${port_before:-unknown}', root login '$(ssh_setting permitrootlogin)', password login '$(ssh_setting passwordauthentication)'."
+    if can_ask; then log "$ssh_line"; else debug "$ssh_line"; fi
     if [ -z "$port" ]; then
         # This script refuses any other port than the one that another settings file sets.
-        port=$(only_one "$(other_ports)")
+        ports_set=$(other_ports)
+        debug "Ports that '$main_config' and other files in '$config_dir' set: $(quoted "$ports_set")."
+        port=$(only_one "$ports_set")
         if [ -n "$port" ]; then
             check check_port "$port"
             log "SSH stays on port '$port', as another SSH settings file sets it. To change it, remove the Port line there first."
@@ -289,6 +310,8 @@ main() {
             allow_root=$answer
         elif can_ask; then
             log "Root login stays off. $problem"
+        else
+            debug "Root login stays off. $problem"
         fi
     else
         check check_users root
@@ -306,7 +329,10 @@ main() {
             } | awk '$0 != "root" && !seen[$0]++')
             [ -n "$can_log_in" ] || fail "No user has $with yet. Run create-user.sh first."
             # The user who runs this is the one most likely to need it. The users of an earlier run stay ticked.
-            ticked="${SUDO_USER:-} $(sed -n 's/^AllowUsers //p' "$config_file" 2>/dev/null || :)"
+            users_now=$(sed -n 's/^AllowUsers //p' "$config_file" 2>/dev/null || :)
+            ticked="${SUDO_USER:-} $users_now"
+            debug "Users with $with, without root: $(quoted "$can_log_in")."
+            debug "These start ticked, if they are in that list: the one who called sudo, $(quoted "${SUDO_USER:-}"), and the ones an earlier run let in, $(quoted "$users_now")."
         fi
         answer=$(only_one "$can_log_in")
         # Never lock out the user who runs this without a question. Root has a question of its own.
@@ -332,6 +358,9 @@ main() {
         tries_now=$(sed -n 's/^MaxAuthTries //p' "$config_file")
         ! grep -q '^DisableForwarding yes' "$config_file" || block_now=y
         ! grep -q '^X11Forwarding yes' "$config_file" || x11_now=y
+        debug "An earlier run set in '$config_file': login tries $(quoted "$tries_now"), block forwarding '$block_now', X11 forwarding '$x11_now'. These are the defaults."
+    elif can_ask; then
+        debug "There is no '$config_file' of an earlier run, so the usual defaults are used."
     fi
     if [ -n "$max_tries" ]; then
         from_flag "Login tries per connection" --ssh-max-login-tries "$max_tries"
@@ -378,6 +407,7 @@ main() {
         for other_port in $(awk 'tolower($1) == "port" { print $2 }' "$file"); do
             [ "$other_port" = "$port" ] || fail "'$file' already sets port '$other_port'. Remove that line and run this again."
             write_port=0
+            debug "'$file' sets port '$port' already, so the new file has no Port line."
         done
     done
     debug "SSH service: $service. Write Port line: $write_port."
@@ -386,7 +416,10 @@ main() {
 
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
-    [ ! -f "$config_file" ] || cp "$config_file" "$work_dir/previous.conf"
+    if [ -f "$config_file" ]; then
+        cp "$config_file" "$work_dir/previous.conf"
+        debug "The old '$config_file' is kept until SSH is back on port '$port'."
+    fi
 
     log "Writing '$config_file'."
     {
@@ -424,13 +457,16 @@ main() {
             fail "Another SSH setting overrides '$wanted'. The old settings are back."
         fi
     done
+    debug "SSH accepts the new settings, and no other file overrides them."
 
     log "Restarting SSH on port '$port'."
+    service_state "$service.service" before
     if ! restart_ssh || ! is_listening; then
         restore
         restart_ssh || true
         fail "SSH did not start on port '$port'. The old settings are back."
     fi
+    service_state "$service.service" after
 
     log "Users who can log in: $(printf '%s\n' "$effective" | awk '$1 == "allowusers" { printf "%s%s", sep, $2; sep = " " }')"
     if [ "$allow_password" -eq 1 ]; then
@@ -439,6 +475,7 @@ main() {
     else
         success "SSH uses port '$port' and accepts keys only."
     fi
+    debug "SSH port before this: $(quoted "$port_before"). Now: '$port'."
     if [ "$port_before" != "$port" ] && { command -v ufw || command -v fail2ban-client; } >/dev/null 2>&1; then
         warn_alone "The SSH port changed. If you use firewall.sh or fail2ban.sh, run them again."
     fi

@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.12.0'
+version='1.13.0'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
@@ -127,6 +127,17 @@ in_list() {
 # Usage: one_line LIST. Prints the entries on one line, separated by spaces.
 one_line() {
     printf '%s\n' "$1" | paste -sd ' ' -
+}
+
+# Usage: found_in TEXT. A lookup that runs in $() cannot call debug. It prints each text for it on a line that starts with "# ", between
+# what it found. This shows those lines with debug, and sets $found to the rest.
+found_in() {
+    found=$(printf '%s\n' "$1" | sed '/^# /d')
+    while IFS= read -r found_note; do
+        [ -z "$found_note" ] || debug "$found_note"
+    done <<EOF
+$(printf '%s\n' "$1" | sed -n 's/^# //p')
+EOF
 }
 
 # Usage: option_hint OPTION. Prints which option is missing, but not in a question, where the answer is just typed.
@@ -559,6 +570,18 @@ settings_of() {
     esac
 }
 
+# Usage: settings_debug WHEN. Notes every setting of the table that settings_of made, with its value.
+settings_debug() {
+    debug "$settings_title $1: $({
+        printf '%s' "$settings_given" | awk -F '\t' '{ print $1 "\t" ($3 == "yes" ? "on" : $3 == "no" ? "off" : $3) }'
+        printf '%s' "$settings_rows" | awk -F '\t' -v words="$settings_words" -v on="$settings_on" '
+            BEGIN { split(words, word, " ") }
+            { now = $2 }
+            index(" " on " ", " " word[NR] " ") { if (now == "") now = "on" }
+            { print $1 "\t" (now == "" ? "off" : now) }'
+    } | awk -F '\t' -v none="$none_text" '{ printf "%s%s %s", (NR > 1 ? ", " : ""), $1, ($2 == none ? none : "\047" $2 "\047") }')."
+}
+
 # Usage: check_git TICKED. A name or email that is not known yet must be typed.
 check_git() {
     case "${git_name:+Name }${profile_name:+Name }$1 " in *'Name '*) ;; *) echo "Git needs a name. Switch Name to edit, to type it."; return 0 ;; esac
@@ -637,13 +660,24 @@ ask_settings() {
             case $label in Version) label='Node.js version' ;; Name) label='Git name' ;; Email) label='Git email' ;; esac
             from_flag "$label" "$flag" "$value"
         done
-        [ -n "$settings_rows" ] || continue
+        if [ -z "$settings_rows" ]; then
+            if [ -n "$settings_given" ]; then
+                settings_debug 'all come from options, so there is no table'
+            else
+                debug "No settings table for '$script', as it does not run or has nothing to set."
+            fi
+            continue
+        fi
+        settings_debug 'at the start'
         settings_at=$((settings_at + 1))
         table_rows 'Setting|Now|What it does' "${settings_rows%?}"
         tick "$settings_title ($settings_at of $settings_count)" "$settings_on" "$table_body" \
             "$settings_check" "$table_head" "$settings_words" "${settings_edits# }"
         settings_set "$script" "$settings_words" "$answer"
         [ -z "$back" ] || return 0
+        # What was chosen now counts as given, so this has the new values.
+        settings_of "$script"
+        settings_debug 'at the end'
     done
 }
 
@@ -656,20 +690,30 @@ gpg_as() {
 }
 
 # Lists the private GPG keys that can sign, in the keyrings of root and the login users. The lines are for table_rows
-# 'User|ID|Password|Expires|Name'. This starts no gpg-agent, and asks for no password.
+# 'User|ID|Password|Expires|Name'. This starts no gpg-agent, and asks for no password. It also prints lines for found_in.
 gpg_keys_find() {
     for gpg_user in root $(login_users | grep -vx root); do
         gpg_keys=$(home_of "$gpg_user")/.gnupg/private-keys-v1.d
-        [ -d "$gpg_keys" ] || continue
+        if [ ! -d "$gpg_keys" ]; then
+            echo "# User '$gpg_user' has no private GPG keys: there is no folder '$gpg_keys'."
+            continue
+        fi
+        echo "# Looked for private GPG keys of user '$gpg_user' in '$gpg_keys'."
         gpg_as "$gpg_user" gpg --batch --no-auto-check-trustdb --list-keys --with-colons --with-keygrip 2>/dev/null </dev/null | gpg_rows |
             while IFS=$(printf '\t') read -r look_id look_state look_ends look_grips _ look_name; do
-                [ "$look_state" = ok ] || continue
+                [ "$look_state" = ok ] || { echo "# GPG key '$look_id' of user '$gpg_user' does not count: '$look_state'."; continue; }
+                look_locked=
                 for look_grip in $look_grips; do
                     look_locked=$(gpg_as "$gpg_user" cat "$gpg_keys/$look_grip.key" 2>/dev/null </dev/null | gpg_locked)
                     [ -n "$look_locked" ] || continue
                     printf '%s\t%s\t%s\t%s\t%s\n' "$gpg_user" "$look_id" "$look_locked" "$(gpg_time "$look_ends")" "$look_name"
                     break
                 done
+                if [ -n "$look_locked" ]; then
+                    echo "# GPG key '$look_id' of user '$gpg_user' can be copied. It has a password: '$look_locked'."
+                else
+                    echo "# GPG key '$look_id' of user '$gpg_user' does not count: its private part is not here."
+                fi
             done
     done
 }
@@ -680,13 +724,15 @@ gpg_take() {
     gpg_read "$1"
     [ -z "$problem" ] || return 0
     [ -n "$gpg_dir" ] || gpg_dir=$(mktemp -d)
-    (umask 077 && cat <"$1" >"$gpg_dir/key") || problem="Could not copy '$1'."
+    (umask 077 && cat <"$1" >"$gpg_dir/key") || { problem="Could not copy '$1'."; return 0; }
+    debug "The GPG key from '$1' is in the temporary folder '$gpg_dir' until the container has it."
 }
 
 # Stops the gpg-agent that gpg_export started for the user in $gpg_stop.
 gpg_agent_stop() {
     [ -n "$gpg_stop" ] || return 0
     gpg_as "$gpg_stop" gpgconf --kill gpg-agent >/dev/null 2>&1 </dev/null || :
+    debug "Stopped the gpg-agent that this run started for user '$gpg_stop'."
     gpg_stop=
 }
 
@@ -699,7 +745,12 @@ gpg_export() {
     state_flush
     # An agent that was not there before would stay, and remember the password for a while.
     gpg_agent=$(gpg_as "$1" gpg-connect-agent --no-autostart 'GETINFO pid' /bye 2>/dev/null </dev/null | grep '^OK') || :
-    [ -n "$gpg_agent" ] || gpg_stop=$1
+    if [ -n "$gpg_agent" ]; then
+        debug "User '$1' has a gpg-agent already, so it stays."
+    else
+        gpg_stop=$1
+        debug "User '$1' has no gpg-agent yet, so the one that gpg starts is stopped after this."
+    fi
     # With loopback, gpg uses this terminal. The usual window of the agent cannot open the terminal of another user.
     (umask 077 && gpg_as "$1" gpg --pinentry-mode loopback --armor --export-secret-keys "$2" </dev/null >"$gpg_dir/key") || :
     gpg_agent_stop
@@ -726,6 +777,8 @@ ask_gpg_key() {
         busy_start 'Looking for keys...'
         gpg_found=$(gpg_keys_find)
         busy_stop
+        found_in "$gpg_found"
+        gpg_found=$found
     fi
     [ -n "$gpg_found" ] || gpg_keys_none
     while :; do
@@ -753,6 +806,7 @@ $(printf '%s\n' "$gpg_found" | awk -v key="$answer" '$2 " of " $1 == key { print
 EOF
             # After going back, a key that stays is there already. gpg would ask for its password again.
             if [ "$gpg_copied" = "$gpg_choice" ]; then
+                debug "GPG key '$gpg_id' was copied before, so it is not taken from the keyring again."
                 gpg_read "$gpg_dir/key"
             else
                 gpg_copied=
@@ -772,6 +826,7 @@ EOF
 gpg_drop() {
     [ -n "$gpg_dir" ] && [ -z "$gpg_id" ] || return 0
     rm -rf "$gpg_dir"
+    debug "Removed the copy of the GPG key in '$gpg_dir', as its question comes again."
     gpg_dir='' gpg_copied=''
 }
 
@@ -779,7 +834,9 @@ gpg_drop() {
 run_ended() {
     status_stop
     gpg_agent_stop
-    [ -z "$gpg_dir" ] || rm -rf "$gpg_dir"
+    [ -n "$gpg_dir" ] || return 0
+    [ ! -d "$gpg_dir" ] || debug "Removing the copy of the GPG key in '$gpg_dir'."
+    rm -rf "$gpg_dir"
 }
 
 # Lists the network bridges of this host, without the ones Proxmox makes for its firewall.
@@ -791,14 +848,16 @@ bridges_list() {
 }
 
 # Usage: storages CONTENT. Lists the active storages that can hold this content, as rows for choose_storage: name, type, free and
-# total space, and the free space in KB.
+# total space, and the free space in KB. It also prints lines for found_in.
 storages() {
     # The sizes are in KB.
     pvesm status --content "$1" 2>/dev/null | awk '
+        NR > 1 && $3 != "active" { print "# Storage \047" $1 "\047 does not count: its state is \047" $3 "\047." }
         NR > 1 && $3 == "active" {
             space = "-"
             if ($4 ~ /^[0-9]+$/ && $6 ~ /^[0-9]+$/ && $4 > 0) space = sprintf("%.0f GB / %.0f GB (%.0f%%)", $6 / 1048576, $4 / 1048576, 100 * $6 / $4)
             print $1 "\t" $2 "\t" space "\t" (space == "-" ? "-" : $6)
+            print "# Storage \047" $1 "\047 counts: type \047" $2 "\047, free \047" (space == "-" ? "unknown" : space) "\047."
         }'
 }
 
@@ -824,10 +883,14 @@ bridge_rows() {
     done
 }
 
-# Lists the downloaded templates on the storages for templates, each as STORAGE FILE. A storage that does not answer is left out.
+# Lists the downloaded templates on the storages for templates, each as STORAGE FILE. A storage that does not answer is left out. It also
+# prints lines for found_in.
 templates_list() {
     for value in $template_storages; do
-        timeout 15 pveam list "$value" 2>/dev/null | awk 'sub(/:vztmpl\//, " ", $1) { print $1 }' || :
+        entries=$(timeout 15 pveam list "$value" 2>/dev/null) || echo "# Storage '$value' gave no list of templates, or not within 15 seconds."
+        printf '%s\n' "$entries" | awk -v storage="$value" '
+            sub(/:vztmpl\//, " ", $1) { print $1; count++ }
+            END { print "# Templates on storage \047" storage "\047: \047" count + 0 "\047." }'
     done
 }
 
@@ -852,6 +915,11 @@ choose_ubuntu() {
 "
     done
     table_rows 'Version|LTS|Template' "${entries%?}"
+    if [ -n "$newest_lts" ]; then
+        debug "Default Ubuntu version: '$newest_lts', the newest long-term one."
+    else
+        debug "Default Ubuntu version: the newest one, as Proxmox has no long-term one."
+    fi
     choose_table "Ubuntu version of the container" "${newest_lts:-$(printf '%s\n' "$versions" | tail -n 1)}" "$table_body" "$table_head"
 }
 
@@ -909,13 +977,27 @@ guest_cards() {
     done
 }
 
-# Usage: guest_address ID TYPE CARD. Prints the IPv4 address that this card has now, or nothing. It never runs a program of a
-# container: nsenter lets this host's own ip command look at the container's network. A VM is asked through its agent.
+# Usage: container_network ID CARD. Prints the IPv4 address and the default gateway that this card has now, with - for one that it
+# does not have, and then ok, off (it does not run) or late (no answer in 2 seconds). It never runs a program of the container: nsenter
+# lets this host's own ip command look at the container's network.
+container_network() {
+    {
+        # shellcheck disable=SC2016 # The inner shell expands these.
+        timeout 2 sh -c 'pid=$(lxc-info -n "$1" -pH) && [ -n "$pid" ] || { echo off; exit; }
+            nsenter -t "$pid" -n ip -o -4 addr show dev "$2" scope global && nsenter -t "$pid" -n ip -4 route show default dev "$2"' sh "$1" "$2" ||
+            { [ $? -ne 124 ] || echo late; }
+    } | awk '
+        BEGIN { address = gateway = "-"; state = "ok" }
+        NF == 1 { state = $1; next }
+        $1 == "default" { if ($2 == "via" && gateway == "-") gateway = $3; next }
+        address == "-" { address = $4; sub(/\/.*/, "", address) }
+        END { print address, gateway, state }'
+} 2>/dev/null </dev/null
+
+# Usage: guest_address ID TYPE CARD. Prints the IPv4 address that this card has now, or nothing. A VM is asked through its agent.
 guest_address() {
     if [ "$2" = CT ]; then
-        # shellcheck disable=SC2016 # The inner shell expands these.
-        timeout 2 sh -c 'pid=$(lxc-info -n "$1" -pH) && [ -n "$pid" ] && nsenter -t "$pid" -n ip -o -4 addr show dev "$2" scope global' sh "$1" "$3" |
-            awk '{ sub(/\/.*/, "", $4); print $4; exit }'
+        container_network "$1" "$3" | awk '$1 != "-" { print $1 }'
     elif [ -e "/run/qemu-server/$1.pid" ]; then
         # The answer has one value per line. The card is the one with the same MAC address.
         timeout 2 qm guest cmd "$1" network-get-interfaces | awk -F '"' -v mac="$3" '
@@ -935,11 +1017,13 @@ guest_states() {
     wait
 } 2>/dev/null </dev/null
 
-# Usage: guest_rows BRIDGE. Prints rows for table_rows 'VLAN|Used by|State|IP|Type', by VLAN, or nothing when no guest has a VLAN.
+# Usage: guest_rows BRIDGE. Prints rows for table_rows 'VLAN|Used by|State|IP|Type', by VLAN, or nothing when no guest has a VLAN. It
+# also prints lines for found_in.
 guest_rows() {
     cards=$(guest_cards "$1")
     [ -n "$cards" ] || return 0
     states=$(guest_states) || :
+    [ -n "$states" ] || echo "# Proxmox did not tell in 2 seconds which containers and VMs run."
     printf '%s\n' "$cards" | (
         # Side by side, as each lookup can take 2 seconds.
         while read -r guest tag guest_type name card kind address; do
@@ -952,8 +1036,12 @@ guest_rows() {
                 esac
                 # A guest that is off or paused has no address to look up.
                 case $kind:$card:$state in
-                    Static:*|*:-:*|*:Stopped|*:Paused) ;;
-                    *) address=$(guest_address "$guest" "$guest_type" "$card" || :) ;;
+                    Static:*) echo "# $guest_type '$guest', VLAN '$tag': address '$address' is from its config." ;;
+                    *:Stopped|*:Paused) echo "# $guest_type '$guest', VLAN '$tag': no address is looked up, as its state is '$state'." ;;
+                    *:-:*) echo "# $guest_type '$guest', VLAN '$tag': no address is looked up, as it has no guest agent." ;;
+                    *)
+                        address=$(guest_address "$guest" "$guest_type" "$card" || :)
+                        echo "# $guest_type '$guest', VLAN '$tag': address looked up, found $(quoted "$address")." ;;
                 esac
                 [ "$name" != - ] || name=$none_text
                 printf '%s\t%s %s %s\t%s\t%s\t%s\n' "$tag" "$guest_type" "$guest" "$name" "$state" "${address:--}" "$kind"
@@ -984,14 +1072,24 @@ last_guest_first() {
 # a terminal there is none, as nobody saw the choice.
 ask_vlan() {
     answer=
-    can_ask && [ -z "$back" ] || return 0
+    can_ask || { debug "No VLAN, as nobody can be asked. Only --vlan sets one then."; return 0; }
+    [ -z "$back" ] || return 0
     # The lookups take a while, so after going back they only run again for another bridge.
     if [ "${guests_on-}" != "$bridge" ]; then
         busy_start 'Looking up the VLANs of other guests...'
         guests=$(guest_rows "$bridge")
-        [ -z "$guests" ] || guests=$(last_guest_first "$guests")
         busy_stop
+        found_in "$guests"
+        guests=$found
+        [ -z "$guests" ] || guests=$(last_guest_first "$guests")
         guests_on=$bridge
+        if [ -n "$guests" ]; then
+            debug "The config of '$(printf '%s\n' "$guests" | awk -F '\t' '{ print $2; exit }')' changed last, so its VLAN '${guests%%	*}' is the default."
+        else
+            debug "No container or VM on bridge '$bridge' has a VLAN, so no VLAN is the default."
+        fi
+    else
+        debug "Same bridge as before, so the VLANs are not looked up again."
     fi
     if [ -n "$guests" ]; then ask_yes "Use a VLAN for the container?" y; else ask_yes "Use a VLAN for the container?" n; fi
     if [ "$answer" -eq 0 ]; then
@@ -1052,21 +1150,29 @@ git_github_user() {
 # $github_found_in to where it is from. It never reads a token or a private key, and sends nothing.
 find_github_user() {
     github_found='' github_found_in=''
-    value=$(note_github_users | while read -r _ guest name; do
-        [ -n "$(github_name "$name")" ] || continue
+    debug "Looking for a GitHub user name in the notes of the containers, newest first."
+    found_in "$(note_github_users | while read -r _ guest name; do
+        if [ -z "$(github_name "$name")" ]; then
+            echo "# The name '$name' in the note of container '$guest' does not count: it is not a GitHub name."
+            continue
+        fi
         echo "$guest $name"
         break
-    done)
-    if [ -n "$value" ]; then
-        github_found=${value#* } github_found_in="the note of container '${value%% *}'"
+    done)"
+    if [ -n "$found" ]; then
+        github_found=${found#* } github_found_in="the note of container '${found%% *}'"
+        debug "GitHub user '$github_found' is in $github_found_in, so no other place is searched."
         return 0
     fi
     github_found=$(github_name "$(git_github_user "${SUDO_USER:-root}")")
     github_found_in="the Git settings of user '${SUDO_USER:-root}'"
-    [ -z "$github_found" ] && [ -n "$key_file" ] || return 0
+    debug "No note has one. Next place, $github_found_in: found $(quoted "$github_found")."
+    [ -z "$github_found" ] || return 0
+    [ -n "$key_file" ] || { debug "No file with public SSH keys was given, so there is no other place to search."; return 0; }
     # ssh-import-id leaves the account behind each key. This only reads the file that the option gave.
     github_found=$(github_name "$(sed -n 's/.*# ssh-import-id gh:\([A-Za-z0-9-]*\).*/\1/p' "$key_file" 2>/dev/null | head -n 1)")
     github_found_in="'$key_file'"
+    debug "Comments of the keys in '$key_file': found $(quoted "$github_found")."
 }
 
 # Says where the default for the import is from.
@@ -1087,43 +1193,98 @@ in_network() {
     is_ipv4 "$1" && [ "$(($(ip_number "$1") / net_size * net_size))" -eq "$net_first" ]
 }
 
-# Usage: gateway_fits ADDRESS. Can this be the gateway there? The first and last address of a network belong to no machine, except
-# in a network of two.
-gateway_fits() {
-    in_network "$1" && [ "$1" != "${ip%/*}" ] || return 1
-    [ "$net_size" -gt 2 ] || return 0
-    [ "$(ip_number "$1")" -ne "$net_first" ] && [ "$(ip_number "$1")" -ne $((net_first + net_size - 1)) ]
+# Usage: ip_text NUMBER. Prints the IPv4 address of a number.
+ip_text() {
+    echo "$(($1 >> 24)).$(($1 >> 16 & 255)).$(($1 >> 8 & 255)).$(($1 & 255))"
 }
 
-# Lists the containers with a fixed address and a gateway on the same bridge and VLAN, each as ID ADDRESS GATEWAY.
+# Usage: gateway_misfit ADDRESS. Prints why this cannot be the gateway there, or nothing when it can. The first and last address of a
+# network belong to no machine, except in a network of two.
+gateway_misfit() {
+    if ! in_network "$1"; then
+        echo 'it is outside the network'
+    elif [ "$1" = "${ip%/*}" ]; then
+        echo 'it is the address of the new container'
+    elif [ "$net_size" -gt 2 ]; then
+        case $(ip_number "$1") in
+            "$net_first"|$((net_first + net_size - 1))) echo 'it is the first or last address of the network' ;;
+        esac
+    fi
+}
+
+# Lists the containers on the same bridge and VLAN, by ID, each as ID ADDRESS GATEWAY. Without a fixed address and gateway in its
+# config, such as with DHCP, a container that runs is looked up. ADDRESS and GATEWAY are - when that finds no gateway. It also prints
+# lines for found_in.
 guest_gateways() {
     for value in /etc/pve/lxc/*.conf; do
         [ -r "$value" ] || continue
         guest=${value##*/}
         # Snapshots and pending changes follow the first [section].
-        awk -F '[ ,]+' -v id="${guest%.conf}" -v bridge="$bridge" -v tag="$vlan" '
+        awk -F '[ ,]+' -v id="${guest%.conf}" -v bridge="$bridge" -v tag="$vlan" -v none="$none_text" '
+            function shown(text) { gsub(/[^A-Za-z0-9:._-]/, "", text); return text == "" ? none : "\047" text "\047" }
             /^\[/ { exit }
             /^net[0-9]+: / {
+                cards++
                 split("", card)
                 for (i = 2; i <= NF; i++) { n = index($i, "="); card[substr($i, 1, n - 1)] = substr($i, n + 1) }
                 sub(/\/.*/, "", card["ip"])
-                if (card["bridge"] "" == bridge "" && card["tag"] "" == tag "" && card["ip"] != "" && card["gw"] != "") print id, card["ip"], card["gw"]
+                note = "# Container \047" id "\047, card " shown(card["name"]) ": bridge " shown(card["bridge"]) ", VLAN " shown(card["tag"])
+                if (card["bridge"] "" != bridge "") { print note ". Does not count: other bridge."; next }
+                if (card["tag"] "" != tag "") { print note ". Does not count: other VLAN."; next }
+                print note ", address " shown(card["ip"]) ", gateway " shown(card["gw"]) " in its config."
+                if (card["ip"] ~ /^[0-9.]+$/ && card["gw"] != "") print id, card["ip"], card["gw"]
+                else print id, "-", card["name"]
             }
+            END { if (!cards) print "# Container \047" id "\047 does not count: it has no network card." }
         ' "$value" 2>/dev/null || :
-    done
+    done | (
+        # Side by side, as each lookup can take 2 seconds.
+        while read -r guest address value; do
+            case $guest:$address in
+                '#:'*) printf '%s\n' "$guest $address $value"; continue ;;
+                *:-) ;;
+                *) echo "$guest $address $value"; continue ;;
+            esac
+            {
+                read -r address value state <<EOF
+$(container_network "$guest" "$value")
+EOF
+                # sort puts these below the line about its config.
+                case $state in
+                    off) echo "# Container '$guest', looked up: it is not running. Does not count." ;;
+                    late) echo "# Container '$guest', looked up: no answer in 2 seconds. Does not count." ;;
+                    *) echo "# Container '$guest', looked up: address '$address', gateway '$value' now." | sed "s/'-'/$none_text/g" ;;
+                esac
+                [ "$address" != - ] && [ "$value" != - ] || address=- value=-
+                echo "$guest $address $value"
+            } &
+        done
+        wait
+    ) | sort -k 1,1n
 }
 
-# Prints the default gateway of this host if it fits and is reached over the bridge, or over a VLAN interface on it.
+# Prints the default gateway of this host if it fits and is reached over the bridge, or over a VLAN interface on it. It also prints
+# lines for found_in.
 host_gateway() {
-    ip route show default 2>/dev/null | awk '
+    value=$(ip route show default 2>/dev/null | awk '
         {
             via = dev = ""
             for (i = 1; i < NF; i++) { if ($i == "via") via = $(i + 1); if ($i == "dev") dev = $(i + 1) }
             sub(/@.*/, "", dev)
             if (via != "" && dev != "") print via, dev
-        }' | while read -r address value; do
-        gateway_fits "$address" || continue
-        [ "$value" = "$bridge" ] || ip -o link show dev "$value" 2>/dev/null | grep -Fq "@$bridge: " || continue
+        }')
+    [ -n "$value" ] || echo "# This host has no default gateway."
+    printf '%s\n' "$value" | while read -r address value; do
+        [ -n "$address" ] || continue
+        misfit=$(gateway_misfit "$address")
+        if [ -z "$misfit" ] && [ "$value" != "$bridge" ] && ! ip -o link show dev "$value" 2>/dev/null | grep -Fq "@$bridge: "; then
+            misfit="'$value' is not bridge '$bridge' or a VLAN on it"
+        fi
+        if [ -n "$misfit" ]; then
+            echo "# Gateway '$address' of this host, over '$value', does not count: $misfit."
+            continue
+        fi
+        echo "# Gateway '$address' of this host, over '$value', fits."
         echo "$address"
         break
     done
@@ -1135,33 +1296,62 @@ find_gateway() {
     gateway_guess='' gateway_from='' gateway_known=1
     net_size=$((1 << (32 - ${ip#*/})))
     net_first=$(($(ip_number "${ip%/*}") / net_size * net_size))
+    debug "Looking for a gateway on bridge '$bridge', VLAN $(quoted "$vlan"). The network of '$ip' is '$(ip_text "$net_first")' to '$(ip_text $((net_first + net_size - 1)))'."
+    # The lookups take a while, so after going back they only run again for another bridge or VLAN.
+    if [ "${gateways_on-}" != "$bridge $vlan" ]; then
+        busy_start 'Looking up the gateway of other containers...'
+        gateways=$(guest_gateways)
+        busy_stop
+        found_in "$gateways"
+        gateways=$found
+        gateways_on="$bridge $vlan"
+    else
+        debug "Same bridge and VLAN as before, so the containers are not looked up again."
+    fi
     # The most used one, with the first container that has it.
-    value=$(guest_gateways | while read -r guest address value; do
-        ! in_network "$address" || ! gateway_fits "$value" || echo "$guest $value"
+    found_in "$(printf '%s\n' "$gateways" | while read -r guest address value; do
+        [ "${address:--}" != - ] || continue
+        if ! in_network "$address"; then
+            echo "# Container '$guest' does not count: its address '$address' is outside the network."
+            continue
+        fi
+        misfit=$(gateway_misfit "$value")
+        if [ -z "$misfit" ]; then echo "$guest $value"; else echo "# Gateway '$value' of container '$guest' does not count: $misfit."; fi
     done | awk '
+        /^#/ { print; next }
         !($2 in id) { id[$2] = $1; list[++count] = $2 }
         { used[$2]++ }
         END {
-            for (i = 1; i <= count; i++) if (used[list[i]] > most) { most = used[list[i]]; best = list[i] }
+            for (i = 1; i <= count; i++) {
+                print "# Containers that use gateway \047" list[i] "\047: \047" used[list[i]] "\047."
+                if (used[list[i]] > most) { most = used[list[i]]; best = list[i] }
+            }
             if (count) print id[best], best
-        }')
-    if [ -n "$value" ]; then
-        gateway_guess=${value#* }
-        gateway_from="Container '${value%% *}' uses gateway '$gateway_guess' in this network."
+        }')"
+    if [ -n "$found" ]; then
+        gateway_guess=${found#* }
+        gateway_from="Container '${found%% *}' uses gateway '$gateway_guess' in this network."
+        debug "Chosen as the default gateway: '$gateway_guess', the one that most containers use."
         return 0
     fi
-    gateway_guess=$(host_gateway)
+    debug "No container gives a gateway that counts, so the gateway of this host is next."
+    found_in "$(host_gateway)"
+    gateway_guess=$found
     if [ -n "$gateway_guess" ]; then
         gateway_from="The gateway of $this_host is '$gateway_guess', in this network."
+        debug "Chosen as the default gateway: '$gateway_guess', the one of this host."
         return 0
     fi
     gateway_known=
-    [ "$net_size" -gt 2 ] || return 0
-    value=$((net_first + 1))
-    value=$((value >> 24)).$((value >> 16 & 255)).$((value >> 8 & 255)).$((value & 255))
-    gateway_fits "$value" || return 0
+    [ "$net_size" -gt 2 ] || { debug "No default gateway: the network is too small for a guess."; return 0; }
+    value=$(ip_text $((net_first + 1)))
+    misfit=$(gateway_misfit "$value")
+    [ -z "$misfit" ] || { debug "No default gateway: the first address '$value' cannot be it, as $misfit."; return 0; }
     gateway_guess=$value
-    gateway_from='No gateway is known for this network, so the first address is the default. This is a guess.'
+    debug "The first address '$value' is the default gateway, as a guess."
+    gateway_from='No gateway is known for this network'
+    case $gateways in *' - -'*) gateway_from='Could not read a gateway from the containers on this network' ;; esac
+    gateway_from="$gateway_from, so the first address is the default. This is a guess."
 }
 
 # Usage: gateway_line QUESTION DEFAULT CHECK. The part of ask that reads the answer, with the line about the default above it. An
@@ -1179,6 +1369,8 @@ ask_gateway() {
     if [ "${gateway_for-}" != "$bridge $vlan $ip" ]; then
         find_gateway
         gateway_for="$bridge $vlan $ip"
+    else
+        debug "Same bridge, VLAN and address as before, so the default gateway stays $(quoted "$gateway_guess")."
     fi
     if can_ask; then
         # An earlier answer only counts for the same network.
@@ -1367,6 +1559,7 @@ count_kept() {
 
 # Usage: step_failed DIR. DIR is the folder in the container where the step keeps its state file.
 step_failed() {
+    debug "'$step_shown' ended with exit code '$in_code'. Looking for its state file in '$1' in the container."
     step_error="'$step_shown' failed after '$(took "$step_t0")'."
     # Only a file written since the step started is from this run. A step that failed in the download has none.
     step_file=$(in_container find "$1" -name "$step-*_UTC.log" -newermt "@$step_t0" 2>/dev/null | head -n 1)
@@ -1456,6 +1649,7 @@ user_step() {
     user_state=$user_home/.local/state/febkosq8-utils-scripts
     # The step may call sudo with no one there to type a password, so allow it until the step ends.
     if [ "$passwordless" -eq 0 ]; then
+        debug "'$user' needs a password for sudo, so a temporary rule lets this step use it without one."
         temp_sudo_added=1
         # shellcheck disable=SC2016 # The container's shell expands these.
         run_in_container sh -c 'printf "%s ALL=(ALL:ALL) NOPASSWD: ALL\n" "$1" > "$2" && chmod 440 "$2"' sh "$user" "$temp_sudo" ||
@@ -1476,6 +1670,7 @@ user_step() {
 full_update() {
     stage_step full-update
     step_t0=$(date +%s)
+    debug "A failed update of the package list is tried up to '6' times. The other two parts are not tried again."
     say RUN "In container '$id', as 'root': apt-get -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold with update, then with full-upgrade, then with autoremove."
     # A timer in the container can use apt at this moment. The timeout does not cover the lock of "update", so that is tried again.
     # shellcheck disable=SC2016 # The container's shell expands these.
@@ -1492,6 +1687,7 @@ done'; then
     else
         # The setup itself is done, so this does not stop the run. The end says how to do it later.
         update_failed=1
+        debug "The full update ended with exit code '$in_code' after '$(took "$step_t0")'. The setup goes on without it."
         warn "Could not update every package in container '$id'."
     fi
 }
@@ -1611,7 +1807,7 @@ key_sources() {
     {
         [ -z "$key_file" ] || "$1" '' "$key_file"
         [ -z "$github" ] || "$1" "https://github.com/$github.keys" "github.com/$github" "$(printf '%s\n' "$github_keys" | grep -c .)"
-        [ -z "$url" ] || "$1" "$url" "$(if [ "$1" = source_text ]; then printf '%s' "$url_shown"; else printf '%s' "$url"; fi)" "$(printf '%s\n' "$url_keys" | grep -c .)"
+        [ -z "$url" ] || "$1" "$url" "$url" "$(printf '%s\n' "$url_keys" | grep -c .)"
         [ "$add_febkosq8_ssh_keys" -eq 0 ] || "$1" "https://$febkosq8_keys" "$febkosq8_keys"
     } | awk -v none="$no_source" '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 } END { print NR ? "" : none }'
 }
@@ -1737,11 +1933,12 @@ note_text() {
 # Usage: write_note running|finished|stopped. Sets the note of the new container. A note that fails never stops the setup.
 write_note() {
     note_links=1
-    [ -z "$steps_run" ] || versions_read
+    [ -z "$steps_run" ] || { versions_read; debug "Versions of the scripts that ran in the container: $(quoted "$step_versions")."; }
     note=$(note_text "$1")
     # Proxmox allows 8192 characters and keeps the line breaks. A very long address fits only without its link.
-    [ "${#note}" -le 8192 ] || { note_links=0; note=$(note_text "$1"); }
-    # The note is long, and the address of the public keys in it can hold a token.
+    [ "${#note}" -le 8192 ] || { debug "The note has '${#note}' characters, and Proxmox allows '8192'. So its links are left out."; note_links=0; note=$(note_text "$1"); }
+    debug "Note of the container: state '$1', '${#note}' characters."
+    # The note is too long to show.
     say RUN "pct set $id --description '<textOfTheNote>'"
     pct set "$id" --description "$note" ||
         warn "Could not write the note of container '$id'."
@@ -1770,8 +1967,15 @@ root_only() {
 # Sets $todo_file. Root runs that file, so it is never in a folder that another user can change.
 todo_path() {
     todo_dir=$(state_root_dir)
-    if [ -n "$state_given_dir" ] && root_only "$state_given_dir"; then todo_dir=$state_given_dir; fi
+    if [ -z "$state_given_dir" ]; then
+        :
+    elif root_only "$state_given_dir"; then
+        todo_dir=$state_given_dir
+    else
+        debug "The to-do script does not go in '$state_given_dir', as others than root can change that folder."
+    fi
     todo_file=$todo_dir/to-do-$id.sh
+    debug "Place of the to-do script, if one is needed: '$todo_file'."
     todo_sudo=
     [ -z "${SUDO_USER:-}" ] || todo_sudo='sudo '
     todo_run="${todo_sudo}sh $(shell_quote "$todo_file")"
@@ -1846,19 +2050,20 @@ item_text() {
 # Restarts the container, if it still needs that, and waits until it has network again.
 do_restart() {
     # Else a container that cannot be reached would look like one that needs no restart.
-    pct exec "$id" -- true </dev/null || return 1
+    pct exec "$id" -- true </dev/null || { debug "Container '$id' runs no command, so it cannot be checked."; return 1; }
     show_read pct exec "$id" -- test -f /var/run/reboot-required
     if ! pct exec "$id" -- test -f /var/run/reboot-required </dev/null; then
         log "Container '$id' no longer needs a restart."
         return 0
     fi
+    debug "The file '/var/run/reboot-required' is there, so the container still needs a restart."
     run pct reboot "$id" </dev/null || return 1
     log "Waiting until container '$id' answers and has network again. This can take up to '2m 0s'."
     restart_t0=$(date +%s)
     # The file is gone after the restart, so this never takes the container from before it for the new one.
     until ! pct exec "$id" -- test -f /var/run/reboot-required </dev/null >/dev/null 2>&1 &&
         pct exec "$id" -- getent hosts raw.githubusercontent.com </dev/null >/dev/null 2>&1; do
-        [ "$ctrl_c" -eq 0 ] || return 1
+        [ "$ctrl_c" -eq 0 ] || { debug "Ctrl-C ended the wait after '$(took "$restart_t0")'."; return 1; }
         if [ $(($(date +%s) - restart_t0)) -ge 120 ]; then
             state_flush
             say ERROR "Container '$id' has no working network '$(took "$restart_t0")' after the restart. Its state: '$(pct status "$id" 2>&1)'." >&2
@@ -1875,10 +2080,12 @@ do_tailscale() {
     if pct exec "$id" -- tailscale status </dev/null >/dev/null 2>&1; then
         log "Already signed in."
     else
+        debug "Tailscale is not signed in yet, or does not answer."
         show_command pct exec "$id" -- tailscale up
         ask_user "Do this now: sign in to Tailscale" "Open the link below in your browser and sign in. After that, this goes on by itself."
         on_terminal pct exec "$id" -- tailscale up || return 1
     fi
+    debug "Settings from the setup: routes to share $(quoted "$tailscale_routes"), exit node '$tailscale_exit_node', accept routes '$tailscale_accept_routes', with 1 for on."
     # Only now, as the first "tailscale up" puts every setting back to its default.
     run pct exec "$id" -- tailscale set --accept-dns=true </dev/null || return 1
     [ "$tailscale_accept_routes" -eq 0 ] || run pct exec "$id" -- tailscale set --accept-routes=true </dev/null || return 1
@@ -1894,6 +2101,7 @@ do_password() {
     if pct exec "$id" -- passwd -S "$1" </dev/null 2>/dev/null | awk '$2 ~ /^PS?$/ { found = 1 } END { exit !found }'; then
         log "'$1' already has a password."
     else
+        debug "'$1' has no password yet, or its state could not be read."
         show_command pct exec "$id" -- passwd "$1"
         ask_user "Do this now: choose a password for '$1'" "Type a new password for '$1' in container '$id', two times. You do not see it while you type."
         on_terminal pct exec "$id" -- passwd "$1"
@@ -1912,6 +2120,7 @@ config=$(pct config "$id" 2>/dev/null) || stop "There is no container '$id' on $
 name=$(printf '%s\n' "$config" | sed -n 's/^hostname: //p' | head -n 1)
 [ "$name" = "$hostname" ] || stop "Container '$id' is now called '$name', not '$hostname', so '$file' is not for it. You can delete that file."
 log "This script runs on $this_host. Its 'pct exec' commands run inside container '$id' ('$hostname')."
+debug "Container '$id' has the expected name '$hostname'. Items to do: $(quoted "$items")."
 if [ "$(pct status "$id" 2>/dev/null)" != 'status: running' ]; then
     block_start "$color_yellow" "Run these lines one by one on $this_host to start container '$id' first"
     block_command "${again%%sh *}pct start $id
@@ -1932,6 +2141,7 @@ for item in $items; do
     printf '%s=== To do %s of %s: %s ===%s\n' "$color_bold" "$at" "$count" "$text" "$color_off"
     if [ "$restart_failed" -eq 1 ]; then
         # Without a working container, this can only fail too.
+        debug "Not tried, as the restart did not work."
         item_code=1
     elif [ "$item" = restart ]; then
         do_restart || item_code=1 restart_failed=1
@@ -2021,6 +2231,10 @@ left_inside() {
 
 # Removes the temporary sudo rule and the copies of the private keys and the GPG key. If that fails, the next call tries again. The last one is on exit.
 cleanup() {
+    case $temp_key_added$temp_gpg_added$temp_sudo_added in
+        000) debug "Clean-up: no temporary file is left in the container." ;;
+        *) debug "Clean-up of the container: private SSH keys '$temp_key_added', GPG key '$temp_gpg_added', sudo rule '$temp_sudo_added', with 1 for one that is still there." ;;
+    esac
     if [ "$temp_key_added" -eq 1 ]; then
         if run_in_container rm -rf "$temp_key_dir"; then
             temp_key_added=0
@@ -2162,8 +2376,10 @@ main() {
         busy_start 'Reading the list of templates...'
         available=$(pveam available --section system 2>/dev/null | awk '{ print $2 }' | grep -E '^ubuntu-[0-9]+\.[0-9]+-standard_' || true)
         busy_stop
+        show_read pveam available --section system
         versions=$(printf '%s\n' "$available" | sed -E 's/^ubuntu-([0-9.]+)-.*/\1/' | sort -un)
         if [ -n "$available" ]; then
+            debug "Ubuntu templates that Proxmox can download: $(quoted "$available")."
             machine_passed "Ubuntu templates: $(one_line "$versions")."
         else
             machine_failed "Proxmox lists no Ubuntu templates. Check that this host can reach the internet."
@@ -2172,6 +2388,9 @@ main() {
         busy_start 'Looking at the storages...'
         template_rows=$(storages vztmpl)
         busy_stop
+        show_read pvesm status --content vztmpl
+        found_in "$template_rows"
+        template_rows=$found
         template_storages=$(printf '%s\n' "$template_rows" | cut -f 1)
         if [ -n "$template_storages" ]; then
             machine_passed "storages for templates: $(one_line "$template_storages")."
@@ -2182,6 +2401,9 @@ main() {
         busy_start 'Looking at the storages...'
         disk_rows=$(storages rootdir)
         busy_stop
+        show_read pvesm status --content rootdir
+        found_in "$disk_rows"
+        disk_rows=$found
         disk_storages=$(printf '%s\n' "$disk_rows" | cut -f 1)
         if [ -n "$disk_storages" ]; then
             machine_passed "storages for container disks: $(one_line "$disk_storages")."
@@ -2190,6 +2412,8 @@ main() {
         fi
         machine_check "which network bridges are there"
         bridges=$(bridges_list)
+        show_read ip -o link show type bridge
+        debug "Bridges with a name that starts with 'fwbr' are left out, as Proxmox makes those for its firewall."
         if [ -n "$bridges" ]; then
             machine_passed "network bridges: $(one_line "$bridges")."
         else
@@ -2205,6 +2429,9 @@ main() {
     # Reads exactly 8 bytes: an endless tr </dev/urandom | head pipe can hang when SIGPIPE is ignored.
     default_hostname="ubuntu-$(od -An -N8 -tu1 /dev/urandom | awk '{ for (i = 1; i <= NF; i++) printf "%s", substr("abcdefghijklmnopqrstuvwxyz0123456789", $i % 36 + 1, 1) }')"
     host_timezone=$(timedatectl show --property=Timezone --value 2>/dev/null || true)
+    debug "Long-term versions of Ubuntu, with an even year and .04: $(quoted "$lts_versions")."
+    debug "Random host name of this run: '$default_hostname'."
+    debug "Time zone of this host, the default for the container: $(quoted "$host_timezone")."
 
     # The options, before any question.
     for value in $turned_off; do
@@ -2269,6 +2496,7 @@ main() {
         url_fetch "$url_from"
         [ -z "$problem" ] || fail "$problem"
     fi
+    debug "All values that came from options are valid."
 
     stage_start Questions
     can_ask || log "There is nothing to ask in this run."
@@ -2277,7 +2505,7 @@ main() {
     # variable that ask_questions changes and that has a value before it must be here.
     back_run ask_questions 'id hostname ubuntu template_storage storage disk cores memory swap bridge vlan ip gateway privileged onboot
         github_user profile_name profile_email github_email user_default user skip git tailscale docker node cloudflared
-        key_file github github_keys url url_shown url_keys add_febkosq8_ssh_keys private_keys gpg_file gpg_id gpg_name passwordless timezone
+        key_file github github_keys url url_keys add_febkosq8_ssh_keys private_keys gpg_file gpg_id gpg_name passwordless timezone
         never_ban_host never_ban_host_on never_ban ssh_port allow_root allow_password max_tries block_forwarding allow_x11
         open_ports interfaces forward ban_after ban_time routes exit_node accept_routes docker_no_sudo node_version pnpm pm2
         git_name git_email github_ssh zsh no_reboot reboot_after reboot_at'
@@ -2293,6 +2521,8 @@ ask_questions() {
         # When it fails, it runs again to show why. An error would be drawn into the spinner.
         next_id=$(pvesh get /cluster/nextid 2>/dev/null) || { busy_stop; next_id=$(pvesh get /cluster/nextid) || :; }
         busy_stop
+        show_read pvesh get /cluster/nextid
+        debug "Next free container ID of Proxmox, the default: $(quoted "$next_id")."
     fi
     given "Container ID" --id "$id" || { ask "Container ID" "$next_id" check_id; id=$answer; }
     given "Host name" --hostname "$hostname" || { ask "Host name" "$default_hostname" check_hostname; hostname=$answer; }
@@ -2300,27 +2530,45 @@ ask_questions() {
         busy_start 'Looking for downloaded templates...'
         downloaded=$(templates_list)
         busy_stop
+        found_in "$downloaded"
+        downloaded=$found
+        debug "Downloaded templates, each behind its storage: $(quoted "$downloaded")."
     fi
     given "Ubuntu version" --ubuntu "$ubuntu" || { choose_ubuntu; ubuntu=$answer; }
     # A storage that has the template already is used without a question, so nothing is downloaded twice.
     if ! given "Storage for the template" --template-storage "$template_storage"; then
         value=$(storages_with "$ubuntu")
         template_storage=$(pick_default "${value:-$template_storages}" local)
+        debug "Template '$(template_of "$ubuntu")' is on these storages: $(quoted "$value")."
+        debug "Default storage for the template: '$template_storage'. 'local' goes first, then the first of the list."
         if [ -z "$value" ]; then
             choose_storage "Storage to download the Ubuntu template to" "$template_storage" "$template_rows"; template_storage=$answer
         elif can_ask; then
             log "The template is already downloaded on '$template_storage'."
         fi
     fi
-    given "Storage for the disk" --storage "$storage" || { choose_storage "Storage for the disk of the container" "$(most_free "$disk_rows")" "$disk_rows"; storage=$answer; }
+    given "Storage for the disk" --storage "$storage" || {
+        value=$(most_free "$disk_rows")
+        debug "Default storage for the disk: '$value'. It has the most free space, or it is 'local-lvm' or the first of equal ones."
+        choose_storage "Storage for the disk of the container" "$value" "$disk_rows"; storage=$answer
+    }
     given "Disk size in GB" --disk "$disk" || { ask "Disk size in GB" 15 check_disk; disk=$answer; }
     given "CPU cores" --cores "$cores" || { ask "CPU cores" 2 check_cores; cores=$answer; }
     given "Memory in MB" --memory "$memory" || { ask_size "Memory of the container in MB" 2048 check_memory; memory=$answer; }
     given "Swap in MB" --swap "$swap" || { ask_size "Swap of the container in MB. 0 for none" 1024 check_swap; swap=$answer; }
-    given "Network bridge" --bridge "$bridge" || { busy_start 'Looking at the network bridges...'; table_rows 'Bridge|Address|Used by' "$(bridge_rows)"; busy_stop; choose_table "Network bridge that connects the container" "$(pick_default "$bridges" vmbr0)" "$table_body" "$table_head"; bridge=$answer; }
+    given "Network bridge" --bridge "$bridge" || {
+        busy_start 'Looking at the network bridges...'; table_rows 'Bridge|Address|Used by' "$(bridge_rows)"; busy_stop
+        value=$(pick_default "$bridges" vmbr0)
+        debug "Default bridge: '$value'. 'vmbr0' goes first, then the first of the list."
+        choose_table "Network bridge that connects the container" "$value" "$table_body" "$table_head"; bridge=$answer
+    }
     given "VLAN" --vlan "$vlan" || { ask_vlan; vlan=$answer; }
     given "IP address" --ip "$ip" || { ask_with=ip_line; ask "IP address, such as 192.168.1.50, or dhcp" dhcp check_ip; ask_with='' ip=$answer; }
-    [ "$ip" = dhcp ] || given "Gateway address" --gateway "$gateway" || { ask_gateway; gateway=$answer; }
+    if [ "$ip" = dhcp ]; then
+        debug "No gateway is needed, as DHCP gives one."
+    else
+        given "Gateway address" --gateway "$gateway" || { ask_gateway; gateway=$answer; }
+    fi
     given "Privileged container" --privileged "${privileged:+yes}" || { ask_yes "Make the container privileged? Root inside is then root on this host" n; privileged=$answer; }
     given "Start when Proxmox starts" "$(flag_of start-on-boot "$onboot")" "$(yes_no "$onboot")" || { ask_yes "Start the container when Proxmox starts?" y; onboot=$answer; }
     [ -z "$back" ] || return 0
@@ -2338,7 +2586,16 @@ ask_questions() {
             fi
         fi
         user_default=$(printf '%s\n' "$github_user" | tr '[:upper:]' '[:lower:]')
-        [ -z "$(check_user "$user_default")" ] || user_default=
+        if [ -z "$user_default" ]; then
+            debug "No default for the user, as there is no GitHub name."
+        elif [ -n "$(check_user "$user_default")" ]; then
+            debug "No default for the user: the GitHub name '$user_default' cannot be a user name here."
+            user_default=
+        else
+            debug "Default user: '$user_default', from the GitHub name."
+        fi
+    else
+        debug "No GitHub name is looked for, as nobody can be asked if it is right."
     fi
     given "User" --user "$user" || { ask "User to create inside the container" "$user_default" check_user; user=$answer; }
     [ -z "$back" ] || return 0
@@ -2379,13 +2636,15 @@ ask_questions() {
         [ -z "$back" ] || return 0
         set_picks "$answer"
     else
+        debug "No list of scripts, as options settled each one."
         check check_picks ''
     fi
+    debug "Scripts that do not run: $(quoted "${skip# }"). Git '${git:-0}', Tailscale '${tailscale:-0}', Docker '${docker:-0}', Node.js '${node:-0}', Cloudflared '${cloudflared:-0}', with 1 for one that runs."
 
-    # In the order of the list below. The part of a web address after ? or # can be a token.
+    # In the order of the list below.
     [ -z "$key_file" ] || from_flag "Public SSH keys from a file" --add-file-public-ssh-keys "$key_file"
     [ "$add_github" -eq 0 ] || from_flag "Public SSH keys from GitHub" --add-github-user-public-ssh-keys "$github"
-    [ -z "$url" ] || from_flag "Public SSH keys from a web page" --add-url-public-ssh-keys "$(case $url in *[?#]*) ;; *) echo "$url" ;; esac)"
+    [ -z "$url" ] || from_flag "Public SSH keys from a web page" --add-url-public-ssh-keys "$url"
     [ -z "$add_febkosq8_ssh_keys" ] || from_flag "Public SSH keys of Febkosq8" --add-febkosq8-public-ssh-keys yes
     [ "$add_github" -eq 0 ] || [ -n "$github" ] || ask_keys github_fetch "GitHub name or address" check_github
     [ -z "$back" ] || return 0
@@ -2431,12 +2690,19 @@ ask_questions() {
             [ -n "$problem" ] || break
             say ERROR "$problem" >&2
         done
+    else
+        debug "No list of key sources, as options settled each one."
     fi
     add_febkosq8_ssh_keys=${add_febkosq8_ssh_keys:-0}
+    debug "Public SSH keys: file $(quoted "$key_file"), GitHub $(quoted "$github"), web page $(quoted "$url"), Febkosq8 '$add_febkosq8_ssh_keys'."
     github_user=${github_user:-$github}
     given "Private SSH keys" --add-private-ssh-key "$(printf '%s\n' "$private_keys" | paste -sd , - | sed 's/,/, /g')" || ask_private_keys "$user"
     private_shown=$(printf '%s\n' "${private_keys:-$none_text}" | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')
-    [ "$git" -eq 0 ] || given "GPG key" --git-add-private-gpg-key "$gpg_file" || ask_gpg_key
+    if [ "$git" -eq 0 ]; then
+        debug "No GPG key is asked for, as Git is off."
+    else
+        given "GPG key" --git-add-private-gpg-key "$gpg_file" || ask_gpg_key
+    fi
     [ -z "$gpg_id" ] || warn "Anyone with root in the container gets the file of GPG key '$gpg_id'.$(if [ "$gpg_password" = yes ]; then echo ' Its password still protects it.'; else echo ' It has no password, so they can sign as you.'; fi)"
     # On by default, as the owner of this repository chose for these containers. create-user.sh by itself keeps it off.
     given "Sudo without a password" "$(flag_of passwordless-sudo "$passwordless")" "$(yes_no "$passwordless")" || { ask_yes "Let '$user' use sudo without a password?" y; passwordless=$answer; }
@@ -2449,13 +2715,16 @@ ask_questions() {
         if [ -n "$problem" ]; then
             warn "$problem"
             # Without anyone to ask, Git then runs only when an option asked for it.
-            [ -n "$git_given" ] || can_ask || git=0
+            [ -n "$git_given" ] || can_ask || { git=0; debug "Git is off now, as it has no name and email, and nobody can be asked."; }
         fi
+    else
+        debug "GitHub is not asked for a Git name and email: Git is off, there is no account, or both are known."
     fi
     [ -z "$gpg_id" ] || gpg_profile
     # Failed logins from this host must not lock it out. Other addresses come on top of these.
     if [ "$never_ban_host_on" -eq 1 ] && ! skipped fail2ban; then
         never_ban_host=$(host_addresses | paste -sd ' ' -)
+        debug "Addresses of this host on bridge '$bridge' and on its default route: $(quoted "$never_ban_host")."
         [ -n "$never_ban_host" ] || warn "Found no address of this Proxmox host, so Fail2Ban can ban it."
     fi
     ask_settings
@@ -2488,7 +2757,9 @@ ask_questions() {
     features=nesting=1
     if [ "$docker" -eq 1 ] && [ "$privileged" -eq 0 ]; then
         features="$features,keyctl=1"
+        debug "The container gets 'keyctl', as Docker needs it in one that is not privileged."
     fi
+    debug "Newest template of Ubuntu '$ubuntu': '$template'."
     net="name=eth0,bridge=$bridge,ip=$ip${gateway:+,gw=$gateway}${vlan:+,tag=$vlan}"
     net_shown="$bridge${vlan:+, VLAN $vlan}, $ip${gateway:+, gateway $gateway}"
     cores_s=s
@@ -2568,6 +2839,7 @@ create_container() {
         [ -z "$key_file" ] || grep -Ev '^[[:space:]]*(#|$)' "$key_file" >"$work_dir/keys"
         [ -z "$github" ] || keys_new "$github_keys" "$work_dir/keys" >>"$work_dir/keys"
         [ -z "$url" ] || keys_new "$url_keys" "$work_dir/keys" >>"$work_dir/keys"
+        debug "Public SSH keys for root of the container, each one once: '$(grep -c . "$work_dir/keys")'. The user gets the same ones."
         set -- "$@" --ssh-public-keys "$work_dir/keys"
     fi
     # Stopped at this point, Proxmox can have made the container already, or a part of it.
@@ -2578,7 +2850,7 @@ create_container() {
     unfinished=1 state_left=
     stage_step 'container start'
     # An old to-do script is for a container that had this ID before.
-    [ ! -e "$todo_file" ] || show_command rm -f "$todo_file"
+    if [ -e "$todo_file" ]; then show_command rm -f "$todo_file"; else debug "There is no old to-do script '$todo_file'."; fi
     rm -f "$todo_file" 2>/dev/null || :
     write_note running
     if [ "$tailscale" -eq 1 ]; then
@@ -2591,8 +2863,10 @@ create_container() {
     stage_step network
     tries=0
     network_t0=$(date +%s)
+    debug "Waiting until the container can look up 'raw.githubusercontent.com', for up to '60' tries or '2m 0s'."
     until in_container getent hosts raw.githubusercontent.com >/dev/null 2>&1; do
         tries=$((tries + 1))
+        [ "$tries" -ne 1 ] || debug "The first try got no answer. It is tried again every 2 seconds."
         # A lookup that gets no answer can take many seconds itself, so the time counts too.
         if [ "$tries" -ge 60 ] || [ $(($(date +%s) - network_t0)) -ge 120 ]; then
             address=$(in_container hostname -I 2>/dev/null | awk '{ print $1 }' || true)
@@ -2602,6 +2876,7 @@ create_container() {
         sleep 2
     done
     address=$(in_container hostname -I 2>/dev/null | awk '{ print $1 }' || true)
+    debug "The network works after '$(took "$network_t0")', with '$tries' failed tries. Address of the container: $(quoted "$address")."
     stage_step 'curl install'
     say RUN "In container '$id', as 'root', if curl is missing: apt-get update && apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates"
     # The first update of the container itself can use apt at this moment. "update" is tried again, as in full_update.
@@ -2642,6 +2917,7 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
     cleanup
     user_home=$(in_container getent passwd "$user" | cut -d: -f6)
     [ -n "$user_home" ] || fail "Could not find the home folder of '$user'."
+    debug "Home folder of '$user' in the container: '$user_home'."
     if [ "$git" -eq 1 ]; then
         root_step latest-git.sh
         set -- --defaults --git-name "$git_name" --git-email "$git_email"
@@ -2656,6 +2932,7 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
                 run_in_container chown -R "$user:" "$temp_gpg_dir" ||
                 fail "Could not copy the GPG key into container '$id'."
             rm -rf "$gpg_dir"
+            debug "The container has the GPG key now, so the copy in '$gpg_dir' is removed."
             set -- "$@" --git-add-private-gpg-key "$temp_gpg_dir/key"
         fi
         user_step git.sh "$@"
@@ -2702,6 +2979,7 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
     # What only the user can do is left for the to-do script, so the run never waits for it.
     todo_made=0 restart_needed=0 update_failed=0
     todo_fill
+    debug "To do for the user so far: $(quoted "$todo_items")."
     todo_step=0
     [ "$todo_count" -eq 0 ] || [ "$state_off" -eq 1 ] || todo_step=1
 
@@ -2714,13 +2992,21 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
     # Only the update shows if a restart is needed. When that is all there is to do, the stage gets one step more.
     if in_container test -f /var/run/reboot-required; then
         restart_needed=1
+        debug "The container has '/var/run/reboot-required', so it needs a restart. That goes on the to-do list."
         todo_fill
         [ "$todo_step" -eq 1 ] || [ "$state_off" -eq 1 ] || todo_step=1 stage_steps=$((stage_steps + 1))
+    else
+        debug "The container has no '/var/run/reboot-required', so it needs no restart."
     fi
     if [ "$todo_step" -eq 1 ]; then
         stage_step 'to-do script'
         show_write "$todo_file"
         if todo_write; then todo_made=1; else warn "Could not write '$todo_file'."; fi
+        debug "Items of the to-do list: $(quoted "$todo_items"). The to-do script is there: '$todo_made', with 1 for yes."
+    elif [ "$todo_count" -eq 0 ]; then
+        debug "No to-do script, as nothing is left to do."
+    else
+        debug "No to-do script, as --no-state-file keeps files off this host. The commands are shown instead."
     fi
     stage_end
     status_stop

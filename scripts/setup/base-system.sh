@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.0'
+version='1.5.1'
 title='Base system setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Updates the system, installs basic tools and turns on time sync.'
@@ -122,7 +122,9 @@ main() {
     machine_packages "this script supports apt, dnf and pacman. None of them was found." apt-get dnf pacman
     machine_end
 
+    show_read timedatectl show --property=Timezone --value
     current=$(timedatectl show --property=Timezone --value || true)
+    debug "Time zone now: $(quoted "$current"). It is the default."
     check_given check_timezone "$timezone"
     if [ -z "$timezone" ]; then
         ask "Time zone, such as Europe/London" "$current" check_timezone
@@ -159,6 +161,7 @@ main() {
     elif [ "$(timedatectl show --property=NTP --value)" = yes ]; then
         log "Time sync is already on."
     else
+        debug "This is not a container, and time sync is off now."
         if ! run timedatectl set-ntp true 2>/dev/null; then
             log "No time sync service found. Installing one."
             if command -v apt-get >/dev/null 2>&1; then
@@ -174,10 +177,12 @@ main() {
     if [ -n "$timezone" ]; then
         run timedatectl set-timezone "$timezone"
         success "Time zone set to '$timezone'."
+    else
+        debug "The time zone stays as it is, as no other one was chosen."
     fi
 
     # A container uses the kernel of its host.
-    systemd-detect-virt --container --quiet || warn "Restart the system if a new kernel was installed."
+    if systemd-detect-virt --container --quiet; then debug "No restart is needed for a new kernel, as a container uses the one of its host."; else warn "Restart the system if a new kernel was installed."; fi
 }
 
 main "$@"

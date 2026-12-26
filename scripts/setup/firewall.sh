@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.2'
+version='1.7.3'
 title='Firewall setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on UFW. It blocks incoming traffic, except SSH and the ports you open, on the chosen network interfaces.'
@@ -201,11 +201,24 @@ $(printf 'tailscale0\tNot connected\t-')"
             show_read ufw show added
             for interface in $(ufw show added | open_interfaces); do
                 case "$earlier " in *" $interface "*) continue ;; esac
-                [ -n "$(check_interfaces "$interface")" ] || earlier="$earlier $interface"
+                if [ -z "$(check_interfaces "$interface")" ]; then
+                    earlier="$earlier $interface"
+                else
+                    debug "A rule opens '$interface', but this system has no such interface now. It is left out."
+                fi
             done
+            debug "Interfaces that UFW rules open for SSH or extra ports now: $(quoted "${earlier# }")."
+        else
+            debug "UFW is not installed yet, so it has no rules."
         fi
         # In the question only those are ticked, so Enter also opens nothing new. --defaults adds the usual ones.
-        if [ -n "$earlier" ] && can_ask; then suggested=$earlier; else suggested="$suggested$earlier"; fi
+        if [ -n "$earlier" ] && can_ask; then
+            suggested=$earlier
+            debug "Only the interfaces that are open now start ticked."
+        else
+            debug "Suggested: the default interface, Tailscale if it is there, and the ones that are open now."
+            suggested="$suggested$earlier"
+        fi
         # SSH needs at least one, so with a single interface there is no choice.
         interfaces=$(only_one "$(printf '%s\n' "$entries" | cut -f 1)")
         if [ -n "$interfaces" ]; then
@@ -221,7 +234,11 @@ $(printf 'tailscale0\tNot connected\t-')"
     fi
     # What an earlier run opened is the default of the questions, so Enter closes nothing by surprise.
     rules_now=
-    ! can_ask || ! command -v ufw >/dev/null 2>&1 || rules_now=$(ufw show added)
+    if can_ask && command -v ufw >/dev/null 2>&1; then
+        show_read ufw show added
+        rules_now=$(ufw show added)
+        debug "UFW rules now: '$(printf '%s\n' "$rules_now" | grep -c '^ufw ')'."
+    fi
     if [ -z "$open_ports" ]; then
         open_now=$(printf '%s\n' "$rules_now" | sed -n "s/.* comment '${ufw_mark}Extra port \([^ ]*\) over .*/\1/p" | sed 's#/tcp$##' | awk '!seen[$0]++' | paste -sd , -)
         ask_kept "Ports to open next to SSH, separated by commas, such as 80,443 or 51820/udp" "$open_now" check_more_ports
@@ -235,8 +252,11 @@ $(printf 'tailscale0\tNot connected\t-')"
         if [ "$has_tailscale" -eq 1 ] && [ -n "$default_interface" ]; then
             forward_now=n
             case $rules_now in *" comment '${ufw_mark}Forward Tailscale to "*) forward_now=y ;; esac
+            [ "$forward_now" = n ] || debug "An earlier run let Tailscale devices reach the main network, so yes is the default."
             ask_yes "Let your Tailscale devices reach the main network through this device? Shared networks and an exit node need it" "$forward_now"
             forward=$answer
+        else
+            debug "Not asked about Tailscale devices and the main network, as that needs both Tailscale and a default route."
         fi
     else
         from_flag "Let Tailscale devices reach the main network" --firewall-forward-tailscale yes
@@ -260,6 +280,8 @@ SSH over $interface on port $port"
         done
     done
     port_kept=
+    open_already=$(printf '%s\n' "$open_ports" | tr , '\n' | grep -xF "$ssh_ports") || :
+    [ -z "$open_already" ] || debug "Extra port $(quoted "$open_already") gets no rule of its own, as SSH uses it."
     # Each port once. A TCP port that SSH uses is open already.
     for open_port in $(printf '%s\n' "$open_ports" | tr , '\n' | awk '!seen[$0]++' | grep -vxF "$ssh_ports"); do
         port=${open_port%/udp}
@@ -282,10 +304,12 @@ Extra port $port/$proto over $interface"
     remove_old_rules 'Extra port ' "$port_kept"
     remove_old_rules 'Forward Tailscale to ' "$forward_kept"
 
+    service_state ufw before
     run ufw default deny incoming
     run ufw default allow outgoing
     run ufw --force enable
     run systemctl enable --quiet ufw.service
+    service_state ufw after
     show_read ufw status verbose
     ufw status verbose
     warn_alone "Keep this session open and test SSH from a new terminal."

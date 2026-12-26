@@ -2,7 +2,7 @@
 # Reads private GPG keys, for signing Git commits. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.2.0
+# Version: 1.3.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Succeeds when all of gpg that these functions need is here.
@@ -122,6 +122,7 @@ gpg_read() {
         IFS=$(printf '\t') read -r gpg_id gpg_password gpg_expires gpg_mails gpg_name <<EOF
 $gpg_look
 EOF
+        debug "GPG key '$gpg_id' can sign. It has a password: '$gpg_password'. Its end time: '$gpg_expires'. Its emails: $(quoted "${gpg_mails#-}")."
     else
         problem=${gpg_look:-Could not read the GPG key.}
     fi
@@ -173,8 +174,10 @@ gpg_profile() {
         case $profile_name in *@*) profile_name='' ;; esac
         find_problem check_git_name "$profile_name"
         [ -z "$problem" ] || profile_name=
+        debug "Name from the GPG key: $(quoted "$profile_name")."
     fi
     gpg_mail=$(gpg_emails | sed -n 1p)
+    debug "First email of the GPG key that Git can use: $(quoted "$gpg_mail"). Email from GitHub: $(quoted "$profile_email")."
     if [ -n "$gpg_mail" ] && ! gpg_has_mail "$profile_email"; then
         [ -z "$profile_email" ] || [ -n "$git_email" ] ||
             log "Git uses '$gpg_mail' from the GPG key. With '$profile_email', GitHub would show signed commits as Unverified."
@@ -185,8 +188,11 @@ gpg_profile() {
 
 # Warns when $git_email is not in the key.
 gpg_mail_check() {
-    gpg_has_mail "$git_email" ||
+    if gpg_has_mail "$git_email"; then
+        debug "'$git_email' is in the GPG key, so GitHub can verify signed commits."
+    else
         warn "'$git_email' is not in the GPG key, so GitHub shows signed commits as Unverified."
+    fi
 }
 
 # The loader checks this last line, so a file that was cut off is never used.

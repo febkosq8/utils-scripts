@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.1'
+version='1.7.2'
 title='User setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates a sudo user and gives it SSH keys. An existing user is kept and updated.'
@@ -134,6 +134,8 @@ keys_block() {
         if ! grep -q "^ *$type $key" "$work_dir/block_old" && grep -Fq -e "$type $key" "$work_dir/own_keys"; then continue; fi
         printf '%s %s %s\n' "$type" "$key" "$comment"
     done >"$work_dir/block"
+    debug "Keys for the block '$begin': '$(wc -l <"$work_dir/block" | tr -d ' ')' of '$(printf '%s\n' "$block_keys" | wc -l | tr -d ' ')'. The others are on lines of the user already."
+    if [ -s "$work_dir/block_old" ]; then debug "The block of an earlier run is replaced."; else debug "There is no such block of an earlier run."; fi
     [ ! -s "$work_dir/block" ] || printf '%s\n%s\n%s\n' "$begin" "$(cat "$work_dir/block")" "$end" >"$work_dir/block.new"
     awk -v begin="$begin" -v end="$end" -v block="$work_dir/block.new" '
         function add() { while ((getline line < block) > 0) print line; close(block); added = 1 }
@@ -148,8 +150,9 @@ keys_block() {
 # Usage: private_key_plan DIR. DIR has one key from private_keys_read. Looks at what the user has under that name, and stops
 # when that is another key. For a part that is there already, it makes DIR/key_there or DIR/pub_there.
 private_key_plan() {
-    id "$user" >/dev/null 2>&1 || return 0
     key_print=$(cat "$1/print")
+    debug "Private SSH key '$(cat "$1/path")': name '$(cat "$1/name")', type and fingerprint $(quoted "$key_print")."
+    id "$user" >/dev/null 2>&1 || { debug "User '$user' is new, so no key is in the way."; return 0; }
     key_target=$(home_of "$user")/.ssh/$(cat "$1/name")
     if [ -e "$key_target" ] || [ -L "$key_target" ]; then
         mkdir "$1/there"
@@ -159,11 +162,15 @@ private_key_plan() {
             [ -z "$key_print" ] || [ "$(cat "$1/there/print")" != "$key_print" ] || : >"$1/key_there"
         fi
         [ -e "$1/key_there" ] || fail "'$key_target' is there already and is not the same key. Nothing was changed. Move it away first to use the new one."
+        debug "'$key_target' is there already and is the same key."
     elif [ -e "$key_target.pub" ] || [ -L "$key_target.pub" ]; then
         [ -f "$key_target.pub" ] && [ -n "$key_print" ] &&
             [ "$(ssh-keygen -l -f "$key_target.pub" 2>/dev/null </dev/null | awk '{ print $NF, $2 }')" = "$key_print" ] ||
             fail "'$key_target.pub' is there already and is not known to belong to this key. Nothing was changed. Move it away first."
         : >"$1/pub_there"
+        debug "'$key_target.pub' is there already and belongs to this key, so only the private part is written."
+    else
+        debug "There is no '$key_target' yet, so nothing is in the way."
     fi
 }
 
@@ -225,7 +232,6 @@ main() {
     github_keys=
     url_from=
     url=
-    url_shown=
     url_keys=
     add_febkosq8_ssh_keys=
     private_keys=
@@ -301,6 +307,7 @@ main() {
 
     # Where the user's SSH keys come from, without what an option already set.
     with_keys=$(key_users)
+    debug "Users on this machine who have public SSH keys: $(quoted "$with_keys")."
     if can_ask && printf '%s\n' "$with_keys" | grep -Fxq -e "$user"; then
         log "User '$user' has SSH keys already. They stay, and what you choose is added."
     fi
@@ -322,8 +329,7 @@ main() {
 "
     fi
     if [ -n "$url" ]; then
-        # Without the address, as it can hold a token.
-        from_flag "SSH keys from a web page" --add-url-public-ssh-keys
+        from_flag "SSH keys from a web page" --add-url-public-ssh-keys "$url"
     else
         sources="${sources}url${tab}Keys from a web page. Its owner decides who gets in
 "
@@ -361,12 +367,14 @@ main() {
         # The safe answer stays the default, so this says when the other one is set now.
         if can_ask && grep -qs NOPASSWD "/etc/sudoers.d/90-$user"; then
             log "User '$user' can use sudo without a password now. With no, sudo asks for it again."
+        elif can_ask; then
+            debug "No rule in '/etc/sudoers.d/90-$user' lets '$user' use sudo without a password now."
         fi
         ask_yes "Let '$user' use sudo without a password?" n
         passwordless=$answer
     fi
 
-    debug "User: $user. Copy keys from: ${copy_from:-$none_text}. GitHub: ${github:-$none_text}. Address: ${url_shown:-$none_text}. Febkosq8's keys: $add_febkosq8_ssh_keys. Private keys: $(printf '%s\n' "${private_keys:-$none_text}" | paste -sd ' ' -). Passwordless sudo: $passwordless."
+    debug "User: $user. Copy keys from: ${copy_from:-$none_text}. GitHub: ${github:-$none_text}. Address: ${url:-$none_text}. Febkosq8's keys: $add_febkosq8_ssh_keys. Private keys: $(printf '%s\n' "${private_keys:-$none_text}" | paste -sd ' ' -). Passwordless sudo: $passwordless."
 
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
@@ -383,6 +391,7 @@ main() {
 
     if id "$user" >/dev/null 2>&1; then
         log "User '$user' already exists."
+        debug "ID, home folder and shell of '$user' stay: '$(getent passwd "$user" | cut -d: -f3,6,7)'."
     else
         run useradd --create-home --shell /bin/bash "$user"
         success "User '$user' created."
@@ -390,7 +399,7 @@ main() {
 
     # Lets the user read system logs, which the login summary needs: the journal, and on Debian and Ubuntu the files in /var/log.
     for group in systemd-journal adm; do
-        ! getent group "$group" >/dev/null || run usermod -aG "$group" "$user"
+        if getent group "$group" >/dev/null; then run usermod -aG "$group" "$user"; else debug "This system has no group '$group', so it is skipped."; fi
     done
 
     user_home=$(home_of "$user")
@@ -404,6 +413,7 @@ main() {
         : > "$work_dir/old"
         [ ! -f "$keys_file" ] || runuser -u "$user" -- cat "$keys_file" </dev/null > "$work_dir/old" ||
             fail "Could not read '$keys_file' as user '$user'. It must belong to '$user'."
+        debug "Lines in '$keys_file' before this: '$(wc -l < "$work_dir/old" | tr -d ' ')'. They all stay, except in a block that is replaced."
         # The lines that are there stay as they are. From the other user come only lines that are not among your own yet,
         # and no key that one of your own lines limits, such as with from=: a second line would lift that limit.
         # This also ends the last line, if it has no end.
@@ -424,6 +434,7 @@ main() {
                 { print }
             ' own=1 "$work_dir/own" own=0 "$(home_of "$copy_from")/.ssh/authorized_keys" >> "$work_dir/keys"
             left_out=$(wc -l < "$work_dir/left_out" | tr -d ' ')
+            debug "Lines after adding the ones of '$copy_from' that were not there yet: '$(wc -l < "$work_dir/keys" | tr -d ' ')'."
             [ "$left_out" -eq 0 ] ||
                 warn "Left out '$left_out' keys of '$copy_from', because '$user' has them on lines with options, such as from=."
         fi
@@ -432,7 +443,9 @@ main() {
         user_write "$user" "$keys_file" 600 <"$work_dir/keys" || fail "Could not write '$keys_file' as user '$user'."
         [ -z "$copy_from" ] || success "SSH keys copied from '$copy_from'."
         [ -z "$github" ] || success "SSH keys of 'github.com/$github' are in place."
-        [ -z "$url" ] || success "SSH keys from '$url_shown' are in place."
+        [ -z "$url" ] || success "SSH keys from '$url' are in place."
+    else
+        debug "No keys from another user, GitHub or a web page were chosen, so this step does not change authorized_keys."
     fi
 
     if [ "$add_febkosq8_ssh_keys" -eq 1 ]; then
@@ -470,6 +483,8 @@ main() {
             # The to-do list of ubuntu-container.sh has this too.
             warn_alone "User '$user' has no password, so sudo will not work yet. Run: sudo passwd $user"
         fi
+    else
+        debug "User '$user' has a password already, so sudo works."
     fi
 
     if [ ! -s "$user_home/.ssh/authorized_keys" ]; then
@@ -477,6 +492,7 @@ main() {
     fi
     # harden-ssh.sh names every user who may log in.
     allowed=$(sed -n 's/^AllowUsers//p' /etc/ssh/sshd_config.d/00-harden-ssh.conf 2>/dev/null) || :
+    debug "Users that harden-ssh.sh lets log in: $(quoted "${allowed# }"). With $none_text, it sets no limit."
     case "$allowed " in
         ' '|*" $user "*) ;;
         *) warn "SSH does not let '$user' log in yet. Run harden-ssh.sh again, and choose '$user' too." ;;

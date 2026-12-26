@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.2'
+version='1.4.3'
 title='Cloudflare Tunnel setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs cloudflared, the Cloudflare Tunnel program. It does not create or start a tunnel.'
@@ -95,6 +95,7 @@ main() {
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
 
+    debug "Path of cloudflared before this: $(quoted "$(command -v cloudflared)")."
     if command -v apt-get >/dev/null 2>&1; then
         debug "Package manager: apt-get."
         run curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg -o "$work_dir/key" || fail "Could not download the Cloudflare signing key."

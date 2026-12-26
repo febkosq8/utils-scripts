@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.8.1'
+version='1.8.2'
 title='Automatic updates setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on daily automatic updates at 03:00, server time. The system restarts 20 minutes after the update, only when an update needs it.'
@@ -109,12 +109,15 @@ updates_apt() {
     run env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y unattended-upgrades </dev/null
 
     # The packaged settings already allow security updates. These lines add the other updates of the system itself.
+    os_id=$(sed -n 's/^ID=//p' /etc/os-release | tr -d '"')
     # shellcheck disable=SC2016 # Apt fills these in, not the shell.
-    case $(sed -n 's/^ID=//p' /etc/os-release | tr -d '"') in
+    case $os_id in
         debian) origins='Origins-Pattern { "origin=Debian,codename=${distro_codename}-updates"; }' ;;
         kali) origins='Origins-Pattern { "origin=Kali"; }' ;;
         *) origins='Allowed-Origins { "${distro_id}:${distro_codename}-updates"; }' ;;
     esac
+    debug "System ID: $(quoted "$os_id"). Updates next to the security ones come from: $origins"
+    if [ -f /etc/apt/apt.conf.d/52auto-updates ]; then debug "The settings file of an earlier run is replaced."; else debug "There is no settings file of an earlier run."; fi
 
     # This file is read after the packaged settings, so those stay untouched.
     # Automatic-Reboot-Time goes to the shutdown command as it is, after the updates are in.
@@ -151,6 +154,7 @@ updates_dnf() {
         warn "The dnf-automatic of this system is too old to restart it."
         reboot=false
     fi
+    debug "Timer of dnf-automatic on this system: '$timer'. Restart when needed: $reboot."
 
     dnf_file=/etc/dnf/automatic.conf
     dnf_first='# Written by auto-updates.sh. Running it again replaces this file.'
@@ -158,6 +162,10 @@ updates_dnf() {
         backup="$dnf_file.$(state_stamp).bak"
         run cp -p "$dnf_file" "$backup"
         warn "Old '$dnf_file' saved as '$backup'."
+    elif [ -f "$dnf_file" ]; then
+        debug "'$dnf_file' is from an earlier run of this script, so no copy of it is saved."
+    else
+        debug "There is no '$dnf_file' yet, so no copy is saved."
     fi
     show_write "$dnf_file"
     # The timer already waits a random time. Without random_sleep = 0, dnf 4 adds up to 5 minutes to that.
@@ -248,17 +256,21 @@ main() {
         by_clock='At a clock time'
         by_minutes='Some minutes after the update has finished'
         restart_now=y when_now=$by_minutes at_now=03:45 after_now=20
+        earlier_file=
         # The defaults are what an earlier run set.
         for file in /etc/apt/apt.conf.d/52auto-updates /etc/dnf/automatic.conf /etc/systemd/system/auto-updates.service; do
             can_ask && grep -qs 'Written by auto-updates.sh' "$file" || continue
             time_now=$(sed -n "s/.*Automatic-Reboot-Time \"\(.*\)\".*/\1/p; s/.*shutdown -r \([^ ']*\).*/\1/p" "$file")
             ! grep -q 'Automatic-Reboot "false"' "$file" || time_now=
+            earlier_file=$file
+            debug "Restart time that an earlier run set in '$file': $(quoted "$time_now"). It is the default, and $none_text means no restart."
             case $time_now in
                 '') restart_now=n ;;
                 +*) when_now=$by_minutes after_now=${time_now#+} ;;
                 *) when_now=$by_clock at_now=$time_now ;;
             esac
         done
+        [ -n "$earlier_file" ] || ! can_ask || debug "Found no settings of an earlier run, so the usual defaults are used."
         ask_yes "Restart if an update needs it, at a time you choose next? Apps then stop for a short time" "$restart_now"
         if [ "$answer" -eq 0 ]; then
             reboot=false

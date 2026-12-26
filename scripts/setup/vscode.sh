@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.1'
+version='1.5.2'
 title='VS Code setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Visual Studio Code from Microsoft'\''s package source, or its open source build on Arch.'
@@ -94,6 +94,7 @@ main() {
     machine_packages "this script supports apt, dnf and pacman. None of them was found." apt-get dnf pacman
     machine_end
 
+    debug "Path of VS Code before this: $(quoted "$(command -v code)")."
     if command -v apt-get >/dev/null 2>&1; then
         debug "Package manager: apt-get."
         work_dir=$(mktemp -d)

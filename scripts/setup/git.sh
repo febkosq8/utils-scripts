@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.9.0'
+version='1.9.1'
 title='Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Git if it is missing and sets the current user'\''s name, email and preferences.'
@@ -114,7 +114,7 @@ signing_keys() {
 
 # Installs GnuPG when it is missing, as only gpg can read a GPG key.
 install_gpg() {
-    ! gpg_ready || return 0
+    ! gpg_ready || { debug "GnuPG is installed already."; return 0; }
     if ! command -v apt-get >/dev/null 2>&1 && command -v dnf >/dev/null 2>&1; then install_packages gnupg2; else install_packages gnupg; fi
     gpg_ready || fail "Could not install GnuPG. Install it by hand first."
 }
@@ -162,6 +162,7 @@ main() {
     check_given check_signing_key "$signing_key"
     default_name=$(git config --global user.name 2>/dev/null || true)
     default_email=$(git config --global user.email 2>/dev/null || true)
+    debug "Git settings now: name $(quoted "$default_name"), email $(quoted "$default_email")."
     # The GitHub account fills in what no option gave.
     profile_name='' profile_email='' github_email='' github_given=$github_user
     if [ -n "$github_user" ] && { [ -z "$git_name" ] || [ -z "$git_email" ]; }; then
@@ -173,6 +174,12 @@ main() {
         fi
     elif can_ask && { [ -z "$git_name$default_name" ] || [ -z "$git_email$default_email" ]; }; then
         ask_github_profile
+    elif [ -n "$github_user" ]; then
+        debug "The GitHub profile was not read, as options give the name and the email."
+    elif can_ask; then
+        debug "Not asked about a GitHub profile, as the name and the email are known already."
+    else
+        debug "No GitHub profile was read, as no option names one and this run asks nothing."
     fi
     from_github=$profile_name
     # The key comes before the name and email, as it can have both.
@@ -190,6 +197,8 @@ main() {
         # The key that signs already is the default.
         key_now=
         ! can_ask || key_now=$(git config --global user.signingkey 2>/dev/null) || :
+        debug "Private GPG keys in your keyring: $(quoted "$(printf '%s\n' "$keys" | cut -f 1)")."
+        ! can_ask || debug "Key that Git signs with now: $(quoted "$key_now"). It is the default when it is in the keyring."
         printf '%s\n' "$keys" | cut -f 1 | grep -Fxq -e "${key_now:-none}" || key_now=none
         table_rows 'Key|Name' "-	-${keys:+
 $keys}
@@ -245,6 +254,8 @@ EOF
     elif can_ask && git config --global --get-all url.git@github.com:.insteadOf >/dev/null 2>&1; then
         github_ssh=1
         log "Git uses SSH for every GitHub address already."
+    elif can_ask; then
+        debug "Git has no setting yet that turns GitHub addresses into SSH ones."
     fi
     [ -n "$github_ssh" ] || { ask_yes "Use SSH for every GitHub address? Git then uses your SSH key, which GitHub must know" n; github_ssh=$answer; }
     debug "Name: $git_name. Email: $git_email. Signing key: ${signing_key:-${gpg_file:-$none_text}}. GitHub SSH: $github_ssh."
@@ -273,6 +284,8 @@ EOF
         success "Commits are signed with key '$signing_key'."
         [ -z "$gpg_file" ] || [ "$gpg_password" = no ] ||
             log "The key has a password. gpg can only ask for it over SSH when your shell sets GPG_TTY, as the settings of shell-profile.sh do."
+    else
+        debug "No GPG key was chosen, so the signing settings of Git stay as they are."
     fi
 
     if [ "$github_ssh" -eq 1 ]; then

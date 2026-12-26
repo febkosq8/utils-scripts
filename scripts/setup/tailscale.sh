@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.2'
+version='1.6.3'
 title='Tailscale setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Tailscale, signs in and turns on automatic updates. It can also share networks or act as an exit node.'
@@ -92,6 +92,7 @@ check_routes() {
 apply() {
     if [ "$later" -eq 1 ]; then
         later_settings="$later_settings $1"
+        debug "Setting '$1' waits for the sign-in."
     else
         run tailscale set "$1"
         success "$2"
@@ -138,7 +139,9 @@ main() {
     routes_now=
     exit_given=$exit_node accept_given=$accept_routes
     if can_ask && command -v tailscale >/dev/null 2>&1; then
+        show_read tailscale debug prefs
         prefs=$(tailscale debug prefs 2>/dev/null | tr -d ' \t\n') || prefs=
+        [ -n "$prefs" ] || debug "Tailscale showed no settings, so nothing counts as set already."
         routes_now=$(printf '%s\n' "$prefs" | sed -n 's/.*"AdvertiseRoutes":\[\([^]]*\)\].*/\1/p' | tr -d '"' | tr , '\n')
         # An exit node shares these two.
         if [ -z "$exit_node" ] && printf '%s\n' "$routes_now" | grep -Fxq 0.0.0.0/0; then
@@ -146,15 +149,20 @@ main() {
             log "This device is offered as an exit node already."
         fi
         routes_now=$(printf '%s\n' "$routes_now" | grep -vx -e '0\.0\.0\.0/0' -e '::/0' | paste -sd , -)
+        debug "Networks this device shares now: $(quoted "$routes_now")."
         case $accept_routes:$prefs in
             :*'"RouteAll":true'*) accept_routes=1; log "This device uses the networks of your other devices already." ;;
         esac
+    elif can_ask; then
+        debug "Tailscale is not installed yet, so it has no settings that could be the defaults."
+    else
+        debug "This run asks nothing, so the Tailscale settings of now were not read. What is on stays on."
     fi
     if [ -z "$routes" ]; then
         if can_ask; then
             # Without the networks of Docker and of Tailscale itself.
             near=$(ip -4 route show scope link 2>/dev/null | awk '$1 ~ "/" && !/ dev (docker|br-|veth|tailscale)/ && !seen[$1]++ { print $1 }' | paste -sd , -)
-            [ -z "$near" ] || log "Networks this device is on: $near"
+            if [ -n "$near" ]; then log "Networks this device is on: $near"; else debug "Found no network that this device is on, next to the ones of Docker and Tailscale."; fi
         fi
         if [ -n "$routes_now" ]; then routes_empty='Enter keeps the ones it shares now'; else routes_empty='Leave empty for none'; fi
         ask "Networks to share with your other Tailscale devices, separated by commas. $routes_empty" "$routes_now" check_routes
@@ -186,14 +194,19 @@ main() {
         run curl -fsSL https://tailscale.com/install.sh -o "$work_dir/install.sh" || fail "Could not download the Tailscale installer."
         run sh "$work_dir/install.sh" </dev/null
     fi
+    service_state tailscaled before
     run systemctl enable --now tailscaled
+    service_state tailscaled after
 
+    show_read tailscale status
     if tailscale status >/dev/null 2>&1; then
         log "This device is already signed in."
         later=0
     elif [ "$later" -eq 0 ]; then
         warn "Open the link below to sign in."
         run tailscale up
+    else
+        debug "This device is not signed in. It stays so for now, because of --tailscale-sign-in-later."
     fi
 
     # The first "tailscale up" puts every setting back to its default, so settings from before the sign-in would be lost.
@@ -204,12 +217,15 @@ main() {
     [ "$accept_routes" -eq 0 ] || apply --accept-routes=true "This device uses networks shared by other devices."
 
     if [ -n "$routes" ] || [ "$exit_node" -eq 1 ]; then
+        debug "Forwarding before this: IPv4 $(quoted "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)"), IPv6 $(quoted "$(cat /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null)"). '1' is on."
         show_write /etc/sysctl.d/99-tailscale.conf
         printf 'net.ipv4.ip_forward = 1\nnet.ipv6.conf.all.forwarding = 1\n' > /etc/sysctl.d/99-tailscale.conf
         run sysctl -p /etc/sysctl.d/99-tailscale.conf
         [ -z "$routes" ] || apply "--advertise-routes=$routes" "Shared networks: $routes"
         [ "$exit_node" -eq 0 ] || apply --advertise-exit-node=true "This device is offered as an exit node."
         warn_alone "Approve this in the Tailscale admin console${later_settings:+ after you sign in}: https://login.tailscale.com/admin/machines"
+    else
+        debug "No shared networks and no exit node, so forwarding is not changed."
     fi
     if [ "$later" -eq 1 ]; then
         # Automatic updates go last, as they are not available everywhere. The to-do list of ubuntu-container.sh has this too.
