@@ -1,0 +1,85 @@
+# The Proxmox command for containers. It writes each call to calls, and what the note is set to goes to note and note-first.
+# The umask of each call goes to umasks, and the key file that the container gets to container-keys.
+if [ "$1 $3" = "set --description" ]; then
+    # The note goes to a file of its own and not to calls, as cases look for step names there.
+    echo "pct set $2 --description" >> "$TEST_FOLDER/calls"
+    [ ! -f "$TEST_FOLDER/flag.no-note" ] || exit 1
+    [ -f "$TEST_FOLDER/note-first" ] || printf "%s\n" "$4" > "$TEST_FOLDER/note-first"
+    printf "%s\n" "$4" > "$TEST_FOLDER/note"
+    exit
+fi
+
+echo "pct $*" >> "$TEST_FOLDER/calls"
+echo "$1 $(umask)" >> "$TEST_FOLDER/umasks"
+for last_argument; do :; done
+
+case $1 in
+    create)
+        cp "$last_argument" "$TEST_FOLDER/container-keys" 2>/dev/null
+        [ ! -f "$TEST_FOLDER/flag.no-create" ] || exit 1
+        after_hostname=${*#*--hostname }
+        echo "${after_hostname%% *}" > "$TEST_FOLDER/flag.hostname"
+        ;;
+    config)
+        echo "hostname: $(cat "$TEST_FOLDER/flag.hostname")"
+        ;;
+    list)
+        printf "VMID       Status     Lock         Name\n1010       running                 name1\n"
+        ;;
+    status)
+        echo "status: running"
+        ;;
+    reboot)
+        [ ! -f "$TEST_FOLDER/flag.no-restart" ] || exit 1
+        rm -f "$TEST_FOLDER/flag.restart-needed"
+        ;;
+esac
+[ "$1" = exec ] || exit 0
+
+# From here on, a command in the container: pct exec ID -- [env NAME=VALUE...] COMMAND...
+[ ! -t 0 ] || [ ! -t 1 ] || echo "$4 $5" >> "$TEST_FOLDER/flag.on-terminal"
+shift 3
+[ "$1" != env ] || shift 8
+case $1 in FEBKOSQ8_COLOR=*) shift ;; esac
+
+case $1 in
+    tailscale)
+        case $2 in
+            status) [ -f "$TEST_FOLDER/flag.signed-in" ] ;;
+            up) [ ! -f "$TEST_FOLDER/flag.no-sign-in" ] && : > "$TEST_FOLDER/flag.signed-in" ;;
+        esac
+        ;;
+    passwd)
+        if [ "$2" = -S ]; then
+            [ ! -f "$TEST_FOLDER/flag.has-password.$3" ] || echo "$3 P x"
+        else
+            : > "$TEST_FOLDER/flag.has-password.$2"
+        fi
+        ;;
+    find)
+        [ ! -f "$TEST_FOLDER/flag.step-state-file" ] || echo "$2/firewall-25-Dec-2026_12-00-00_UTC.log"
+        ;;
+    getent)
+        if [ "$2" = passwd ]; then echo "$3:x:1000:1000::/home/$3:/bin/bash"; else [ ! -f "$TEST_FOLDER/flag.no-network" ]; fi
+        ;;
+    hostname)
+        echo 10.0.0.5
+        ;;
+    test)
+        [ -f "$TEST_FOLDER/flag.restart-needed" ]
+        ;;
+    *)
+        # A setup step. It keeps the version of the script, and fails with flag.fail.SCRIPT.
+        case $last_argument in */.febkosq8-script-versions) cat "$TEST_FOLDER/flag.versions" ;; esac
+        for argument; do
+            case $argument in
+                https://*)
+                    script=${argument##*/}
+                    [ -f "$TEST_FOLDER/flag.no-version.$script" ] ||
+                        sed -n "s/^version=.\(.*\).$/$script \1/p" "$TEST_FOLDER/scripts/$script" >> "$TEST_FOLDER/flag.versions"
+                    [ ! -f "$TEST_FOLDER/flag.fail.$script" ] || exit 1
+                    ;;
+            esac
+        done
+        ;;
+esac

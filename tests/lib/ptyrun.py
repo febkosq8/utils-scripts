@@ -2,7 +2,8 @@
 Usage: ptyrun.py SCRIPT OUTPUT_FILE ANSWERS_SEPARATED_BY_| [OPTIONS...]
 A checkbox list is a question too: its answer is the raw keys, and Enter is added as for the others. No Enter comes after an answer
 that is only a $, or after a $ at the end of the keys for a list, as that goes back at once.
-A \\1 in an answer is a pause of over a second.
+A \\1 in an answer is a pause, until the status line has been drawn twice more.
+A run that hangs, asks before the start block or leaves answers over prints a line with TEST FAULT, which makes run.py fail the case.
 The output ends with TTY SAME when the terminal has the settings it had before the script, or else with a TTY CHANGED line for
 each setting that differs. With neither, the end of the output did not arrive. The output has no status line and no
 spinner in it, as those come at any moment. OUTPUT_FILE.raw has everything."""
@@ -38,6 +39,9 @@ again = re.compile(rb"\r\x1b\[K(?:\x1b\[\d+m)*==>[^\n]*\n?")
 # Only the time without anything new counts, so a slow computer does not fail a script that goes on. A status line or a spinner is not
 # new, as it also turns when the script is stuck.
 QUIET_LIMIT = 90
+PAUSE_LIMIT = 30  # For a pause while there is no status line.
+def report_fault(text):
+    print(f"TEST FAULT: {os.path.basename(script)} on a terminal: {text}", flush=True)
 buf, seen, last_news = b"", 0, time.time()
 while time.time() - last_news < QUIET_LIMIT:
     if not select.select([fd], [], [], 0.5)[0]:
@@ -60,24 +64,27 @@ while time.time() - last_news < QUIET_LIMIT:
         if b"\nState file : " not in buf:
             os.kill(pid, 9)
             buf += b"\nQUESTION BEFORE THE START BLOCK\n"
+            report_fault("a question comes before the start block")
             break
         seen = len(buf)
         answer = answers.pop(0)
         answer += "" if answer == "$" or answer.endswith("$") and not asked else "\n"
         for number, part in enumerate(answer.split("\1")):
-            # A Ctrl-C drops what was not read yet, so this reads during the pause.
-            pause = time.time() + (1.3 if number else 0)
-            while time.time() < pause:
+            # A Ctrl-C drops what was not read yet, so this reads during the pause. Only the status line clears a whole row.
+            pause_end, drawings_wanted = time.time() + PAUSE_LIMIT, buf.count(b"\x1b[2K") + 2
+            while number and buf.count(b"\x1b[2K") < drawings_wanted and time.time() < pause_end:
                 if select.select([fd], [], [], 0.05)[0]:
                     buf += os.read(fd, 4096)
             os.write(fd, part.encode())
 else:
     os.kill(pid, 9)
     buf += b"\nTIMEOUT\n"
+    report_fault(f"nothing new came for {QUIET_LIMIT} seconds, so it was stopped. Its output ends with:\n"
+                 + clean(buf)[-2000:].decode(errors="replace"))
 open(out + ".raw", "wb").write(buf)
 open(out, "wb").write(clean(buf))
 os.close(fd)  # Without this, macOS can wait forever for unread output.
 ended = os.waitpid(pid, 0)[1]
 if answers and answers != [""]:
-    print("unused answers:", answers)
+    report_fault(f"it did not ask for these answers: {answers}")
 sys.exit(os.waitstatus_to_exitcode(ended) if hasattr(os, "waitstatus_to_exitcode") else ended >> 8)

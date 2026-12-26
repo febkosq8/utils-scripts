@@ -1,0 +1,23 @@
+# A machine with the network interfaces eth0 and eth1. With flag.tailscale it has tailscale0 too.
+# As a Proxmox host it has the bridges vmbr0 and vmbr1. The interface nope is never there.
+case "$*" in
+    "route show default")
+        echo "default via 1.1.1.1 dev eth0@if5 proto dhcp"
+        ;;
+    "-br addr show")
+        printf "lo UNKNOWN 127.0.0.1/8\neth0@if5 UP 10.0.0.5/24\neth1 UP 10.0.1.5/24\n"
+        [ ! -f "$TEST_FOLDER/flag.tailscale" ] || echo "tailscale0 UNKNOWN 100.64.0.1/32"
+        ;;
+    "-br -4 addr show dev vmbr1")
+        echo "vmbr1 UP 192.0.2.5/24"
+        ;;
+    *"type bridge")
+        printf "3: vmbr0: <UP> mtu\n4: vmbr1: <UP> mtu\n9: fwbr100i0: <UP> mtu\n"
+        ;;
+    *tailscale0)
+        [ -f "$TEST_FOLDER/flag.tailscale" ]
+        ;;
+    *nope*)
+        exit 1
+        ;;
+esac

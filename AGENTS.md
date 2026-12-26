@@ -53,6 +53,19 @@ This repository is a public collection of utilities and scripts for setup, maint
 - Every list to choose from is a table, also with one column: give `choose` or `tick` a header line, and line up the columns with `table_rows`. A cell that is only a value, such as `vmbr0` or `2 guests`, gets no quotes. In a cell with words, the part that is filled in does: `Downloaded on 'local'`. A row that is no real entry, such as `<none>` or Other, fills every column too, with `<none>` where it has nothing to show. `table_rows` makes that of an empty cell and of `-`. In a table of settings, `tick` puts On or Off in the `Now` cell of an on/off row, so `<none>` there is only for an empty value.
 - Write every time in full and in UTC: `utc_time` for text, `state_stamp` for file names. Lines from shared parts have the tag `[core]`.
 
+## Tests
+
+- The cases are in `tests/cases/`, one or more files per area. A block starts with `#@ name`, the scripts it covers, and has a fake system of its own. How to write one is at the top of `tests/lib/checks.sh`, the ways to run a script are in `tests/lib/helpers.sh`, and the fake commands in `tests/lib/fakes.sh` and `tests/fakes/`.
+- Give each variable, function and run a full name with one meaning, such as `state_file`, never one letter.
+- Each case makes the values it needs itself. Nothing is shared between blocks, and a run never overwrites what a check still looks at: give each run a name of its own.
+- Write one step or one `check` per line, each check with its own text, in lines of at most about 130 characters, like the scripts. Do not collect problems in a list by hand.
+- Test a function directly with `run_function` or `answer_function` when a full run adds nothing. Many values for one check go in one such run, not in a run of the script for each.
+- Check a thing once. Before you add a case, look for one that already does that run, and add a `check` there.
+- Never check an exact duration, wait a fixed time, or use something that only works on macOS or on a fast computer.
+- A helper that only one file uses goes at the top of that file.
+- A command that does not exist, a run on a terminal that hangs and an answer that no question took each fail the case by themselves.
+- `tests/run.sh --checks` fails for a variable with a name of one letter and for a line of over 140 characters.
+
 ## Options files
 
 Each script folder has an `options.json` that follows `options.schema.json` at the repository root. A static website reads it to build the command for the options a user picks.

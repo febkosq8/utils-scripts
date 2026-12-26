@@ -63,7 +63,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # Every area needs all of these: tests/cases.sh links dash, zsh and ssh-keygen for the scripts
+      # Every area needs all of these: tests/lib/fakes.sh links dash, zsh and ssh-keygen for the scripts
       # and makes a host key for sshd before the first case.
       - name: Install what the runner lacks
         run: |

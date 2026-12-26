@@ -1,0 +1,69 @@
+# Answers for every address that the scripts read. Nothing comes from the internet.
+# The shared files come from the copies in the test folder. With flag.no-download.FILE the download of that file fails, and with
+# flag.cut-download.FILE only its first lines arrive, as many as the flag says.
+output_file=
+while [ $# -gt 0 ]; do
+    case $1 in
+        -o) output_file=$2; shift 2 ;;
+        http*) address=$1; shift ;;
+        *) shift ;;
+    esac
+done
+file_name=${address##*/}
+
+case $address in
+    https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shared/*)
+        if [ -f "$TEST_FOLDER/flag.no-download.$file_name" ]; then
+            echo "curl: (22) The requested URL returned error: 404" >&2
+            exit 22
+        elif [ -f "$TEST_FOLDER/flag.cut-download.$file_name" ]; then
+            head -n "$(cat "$TEST_FOLDER/flag.cut-download.$file_name")" "$TEST_FOLDER/scripts/shared/$file_name" > "$output_file"
+        else
+            cat "$TEST_FOLDER/scripts/shared/$file_name" > "$output_file"
+        fi
+        ;;
+    */ssh/add-keys.sh)
+        echo x > "$output_file"
+        ;;
+    */ssh/ssh-keys.pub)
+        cat "$TEST_FOLDER/keys" > "$output_file"
+        ;;
+    https://github.com/*.keys)
+        echo "$address" >> "$TEST_FOLDER/calls"
+        cat "$TEST_FOLDER/github" > "$output_file"
+        cat "$TEST_FOLDER/flag.github-keys-status" 2>/dev/null || printf 200
+        ;;
+    https://api.github.com/repos/*)
+        # The newest test run. It passed, unless a case has another answer.
+        answer_file=$TEST_FOLDER/flag.newest-test-run
+        [ -f "$answer_file" ] || answer_file=$STORE/newest-test-run
+        cat "$answer_file" > "$output_file"
+        cat "$TEST_FOLDER/flag.newest-test-run-status" 2>/dev/null || printf 200
+        ;;
+    https://api.github.com/*)
+        # A profile. The user octocatt is not there, and without a profile file GitHub refuses to answer.
+        echo "$address" >> "$TEST_FOLDER/calls"
+        if [ "$file_name" = octocatt ]; then
+            printf 404
+        elif [ -f "$TEST_FOLDER/flag.profile.$file_name" ]; then
+            cat "$TEST_FOLDER/flag.profile.$file_name" > "$output_file"
+            printf 200
+        elif [ -f "$TEST_FOLDER/flag.profile" ]; then
+            cat "$TEST_FOLDER/flag.profile" > "$output_file"
+            printf 200
+        else
+            printf 403
+        fi
+        ;;
+    https://keys.example/*)
+        echo "$address" >> "$TEST_FOLDER/calls"
+        cat "$TEST_FOLDER/web" > "$output_file"
+        printf 200
+        ;;
+    *)
+        # A file of this repository, or nothing.
+        file=$SETUP_FOLDER/$file_name
+        [ -f "$file" ] || file=/dev/null
+        cat "$file" > "$output_file"
+        ;;
+esac

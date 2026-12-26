@@ -1,0 +1,51 @@
+# A gpg with its keyring in the home folder of the user. A key file of it has a line for each key: sec or pub, the ID, what gpg
+# writes at the start of its own file, and the names. With flag.wrong-password an export fails as after a wrong password, and with
+# flag.ask-password it asks for one on the terminal first.
+gpg_home=${GNUPGHOME:-$HOME/.gnupg}
+key_folder=$gpg_home/private-keys-v1.d
+for last_argument; do :; done
+echo "gpg $*" >> "$TEST_FOLDER/calls"
+
+case " $* " in
+    *" --import "*)
+        mkdir -p "$key_folder"
+        [ "$last_argument" = --import ] || exec <"$last_argument"
+        while read -r kind key_id lock name; do
+            case $kind in
+                sec|pub)
+                    echo "$kind $key_id $name" >> "$gpg_home/ring"
+                    [ "$kind" = pub ] || echo "Key: ($lock SECRETPART" > "$key_folder/G$key_id.key"
+                    ;;
+            esac
+        done
+        ;;
+    *" --export-secret-keys "*)
+        [ ! -f "$TEST_FOLDER/flag.wrong-password" ] || { echo "gpg: Bad passphrase" >&2; exit 2; }
+        if [ -f "$TEST_FOLDER/flag.ask-password" ]; then
+            : > "$TEST_FOLDER/flag.gpg-agent"
+            printf "Enter passphrase: " >/dev/tty
+            read -r typed_password </dev/tty
+        fi
+        while read -r kind key_id name; do
+            [ "$key_id" = "$last_argument" ] || continue
+            read -r label lock rest < "$key_folder/G$key_id.key"
+            echo "sec $key_id ${lock#?} $name"
+        done < "$gpg_home/ring"
+        ;;
+    *" --list-"*)
+        # The exit code is 2 when no key matches, as the real one has it.
+        exit_code=2
+        [ -f "$gpg_home/ring" ] || exit 2
+        while read -r kind key_id name; do
+            case $*:$kind in
+                *secret*:pub) continue ;;
+                *list-keys*) kind=pub ;;
+            esac
+            case $last_argument in --*|"$key_id") ;; *) continue ;; esac
+            exit_code=0
+            printf "%s\n" "$kind:u:255:22:$key_id:1700000000:1893456000::u:::scSC:::+::ed25519:::0:" "grp:::::::::G$key_id:"
+            echo "$name" | tr "|" "\n" | sed "s/.*/uid:u::::1700000000::HASH::&::::::::::0:/"
+        done < "$gpg_home/ring"
+        exit $exit_code
+        ;;
+esac

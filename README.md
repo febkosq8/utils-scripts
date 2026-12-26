@@ -58,7 +58,7 @@ bash tests/run.sh <scriptName>
 
 Replace `<scriptName>`, with the brackets, by its name without `.sh`, such as `firewall`. Both show every case by name, the output of each failed one, and a table per script.
 
-GitHub Actions runs the same cases on every push to `main` and on every pull request, with one job per area and a last job, `Summary`, with the results of all of them. The areas are listed in `STEPS` in `tests/lib/run.py`. Add a new script there and give it cases in `tests/cases.sh`, or the run fails. To check that nothing is left out:
+GitHub Actions runs the same cases on every push to `main` and on every pull request, with one job per area and a last job, `Summary`, with the results of all of them. The areas are listed in `STEPS` in `tests/lib/run.py`. Add a new script there and give it cases in `tests/cases/`, or the run fails. To check that nothing is left out:
 
 ```sh
 # Check the areas

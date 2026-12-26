@@ -18,7 +18,7 @@ def utc(at=None):
 
 def clean(text):
     """Test output as lines without control characters or "##[", which GitHub reads as a command."""
-    text = re.sub(r"/[^\s\"'<>]*/utils-scripts-tests-[^/]+/T\.\w+", "TEMP", text)  # A part's temp folder.
+    text = re.sub(r"/[^\s\"'<>]*/utils-scripts-tests-[^/]+/test\.\w+", "TEMP", text)  # A part's temp folder.
     lines = re.split(r"\r\n|\r|\n", text.rstrip())
     return [re.sub(r"[^\t\x20-\x7e\xa0-\uffff]", "?", l).replace("##[", "## [") for l in lines]
 
@@ -95,7 +95,7 @@ def area(title, scripts, rows, cases, stops, empty, seconds):
         page += f"\n### {FAILED} {plain(text)}\n\n" + block(output.strip() or "(no output)")
     if empty:
         page += f"\n### {FAILED} No case ran from these blocks\n\n"
-        page += "".join(f"- tests/cases.sh:{b[2]} ({plain(' '.join(b[0]))})\n" for b in empty)
+        page += "".join(f"- {b.file}:{b.line} ({plain(' '.join(b.scripts))})\n" for b in empty)
 
     page += "\n" + table(["", "Script", "Passed", "Failed", "Time"],
                          [[FAILED if r[2] else PASSED, link(r[0], "blob", "/" + scripts[r[0]]) if r[0] in scripts else plain(r[0]),

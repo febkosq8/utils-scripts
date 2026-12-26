@@ -1,0 +1,1019 @@
+#!/bin/bash
+# Test cases: SSH, firewall and remote access. Run them with tests/run.sh --step network, or only those of one script with
+# tests/run.sh NAME.
+#
+# See the section Tests in AGENTS.md for how to write a case, and tests/lib/checks.sh for an example. A block starts with a "#@ name"
+# line that names the scripts it covers. It has a shell and a fake system of its own, so it uses nothing from another block.
+# What is above the first block is loaded before each of them.
+
+ssh_settings="$test_folder/root/etc/ssh/sshd_config.d/00-harden-ssh.conf"
+main_ssh_settings="$test_folder/root/etc/ssh/sshd_config"
+fail2ban_settings="$test_folder/root/etc/fail2ban/jail.d/zz-sshd.local"
+
+# Usage: has_settings FILE LINE... Every LINE is in FILE, exactly like that.
+has_settings() {
+    local settings_file=$1 line missing=
+    shift
+    for line in "$@"; do
+        grep -qxF -e "$line" "$settings_file" || missing="$missing$line"$'\n'
+    done
+    [ -z "$missing" ] || { printf 'Not in the file:\n%s' "$missing"; return 1; }
+}
+
+# Usage: without_time FILE. Prints log lines without the time in front.
+without_time() {
+    sed -E "s/^\[$time_pattern\] //" "$1"
+}
+
+# Usage: check_ssh_not_changed RUN. For a run of harden-ssh.sh that was refused, on a system that had no settings file of it.
+check_ssh_not_changed() {
+    check "$1" "exit code 1" has_exit_code 1
+    check "$1" "there is no new SSH settings file" not test -e "$ssh_settings"
+    check "$1" "SSH does not restart" not called_like restart
+}
+
+# Usage: add_firewall_rule RULE [NOTE]. Adds a rule to the ones that the fake UFW has, in the form of "ufw show added".
+# Rules that the scripts made have a note that starts with "fus: ".
+add_firewall_rule() {
+    printf '%s\n' "ufw $1${2:+ comment '$2'}" >> "$test_folder/flag.firewall-rules"
+}
+
+# Usage: firewall_changes RUN. Prints every rule that a run adds or deletes, in order and without its note.
+firewall_changes() {
+    sed -n -E -e 's/ comment .*//' -e 's/^ufw ((route )?(allow|limit|delete) .*)/\1/p' "$runs/$1/calls"
+}
+
+# Usage: link_authorized_keys. As for root on Proxmox: authorized_keys of the user me is a link to $linked_file, which has one key.
+link_authorized_keys() {
+    ssh_folder="$test_folder/root/home/me/.ssh"
+    authorized_keys="$ssh_folder/authorized_keys"
+    linked_file="$test_folder/root/priv/authorized_keys"
+    mkdir "$test_folder/root/priv"
+    echo 'ssh-ed25519 AAAAone one' > "$test_folder/keys"
+    echo 'ssh-rsa AAAAown own' > "$linked_file"
+    rm "$authorized_keys"
+    ln -s ../../../priv/authorized_keys "$authorized_keys"
+}
+
+#@ harden-ssh
+reset_system
+
+test_case "harden works"
+run_script one-user harden-ssh.sh --ssh-port 2222 --user me
+check one-user "exit code 0" has_exit_code 0
+check one-user "port 2222 and all 9 login limits are in the SSH settings file" has_settings "$ssh_settings" 'Port 2222' \
+    'PermitRootLogin no' 'PermitEmptyPasswords no' 'PubkeyAuthentication yes' 'PasswordAuthentication no' \
+    'KbdInteractiveAuthentication no' 'DisableForwarding no' 'X11Forwarding no' 'MaxAuthTries 3' 'AllowUsers me'
+check one-user "the real sshd finds no error in the settings" "$STORE/bin/sshd" -t
+check one-user "the SSH service restarts" called_like "restart ssh.service"
+check one-user "a warning to keep the session open" shows "\[WARN\].*Keep this session open"
+
+test_case "harden again, two users"
+run_script two-users harden-ssh.sh --ssh-port 2222 --user me --user ubuntu
+check two-users "exit code 0" has_exit_code 0
+check two-users "only me and ubuntu may log in" file_has "$ssh_settings" "^AllowUsers me ubuntu$"
+
+test_case "dead port brings old settings back"
+cp "$ssh_settings" "$test_folder/old-settings"
+touch "$test_folder/flag.ssh-port-closed"
+run_script closed-port harden-ssh.sh --ssh-port 3333 --user me
+check closed-port "exit code 1" has_exit_code 1
+check closed-port "the settings file is as it was before" cmp "$ssh_settings" "$test_folder/old-settings"
+check closed-port "the output says the old settings are back" shows "old settings are back"
+
+#@ harden-ssh
+# One run on a system that has both.
+reset_system
+touch "$test_folder/flag.ssh-socket"
+fake getenforce 'echo Enforcing'
+fake semanage 'echo "semanage $*" >> "$TEST_FOLDER/calls"; [ "$2" != -l ] || echo "ssh_port_t   tcp   22"'
+run_script socket-and-selinux harden-ssh.sh --ssh-port 2222 --user me
+
+test_case "socket systems"
+check socket-and-selinux "exit code 0" has_exit_code 0
+check socket-and-selinux "the SSH service stops" called_like "stop ssh.service"
+check socket-and-selinux "the SSH socket restarts" called_like "restart ssh.socket"
+
+test_case "SELinux port added"
+check socket-and-selinux "SELinux allows SSH on TCP port 2222" called "semanage port -a -t ssh_port_t -p tcp 2222"
+
+#@ harden-ssh
+reset_system
+test_case "invalid config undone"
+echo 'BadOption yes' > "$test_folder/root/etc/ssh/sshd_config.d/60-other.conf"
+run_script bad-other-file harden-ssh.sh --ssh-port 2222 --user me
+check_ssh_not_changed bad-other-file
+
+reset_system
+test_case "other Port line refused"
+echo 'Port 22' >> "$main_ssh_settings"
+run_script other-port harden-ssh.sh --ssh-port 2222 --user me
+check_ssh_not_changed other-port
+check other-port "an error that port 22 is set already" shows "already sets port '22'\."
+
+reset_system
+test_case "blocked by ufw refused"
+fake ufw 'printf "Status: active\n22/tcp on eth0 ALLOW IN Anywhere\n"'
+run_script closed-in-firewall harden-ssh.sh --ssh-port 2222 --user me
+check_ssh_not_changed closed-in-firewall
+check closed-in-firewall "an error that the firewall does not allow the port" shows "The firewall does not allow port '2222'\."
+
+#@ harden-ssh
+# These lines come before the settings of the script, so they would win.
+for earlier_line in 'PermitRootLogin yes' 'PasswordAuthentication yes' 'KbdInteractiveAuthentication yes'; do
+    reset_system
+    test_case "harden refuses an earlier line: $earlier_line"
+    printf '%s\n' "$earlier_line" "$(cat "$main_ssh_settings")" > "$test_folder/new-settings"
+    cp "$test_folder/new-settings" "$main_ssh_settings"
+    run_script earlier-line harden-ssh.sh --ssh-port 2222 --user me
+    check_ssh_not_changed earlier-line
+    check earlier-line "an error that another setting overrides it" shows "Another SSH setting overrides"
+done
+
+#@ harden-ssh
+reset_system
+root_ssh_folder="$test_folder/root/home/root/.ssh"
+mkdir -p "$root_ssh_folder"
+: > "$test_folder/root/home/me/.ssh/authorized_keys"
+echo "no-pty,command=\"echo Please log in as ubuntu\" $public_key" > "$root_ssh_folder/authorized_keys"
+fake passwd 'echo "$2 L x"'
+
+test_case "nobody is locked out: a user without a key is refused"
+run_script no-key harden-ssh.sh --ssh-port 2222 --user me
+check_ssh_not_changed no-key
+check no-key "an error that me has no key" shows "ERROR.*User 'me' has no SSH key in"
+check no-key "no system command is called" not called_like .
+
+test_case "nobody is locked out: root with a key that only shows a message is refused"
+run_script root-without-login harden-ssh.sh --ssh-port 2222 --user ubuntu --ssh-allow-root-login
+check_ssh_not_changed root-without-login
+check root-without-login "an error that root has no key" shows "ERROR.*User 'root' has no SSH key in"
+
+# The two runs above show that a refused user stops the script, so the other ones only need the function that looks at them.
+test_case "nobody is locked out: who can log in"
+run_function locked-passwords harden-ssh.sh '
+    allow_root= allow_password=
+    echo "root, not allowed: $(check_users root)"
+    allow_root= allow_password=1
+    echo "me, passwords allowed: $(check_users me)"
+    allow_root=1 allow_password=1
+    echo "root, passwords allowed: $(check_users root)"'
+check locked-passwords "root is refused without the option for it" shows "^root, not allowed: Root login is turned off"
+check locked-passwords "me is refused without a password and a key" \
+    shows "^me, passwords allowed: User 'me' has no password, and no SSH key"
+check locked-passwords "root is too" shows "^root, passwords allowed: User 'root' has no password, and no SSH key"
+fake passwd 'echo "$2 P x"'
+run_function with-password harden-ssh.sh '
+    allow_root= allow_password=1
+    echo "me: <$(check_users me)>"
+    allow_password=
+    echo "me, no passwords: <$(check_users me)>"'
+check with-password "me is fine with a password when those are allowed" shows "^me: <>$"
+check with-password "a password does not count when those are not allowed" shows "^me, no passwords: <User 'me' has no SSH key"
+
+#@ harden-ssh
+reset_system
+root_ssh_folder="$test_folder/root/home/root/.ssh"
+mkdir -p "$root_ssh_folder"
+echo "$public_key" > "$root_ssh_folder/authorized_keys"
+password_warning="WARN.*try passwords"
+
+test_case "login and forwarding flags: each sets its own value"
+run_script root-login harden-ssh.sh --ssh-port 2222 --user me --ssh-allow-root-login --ssh-max-login-tries 10 --ssh-block-forwarding
+check root-login "exit code 0" has_exit_code 0
+check root-login "root needs a key, and nobody can use a password" has_settings "$ssh_settings" 'PermitRootLogin prohibit-password' \
+    'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'AllowUsers root me'
+check root-login "10 tries, and all forwarding is blocked" has_settings "$ssh_settings" 'MaxAuthTries 10' \
+    'DisableForwarding yes' 'X11Forwarding no'
+check root-login "no warning about passwords" shows_times 0 "$password_warning"
+run_script password-login harden-ssh.sh --ssh-port 2222 --user me --ssh-allow-password-login --ssh-allow-x11-forwarding
+check password-login "exit code 0" has_exit_code 0
+check password-login "passwords are on, and root stays out" has_settings "$ssh_settings" 'PermitRootLogin no' \
+    'PasswordAuthentication yes' 'KbdInteractiveAuthentication no' 'AllowUsers me'
+check password-login "only X11 forwarding is on, and the tries are back at 3" has_settings "$ssh_settings" 'MaxAuthTries 3' \
+    'DisableForwarding no' 'X11Forwarding yes'
+check password-login "one warning about passwords" shows_times 1 "$password_warning"
+
+test_case "login and forwarding flags: both logins, and off again"
+run_script both-logins harden-ssh.sh --ssh-port 2222 --user me --ssh-allow-root-login --ssh-allow-password-login
+check both-logins "exit code 0" has_exit_code 0
+check both-logins "root can use a password too" has_settings "$ssh_settings" 'PermitRootLogin yes' \
+    'PasswordAuthentication yes' 'KbdInteractiveAuthentication no' 'AllowUsers root me'
+check both-logins "one warning about passwords" shows_times 1 "$password_warning"
+run_script no-flags harden-ssh.sh --ssh-port 2222 --user me
+check no-flags "exit code 0" has_exit_code 0
+check no-flags "both logins are off" has_settings "$ssh_settings" 'PermitRootLogin no' 'PasswordAuthentication no' \
+    'KbdInteractiveAuthentication no' 'AllowUsers me'
+check no-flags "the tries and forwarding are at their defaults" has_settings "$ssh_settings" 'MaxAuthTries 3' \
+    'DisableForwarding no' 'X11Forwarding no'
+check no-flags "no warning about passwords" shows_times 0 "$password_warning"
+
+test_case "login and forwarding flags: bad values are refused"
+cp "$ssh_settings" "$test_folder/old-settings"
+run_script both-forwarding harden-ssh.sh --ssh-port 2222 --user me --ssh-block-forwarding --ssh-allow-x11-forwarding
+check both-forwarding "exit code 1" has_exit_code 1
+check both-forwarding "an error that the two cannot go together" shows "ERROR.*cannot be used with --ssh-allow-x11-forwarding"
+check both-forwarding "the settings are as before" cmp "$ssh_settings" "$test_folder/old-settings"
+run_script too-many-tries harden-ssh.sh --ssh-port 2222 --user me --ssh-max-login-tries 11
+check too-many-tries "exit code 1" has_exit_code 1
+check too-many-tries "an error that names the 11 tries" shows "ERROR.*Not a number of login tries: '11'\."
+check too-many-tries "the settings are as before" cmp "$ssh_settings" "$test_folder/old-settings"
+run_function no-tries harden-ssh.sh 'check_tries 0'
+check no-tries "0 tries are refused too" shows "^Not a number of login tries: '0'\."
+
+#@ harden-ssh
+reset_system
+
+test_case "ask: harden, bad port and tries asked again"
+answer_script typed harden-ssh.sh $'99999|2222|| \e[B |15|6||y'
+check typed "exit code 0" has_exit_code 0
+check typed "an error for port 99999" shows "ERROR.*Not a valid port: '99999'\."
+check typed "an error for 15 tries" shows "ERROR.*Not a number of login tries: '15'\."
+check typed "the answers are in the SSH settings file" has_settings "$ssh_settings" 'Port 2222' 'AllowUsers me ubuntu' \
+    'MaxAuthTries 6' 'DisableForwarding no' 'X11Forwarding yes'
+
+# Now me is the only user with a key.
+test_case "ask: harden, only Enter on a rerun"
+: > "$test_folder/root/home/ubuntu/.ssh/authorized_keys"
+typed_settings=$(sed 's/^AllowUsers .*/AllowUsers me/' "$ssh_settings")
+answer_script only-enter harden-ssh.sh '||||'
+check only-enter "exit code 0" has_exit_code 0
+check only-enter "the settings of the earlier run stay, with me as the only user" equals "$typed_settings" "$(cat "$ssh_settings")"
+check only-enter "the port of now is the default" shows "SSH port to use. Enter keeps the one it uses now \[2222\]: "
+check only-enter "root has no key, so root login stays off" shows "Root login stays off"
+check only-enter "root login is not asked" not shows "Let root log in"
+check only-enter "the only user with a key is not asked" shows "User 'me' may log in, as the only one"
+
+# The user who called sudo has no key, another file sets the port, and an option has the answer about forwarding.
+rm "$ssh_settings"
+echo 'Port 2200' >> "$main_ssh_settings"
+SUDO_USER=ubuntu answer_script known-answers harden-ssh.sh '| |' --ssh-allow-x11-forwarding
+
+test_case "ask: harden, answers that are known are not asked"
+check known-answers "exit code 0" has_exit_code 0
+check known-answers "the port of the other file is used" shows "SSH stays on port '2200'"
+check known-answers "the port is not asked" not shows "SSH port to use"
+check known-answers "the option also answers the question about blocking" \
+    shows "INFO.* Block forwarding: 'no', from --ssh-allow-x11-forwarding\. Not asked\."
+check known-answers "X11 forwarding is not asked" shows "INFO.* X11 forwarding: 'yes', from --ssh-allow-x11-forwarding\. Not asked\."
+
+test_case "ask: harden, the user who runs it would be locked out"
+check known-answers "a warning that names ubuntu" shows "WARN.*You run this as 'ubuntu', who will not be able to log in over SSH"
+check known-answers "me is asked about, and not ticked" shows "\[ \] me "
+check known-answers "me is not picked without a question" not shows "as the only one"
+check known-answers "the ticked user may log in" file_has "$ssh_settings" "^AllowUsers me$"
+
+#@ harden-ssh firewall ubuntu-container
+# That a run alone shows the warning is in the cases "harden works" and "firewall default".
+reset_system
+test_case "warnings for a logged-in user only in a run alone"
+run_function alone shared/common.sh 'warn_alone "Keep this open."'
+check alone "a script that runs by itself shows it" shows "\[WARN\].*Keep this open\."
+FEBKOSQ8_STEP=1 run_function step shared/common.sh 'warn_alone "Keep this open."; echo done'
+check step "a step in a new container goes on" shows "^done$"
+check step "a step in a new container does not show it" not shows "Keep this open"
+for script_name in harden-ssh.sh firewall.sh; do
+    check none "$script_name gives its warning about the open session this way" \
+        file_has "$test_folder/scripts/$script_name" "^ *warn_alone \"Keep this session open"
+    check none "$script_name has it once" equals 1 "$(grep -c "Keep this session open" "$test_folder/scripts/$script_name")"
+done
+check none "the Proxmox script tells its steps" file_has "$test_folder/scripts/ubuntu-container.sh" 'FEBKOSQ8_STEP=1 sh "$f"'
+
+#@ firewall
+reset_system
+run_script default firewall.sh
+default_state_file="$runs/default/state_file"
+
+test_case "firewall default"
+ssh_rule="ufw allow in on eth0 to any port 22 proto tcp comment fus: SSH over eth0 on port 22"
+check default "exit code 0" has_exit_code 0
+check default "the only rule is SSH over TCP on eth0, so none for Tailscale" \
+    equals "allow in on eth0 to any port 22 proto tcp" "$(firewall_changes default)"
+check default "SSH is allowed before the firewall turns on" called_before "$ssh_rule" "ufw --force enable"
+check default "incoming is blocked before that" called_before "ufw default deny incoming" "ufw --force enable"
+check default "outgoing is allowed before that" called_before "ufw default allow outgoing" "ufw --force enable"
+check default "no other default is set" equals 2 "$(grep -c "^ufw default " "$runs/default/calls")"
+check default "the firewall starts at boot" called "systemctl enable --quiet ufw.service"
+check default "a warning to keep the session open" shows "\[WARN\].*Keep this session open"
+
+test_case "state: one file per run, header and exit code"
+check default "there is 1 state file" equals 1 "$(count_state_files "$state_folder" firewall)"
+check default "it starts with the title, the version and the repository" \
+    equals "Firewall setup"$'\n'"firewall.sh $(version_of firewall.sh)"$'\n'"https://github.com/febkosq8/utils-scripts" \
+    "$(head -3 "$default_state_file")"
+check default "it has the options, the user and the exit code" \
+    has_settings "$default_state_file" "Args: <none>" "User: me" "Exit code: 0"
+check default "it has the run time" state_file_has "^Run time: "
+check default "it has the start in full UTC time" grep -Eq "^Start: $time_pattern$" "$default_state_file"
+check default "it has the end in full UTC time" grep -Eq "^End: $time_pattern$" "$default_state_file"
+
+test_case "state: folder 0700, file 0600"
+check default "the folder has mode 0700" equals 0700 "$(file_mode "$state_folder")"
+check default "the file has mode 0600" equals 0600 "$(file_mode "$(newest_state_file "$state_folder" firewall)")"
+
+test_case "state: holds every line shown on screen"
+check default "no line is missing" equals "" "$(grep -vxF -f "$default_state_file" "$runs/default/output")"
+
+test_case "DEBUG only in the state file without --verbose"
+check default "no DEBUG line on the screen" not shows "\[DEBUG\]"
+check default "the result of a check is on the screen" shows "Check passed: running as root\."
+check default "the start of a check is in the state file" state_file_has "\[DEBUG\] \[firewall\] Check '1' starts: "
+check default "the end of a check is in the state file" state_file_has "\[DEBUG\] \[firewall\] Check '1' finished in "
+
+test_case "machine checks: each one is shown, with start and end"
+# Usage: second_check FILE. Prints the lines of the second check, with TIME for the time it took.
+second_check() {
+    without_time "$1" | grep -A2 "Check '2' starts" | sed -E "s/'$time_spent'/'TIME'/"
+}
+second_check_lines="[DEBUG] [firewall] Check '2' starts: is OpenSSH server installed.
+[SUCCESS] [firewall] Check passed: OpenSSH server is installed.
+[DEBUG] [firewall] Check '2' finished in 'TIME'."
+run_script verbose firewall.sh --verbose
+check verbose "exit code 0" has_exit_code 0
+check verbose "4 checks pass" shows_times 4 "Check passed: "
+check verbose "a line says so" shows "\[SUCCESS\] \[firewall\] All '4' checks passed\.$"
+check verbose "check 2 has its start, result and end on the screen" \
+    equals "$second_check_lines" "$(second_check "$runs/verbose/output")"
+check verbose "and in the state file" equals "$second_check_lines" "$(second_check "$runs/verbose/state_file")"
+
+#@ firewall
+reset_system
+test_case "state: failed run records the code"
+run_script bad-interface firewall.sh --firewall-interface nope
+last_line="\[ERROR\] \[core\] Failed after '[0-9ms ]*', exit code '1'\.$"
+check bad-interface "exit code 1" has_exit_code 1
+check bad-interface "there is 1 state file" equals 1 "$(count_state_files "$state_folder" firewall)"
+check bad-interface "it has exit code 1" state_file_has "^Exit code: 1$"
+check bad-interface "it has the error about the interface" state_file_has "\[ERROR\] \[firewall\] .*nope"
+check bad-interface "it says that the run failed" state_file_has "$last_line"
+check bad-interface "the screen says so in its last line" last_line_shows "$last_line"
+
+test_case "machine checks: two failures are both shown"
+own_fakes
+rm "$test_folder/bin/sshd"
+fake firewall-cmd ':'
+# The first sentence of each line about the checks.
+check_lines="[INFO] [firewall] Checking this machine ('proxmox').
+[SUCCESS] [firewall] Check passed: running as root.
+[ERROR] [firewall] Check failed: OpenSSH server is not installed.
+[ERROR] [firewall] Check failed: firewalld is already running.
+[SUCCESS] [firewall] Check passed: 'UFW' is installed.
+[ERROR] [firewall] '2' of '4' checks failed."
+run_script two-failures firewall.sh
+run_script two-failures-no-file firewall.sh --no-state-file
+for run_name in two-failures two-failures-no-file; do
+    check "$run_name" "exit code 1" has_exit_code 1
+    check "$run_name" "all 4 checks in their order, then the count" \
+        equals "$check_lines" "$(without_time "$runs/$run_name/output" | grep -E "Check(ing| )|checks" | sed 's/\. .*/./')"
+    check "$run_name" "no system command is called" not called_like .
+done
+
+#@ firewall
+reset_system
+own_state_folder="$test_folder/own-state-folder"
+
+test_case "--state-dir puts the file there"
+run_script own-folder firewall.sh --state-dir "$own_state_folder"
+check own-folder "exit code 0" has_exit_code 0
+check own-folder "the start shows the path of the file" \
+    grep -Eq "^State file : $own_state_folder/firewall-$file_name_pattern$" "$runs/own-folder/output"
+check own-folder "that file is there" test -f "$runs/own-folder/state_file"
+check own-folder "nothing else is in the folder" equals 1 "$(ls -A "$own_state_folder" | grep -c .)"
+check own-folder "the folder has mode 0700" equals 0700 "$(file_mode "$own_state_folder")"
+check own-folder "the default folder is not made" not test -e "$state_folder"
+check own-folder "the end shows the path too" shows "State file: $own_state_folder/firewall-"
+
+test_case "--no-state-file leaves nothing"
+run_script no-file firewall.sh --no-state-file
+check no-file "exit code 0" has_exit_code 0
+check no-file "right after the start, a line says that the run is not saved" \
+    equals "[INFO] [core] This run is not saved to a local state file." \
+    "$(without_time "$runs/no-file/output" | grep -A1 -xF "State file : <none>" | tail -1)"
+check no-file "the last line has the run time" last_line_shows "\[SUCCESS\] \[core\] Finished in '[0-9ms ]*'\.$"
+check no-file "there is no state folder" not test -e "$state_folder"
+check no-file "there is none of the user either" not test -e "$test_folder/xdg"
+
+# The runs above show that both options work in a whole run. The rest is in state_start, which comes before all other work.
+start_state='load_lines= shared_files='$'\n''state_start'
+
+test_case "--no-state-file with --state-dir is refused"
+unused_folder="$test_folder/unused-folder"
+run_function no-file-first firewall.sh "$start_state --no-state-file --state-dir '$unused_folder'"
+run_function no-file-last firewall.sh "$start_state --state-dir '$unused_folder' --no-state-file"
+for run_name in no-file-first no-file-last; do
+    check "$run_name" "exit code 1" has_exit_code 1
+    check "$run_name" "one error" shows_times 1 "\[ERROR\]"
+    check "$run_name" "it says that the two cannot go together" \
+        shows "\[ERROR\] \[core\] --no-state-file and --state-dir cannot be used together"
+done
+check none "the given folder is not made" not test -e "$unused_folder"
+check none "the default folder is not made" not test -e "$state_folder"
+
+test_case "--no-state-file as a value is not the switch"
+run_function switch-as-value firewall.sh "$start_state --firewall-allow-ports --no-state-file"
+check switch-as-value "there is a state file" equals 1 "$(count_state_files "$state_folder" firewall)"
+
+test_case "--state-dir that cannot be written fails"
+: > "$test_folder/plain-file"
+run_function not-a-folder firewall.sh "$start_state --state-dir '$test_folder/plain-file/folder'; echo The script goes on."
+check not-a-folder "exit code 1" has_exit_code 1
+check not-a-folder "an error that it cannot write there" shows "\[ERROR\] \[core\] Cannot write state files to "
+check not-a-folder "the script stops" not shows "The script goes on"
+
+test_case "--state-dir keeps the mode of a folder that is there"
+open_folder="$test_folder/open-folder"
+mkdir "$open_folder"
+chmod 1777 "$open_folder"
+run_function open-folder firewall.sh "$start_state --state-dir '$open_folder'"
+check open-folder "exit code 0" has_exit_code 0
+check open-folder "the folder still has mode 1777" equals 1777 "$(file_mode "$open_folder")"
+check open-folder "the file has mode 0600" equals 0600 "$(file_mode "$(newest_state_file "$open_folder" firewall)")"
+
+#@ firewall
+reset_system
+test_case "state: 11th file leaves the 10 newest by time"
+mkdir -p "$state_folder"
+for day in 01 02 03 04 05 06 07 08 09 10; do
+    old_state_file="$state_folder/firewall-$day-Jan-2020_00-00-00_UTC.log"
+    : > "$old_state_file"
+    touch -t "202001${day}0000" "$old_state_file"
+done
+# The oldest by its name, and one of the newest by its time.
+touch -t 202001200000 "$state_folder/firewall-01-Jan-2020_00-00-00_UTC.log"
+run_function eleventh firewall.sh 'load_lines= shared_files='$'\n''state_start'
+check eleventh "exit code 0" has_exit_code 0
+check eleventh "10 state files are left" equals 10 "$(count_state_files "$state_folder" firewall)"
+check eleventh "the one with the oldest time is gone" not test -e "$state_folder/firewall-02-Jan-2020_00-00-00_UTC.log"
+check eleventh "the one with only an old name stays" test -e "$state_folder/firewall-01-Jan-2020_00-00-00_UTC.log"
+check eleventh "a newer one stays" test -e "$state_folder/firewall-10-Jan-2020_00-00-00_UTC.log"
+
+#@ firewall
+reset_system
+test_case "firewall tailscale, before the sign-in"
+# Tailscale is installed, and its interface is not there yet.
+fake tailscale ':'
+run_script not-signed-in firewall.sh --firewall-forward-tailscale
+check not-signed-in "exit code 0" has_exit_code 0
+check not-signed-in "SSH is open on eth0 and on Tailscale, and Tailscale is forwarded to eth0" \
+    equals "allow in on eth0 to any port 22 proto tcp
+allow in on tailscale0 to any port 22 proto tcp
+route allow in on tailscale0 out on eth0" "$(firewall_changes not-signed-in)"
+
+#@ firewall
+reset_system
+test_case "firewall --firewall-allow-ports"
+run_script given-ports firewall.sh --firewall-allow-ports 80,443,22,51820/udp,80
+check given-ports "exit code 0" has_exit_code 0
+check given-ports "one rule for each port, and no second one for the SSH port" \
+    equals "allow in on eth0 to any port 22 proto tcp
+allow in on eth0 to any port 80 proto tcp
+allow in on eth0 to any port 443 proto tcp
+allow in on eth0 to any port 51820 proto udp" "$(firewall_changes given-ports)"
+
+test_case "firewall --firewall-allow-ports, bad ports are refused"
+run_script bad-port firewall.sh --firewall-allow-ports 80,abc
+check bad-port "exit code 1" has_exit_code 1
+check bad-port "an error that names the port" shows "ERROR.*Not a port: 'abc'\."
+check bad-port "UFW is not called" not called_like ufw
+run_function bad-ports shared/questions.sh '
+    for given_ports in 0 65536 443/tcp 80, 80,,443 "80, 443"; do
+        echo "Given <$given_ports>: $(check_ports "$given_ports")"
+    done'
+check bad-ports "port 0" shows "^Given <0>: Not a port: '0'\."
+check bad-ports "a port over 65535" shows "^Given <65536>: Not a port: '65536'\."
+check bad-ports "a port with /tcp" shows "^Given <443/tcp>: Not a port: '443/tcp'\."
+check bad-ports "a comma at the end" shows "^Given <80,>: Not a port: ''\."
+check bad-ports "two commas" shows "^Given <80,,443>: Not a port: ''\."
+check bad-ports "a space" shows "^Given <80, 443>: Not a port: ' 443'\."
+
+#@ firewall
+reset_system
+test_case "firewall removes its old rules only"
+add_firewall_rule 'allow in on eth1 to any port 2222 proto tcp' 'fus: SSH over eth1 on port 2222'
+add_firewall_rule 'allow in on eth0 to any port 22 proto tcp' 'fus: SSH over eth0 on port 22'
+add_firewall_rule 'allow in on eth0 to any port 80 proto tcp' 'fus: Extra port 80/tcp over eth0'
+add_firewall_rule 'allow in on eth0 to any port 443 proto tcp' 'fus: Extra port 443/tcp over eth0'
+add_firewall_rule 'allow in on eth0 to any port 51820 proto udp' 'fus: Extra port 51820/udp over eth0'
+add_firewall_rule 'allow 80/tcp' 'web'
+add_firewall_rule 'route allow in on tailscale0 out on eth9' 'fus: Forward Tailscale to eth9'
+run_script old-rules firewall.sh --firewall-interface eth0 --firewall-allow-ports 443
+check old-rules "exit code 0" has_exit_code 0
+check old-rules "the new rules come first, then only the old rules of the script that are not wanted now go" \
+    equals "allow in on eth0 to any port 22 proto tcp
+allow in on eth0 to any port 443 proto tcp
+delete allow in on eth1 to any port 2222 proto tcp
+delete allow in on eth0 to any port 80 proto tcp
+delete allow in on eth0 to any port 51820 proto udp
+route delete allow in on tailscale0 out on eth9" "$(firewall_changes old-rules)"
+
+reset_system
+test_case "firewall: rules made by hand stay"
+# The first four look like rules of the script, by their note or by what they open. Only the one for eth9 is one.
+add_firewall_rule 'allow in on eth1 to any port 2222 proto tcp' 'SSH over my own rule'
+add_firewall_rule 'allow in on eth1 to any port 2223 proto tcp' 'my fus: SSH over eth1'
+add_firewall_rule 'limit in on eth0 to any port 22 proto tcp' 'SSH over eth0 on port 22'
+add_firewall_rule 'allow in on eth0 to any port 443 proto tcp'
+add_firewall_rule 'allow in on eth1 to any port 80 proto tcp' 'web'
+add_firewall_rule 'allow in on eth0 to any port 80 proto udp' 'web'
+add_firewall_rule 'allow in on eth9 to any port 22 proto tcp' 'fus: SSH over eth9 on port 22'
+run_script rules-by-hand firewall.sh --firewall-interface eth0 --firewall-allow-ports 80,443
+check rules-by-hand "exit code 0" has_exit_code 0
+check rules-by-hand "port 80 is added, as the ones by hand are for another interface or protocol, and only the marked rule goes" \
+    equals "allow in on eth0 to any port 80 proto tcp
+delete allow in on eth9 to any port 22 proto tcp" "$(firewall_changes rules-by-hand)"
+check rules-by-hand "a line for each of the 2 rules that are there already" \
+    shows_times 2 "INFO.*Your own rule .* It stays as it is"
+check rules-by-hand "one is the rule for SSH" shows "Your own rule 'limit in on eth0 to any port 22 proto tcp' is there"
+
+#@ firewall
+reset_system
+add_firewall_rule 'allow in on eth1 to any port 22 proto tcp' 'fus: SSH over eth1 on port 22'
+add_firewall_rule 'allow in on nope0 to any port 22 proto tcp' 'fus: SSH over nope0 on port 22'
+
+test_case "firewall: a rerun with --defaults keeps the interfaces of the earlier run"
+run_script defaults-rerun firewall.sh --defaults
+check defaults-rerun "exit code 0" has_exit_code 0
+check defaults-rerun "eth1 stays open next to eth0, and only the rule of an interface that is gone goes" \
+    equals "allow in on eth0 to any port 22 proto tcp
+allow in on eth1 to any port 22 proto tcp
+delete allow in on nope0 to any port 22 proto tcp" "$(firewall_changes defaults-rerun)"
+
+# Only eth1 starts ticked, so the two numbers tick eth0 and untick eth1.
+test_case "ask: firewall, numbers on a simple terminal"
+TERM=dumb answer_script numbers firewall.sh '9|1 2||'
+check numbers "exit code 0" has_exit_code 0
+check numbers "an error for number 9" shows "ERROR.*numbers from 1 to '2'"
+check numbers "eth0 is open now, and the rule of eth1 is gone" \
+    equals "allow in on eth0 to any port 22 proto tcp
+delete allow in on eth1 to any port 22 proto tcp
+delete allow in on nope0 to any port 22 proto tcp" "$(firewall_changes numbers)"
+
+#@ firewall
+# The earlier run opened SSH and two ports on eth1 only. The rule for SSH on eth0 is made by hand.
+reset_system
+touch "$test_folder/flag.tailscale"
+add_firewall_rule 'allow in on eth0 to any port 22 proto tcp'
+add_firewall_rule 'allow in on eth1 to any port 22 proto tcp' 'fus: SSH over eth1 on port 22'
+add_firewall_rule 'allow in on eth1 to any port 5432 proto tcp' 'fus: Extra port 5432/tcp over eth1'
+add_firewall_rule 'allow in on eth1 to any port 51820 proto udp' 'fus: Extra port 51820/udp over eth1'
+add_firewall_rule 'route allow in on tailscale0 out on eth0' 'fus: Forward Tailscale to eth0'
+
+test_case "ask: firewall, Enter on a rerun opens nothing new"
+answer_script only-enter firewall.sh '||'
+check only-enter "exit code 0" has_exit_code 0
+check only-enter "eth1, its ports and the forwarding stay, eth0 and tailscale0 get nothing, and no rule goes" \
+    equals "allow in on eth1 to any port 22 proto tcp
+allow in on eth1 to any port 5432 proto tcp
+allow in on eth1 to any port 51820 proto udp
+route allow in on tailscale0 out on eth0" "$(firewall_changes only-enter)"
+
+test_case "ask: firewall, none clears the ports"
+answer_script none firewall.sh '|none|n'
+check none "exit code 0" has_exit_code 0
+check none "only SSH on eth1 stays" \
+    equals "allow in on eth1 to any port 22 proto tcp
+delete allow in on eth1 to any port 5432 proto tcp
+delete allow in on eth1 to any port 51820 proto udp
+route delete allow in on tailscale0 out on eth0" "$(firewall_changes none)"
+
+# What starts ticked comes from one function. The run with only Enter above shows that the script uses it.
+test_case "firewall: which interfaces the rules open now"
+run_function open-now firewall.sh '
+    ssh_ports=22
+    echo "A limit for SSH next to an extra port of the script: $(open_interfaces <<EOF
+ufw limit in on eth0 to any port 22 proto tcp
+ufw allow in on eth1 to any port 5432 proto tcp comment '"'fus: Extra port 5432/tcp over eth1'"'
+EOF
+    )."
+    echo "A note like ours, without our mark: $(open_interfaces <<EOF
+ufw allow in on eth0 to any port 22 proto tcp comment '"'SSH over my own rule'"'
+ufw allow in on eth1 to any port 5432 proto tcp comment '"'fus: Extra port 5432/tcp over eth1'"'
+EOF
+    )."
+    echo "A list of ports, one network and UDP: $(open_interfaces <<EOF
+ufw allow in on eth1 to any port 80,20:22 proto tcp comment '"'mine'"'
+ufw allow in on eth0 from 192.0.2.0/24 to any port 22 proto tcp
+ufw allow in on eth0 to any port 22 proto udp
+EOF
+    )."'
+check open-now "with an extra port, an SSH rule by hand does not count" shows "^A limit for SSH .*: eth1\.$"
+check open-now "a note that starts with 'SSH over' but has no mark is a rule by hand too" shows "^A note like ours, .*: eth1\.$"
+check open-now "a range with the SSH port counts, and a rule for one network or for UDP does not" shows "^A list of ports.*: eth1\.$"
+
+#@ firewall
+reset_system
+test_case "ask: firewall, the only interface is not asked"
+fake ip '
+    case "$*" in
+        "route show default") echo "default via 192.0.2.1 dev eth0" ;;
+        "-br addr show") echo "eth0 UP 192.0.2.5/24" ;;
+        *tailscale0) exit 1 ;;
+    esac'
+answer_script one-interface firewall.sh ''
+check one-interface "exit code 0" has_exit_code 0
+check one-interface "a line says why" shows "SSH is allowed on 'eth0', the only network interface"
+check one-interface "SSH is open there" called_like "^ufw allow in on eth0 to any port 22 "
+
+#@ firewall
+reset_system
+touch "$test_folder/flag.tailscale"
+NO_COLOR='' answer_script with-color firewall.sh ' |80,abc|80|dawda|y'
+
+test_case "ask: firewall, unticked with keys"
+check with-color "exit code 0" has_exit_code 0
+check with-color "an error for a bad port" shows "ERROR.*Not a port: 'abc'"
+check with-color "an error for a bad yes or no" shows "ERROR.*y for yes"
+check with-color "nothing opens on eth0, port 80 opens on Tailscale, and Tailscale is forwarded" \
+    equals "allow in on tailscale0 to any port 22 proto tcp
+allow in on tailscale0 to any port 80 proto tcp
+route allow in on tailscale0 out on eth0" "$(firewall_changes with-color)"
+
+test_case "color: on a terminal"
+color_off="$escape\[0m"
+color_arrow="$escape\[1m$escape\[36m==>$color_off $escape\[1m"
+check with-color "a dim time and a blue INFO" \
+    shows "$escape\[2m\[.* UTC\]$color_off $escape\[34m\[INFO\]$color_off \[firewall\] [A-Za-z]"
+check with-color "a green SUCCESS" shows "$escape\[32m\[SUCCESS\]$color_off \["
+check with-color "a cyan RUN" shows "$escape\[36m\[RUN\]$color_off \[firewall\] ufw"
+check with-color "a cyan pointer in a list" shows "^$escape\[36m  >$color_off \["
+check with-color "a cyan tick" shows "\[$escape\[36mx$color_off\]"
+check with-color "a header in a color of its own" shows "^        $escape\[1m$escape\[35m[A-Z].*$color_off$"
+check with-color "an arrow and a bold title for a list" shows "${color_arrow}Network interfaces to allow SSH on$color_off$"
+check with-color "an arrow and a bold text for a question" shows "${color_arrow}Ports .*$color_off: "
+check with-color "dim keys below a list" shows "^$escape\[2m\[Up/Down\] .* Accept$color_off$"
+check with-color "the list is drawn again in its place after a key" shows "$escape\[[0-9]*A"
+check with-color "no color in the state file" not state_file_has "$escape"
+check with-color "no arrow in the state file" not state_file_has "==>"
+
+test_case "color: none with NO_COLOR or in a pipe, unless told to"
+answer_function no-color shared/questions.sh '' 'log "A line."; ask "Ports to open" "" check_anything'
+check no-color "the arrow is there without color" shows "^==> Ports to open: "
+check no-color "no color with NO_COLOR" not shows "$escape\[[0-9;]*m"
+print_line='load_lines= shared_files='$'\n''state_start; log "A line."'
+run_function in-pipe firewall.sh "$print_line"
+check in-pipe "a plain line in a pipe" shows "UTC\] \[INFO\] \[firewall\] A line\.$"
+check in-pipe "no color in a pipe" not shows "$escape"
+FEBKOSQ8_COLOR=1 run_function told-to firewall.sh "$print_line"
+check told-to "color in a pipe when a script is told to" shows "$escape\[34m\[INFO\]$color_off \[firewall\] A line\.$"
+check told-to "a plain line in its state file" state_file_has "UTC\] \[INFO\] \[firewall\] A line\.$"
+check told-to "no color in its state file" not state_file_has "$escape"
+
+#@ firewall
+reset_system
+test_case "ask: Ctrl-C in a table puts the terminal back"
+answer_script stopped-in-table firewall.sh $'\x03'
+check stopped-in-table "exit code 130" has_exit_code 130
+check stopped-in-table "a line says Ctrl-C" shows "\[WARN\] \[core\] You stopped this with Ctrl-C after '[0-9ms ]*'\.$"
+check stopped-in-table "no line says Failed" not shows Failed
+check stopped-in-table "the terminal has its old settings" shows "^TTY SAME"
+check stopped-in-table "the cursor is there again" shows "$escape\[?25h"
+check stopped-in-table "UFW only showed its rules" equals "" "$(grep ufw "$runs/stopped-in-table/calls" | grep -vxF "ufw show added")"
+
+#@ fail2ban firewall
+# Rocky gets EPEL from its own package, RHEL has none and uses the web address, and Fedora does not need it.
+use_system rocky dnf
+os_release="$test_folder/root/etc/os-release"
+echo 'VERSION_ID="9.5"' >> "$os_release"
+rm "$test_folder"/bin/ufw*
+
+# Usage: installed RUN. Prints the installs of a run.
+installed() {
+    grep "^dnf install" "$runs/$1/calls"
+}
+
+test_case "fail2ban and EPEL"
+run_script fail2ban-on-rocky fail2ban.sh
+check fail2ban-on-rocky "exit code 0" has_exit_code 0
+check fail2ban-on-rocky "EPEL comes before Fail2Ban" equals "dnf install -y epel-release
+dnf install -y fail2ban-server nftables python3-systemd" "$(installed fail2ban-on-rocky)"
+
+test_case "firewall and EPEL"
+run_script firewall-on-rocky firewall.sh
+check firewall-on-rocky "EPEL comes before UFW" equals "dnf install -y epel-release
+dnf install -y ufw" "$(installed firewall-on-rocky)"
+
+test_case "EPEL on RHEL and Fedora"
+fake dnf 'echo "dnf $*" >> "$TEST_FOLDER/calls"; [ "$*" != "install -y epel-release" ]'
+printf 'ID=rhel\nVERSION_ID="9.5"\n' > "$os_release"
+run_function epel-on-rhel shared/common.sh enable_epel
+check epel-on-rhel "exit code 0" has_exit_code 0
+check epel-on-rhel "RHEL gets it from the web address when there is no package" equals "dnf install -y epel-release
+dnf install -y https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.noarch.rpm" "$(installed epel-on-rhel)"
+printf 'ID=fedora\nVERSION_ID="43"\n' > "$os_release"
+run_function epel-on-fedora shared/common.sh enable_epel
+check epel-on-fedora "exit code 0" has_exit_code 0
+check epel-on-fedora "nothing is installed on Fedora" equals "" "$(installed epel-on-fedora)"
+
+#@ fail2ban
+reset_system
+
+test_case "fail2ban default"
+run_script default fail2ban.sh
+check default "exit code 0" has_exit_code 0
+check default "all 8 settings are in the file" has_settings "$fail2ban_settings" 'enabled = true' 'port = 22' 'backend = systemd' \
+    'ignoreip = 127.0.0.1/8 ::1 100.64.0.0/10' 'bantime = 1h' 'findtime = 10m' 'maxretry = 3' 'banaction = nftables-multiport'
+check default "Fail2Ban starts at boot" called "systemctl enable --quiet fail2ban"
+check default "Fail2Ban starts now" called "systemctl restart fail2ban"
+
+test_case "fail2ban with options"
+run_script with-options fail2ban.sh --fail2ban-never-ban 192.168.1.0/24 --fail2ban-never-ban fd00::/8 \
+    --fail2ban-ban-after-failed-logins 5 --fail2ban-ban-duration 7d
+check with-options "exit code 0" has_exit_code 0
+check with-options "both ranges come after the Tailscale range" \
+    file_has "$fail2ban_settings" "100.64.0.0/10 192.168.1.0/24 fd00::/8$"
+check with-options "a ban of 7 days after 5 failed logins, still counted within 10 minutes" \
+    has_settings "$fail2ban_settings" 'bantime = 7d' 'findtime = 10m' 'maxretry = 5'
+
+# One full run for each option shows that a bad value stops the script. The other values only need the function for them.
+test_case "fail2ban bad values"
+run_script bad-address fail2ban.sh --fail2ban-never-ban abc
+check bad-address "exit code 1" has_exit_code 1
+check bad-address "an error that names the address" shows "ERROR.*Not an address or range: 'abc'\."
+run_script bad-failed-logins fail2ban.sh --fail2ban-ban-after-failed-logins 0
+check bad-failed-logins "exit code 1" has_exit_code 1
+check bad-failed-logins "an error that names the number" shows "ERROR.*Not a number of failed logins: '0'\."
+run_script bad-duration fail2ban.sh --fail2ban-ban-duration 1w
+check bad-duration "exit code 1" has_exit_code 1
+check bad-duration "an error that names the ban time" shows "ERROR.*Not a ban time: '1w'\."
+run_function bad-values fail2ban.sh '
+    for address in 01.2.3.4 999.999.999.999/999 10.0.0.0/33 fd00::/129 1::2::3; do
+        check_addresses "192.168.1.5 $address"
+    done
+    check_failed_logins 2.5
+    check_failed_logins x
+    check_duration 1
+    check_duration 0h'
+for address in 01.2.3.4 999.999.999.999/999 10.0.0.0/33 fd00::/129 1::2::3; do
+    check bad-values "$address is refused" shows "^Not an address or range: '$address'\."
+done
+check bad-values "2.5 failed logins are refused" shows "^Not a number of failed logins: '2\.5'\."
+check bad-values "x failed logins are refused" shows "^Not a number of failed logins: 'x'\."
+check bad-values "a ban time without a unit is refused" shows "^Not a ban time: '1'\."
+check bad-values "a ban time of 0 hours is refused" shows "^Not a ban time: '0h'\."
+
+#@ fail2ban
+reset_system
+test_case "fail2ban bad config undone"
+fake fail2ban-client '[ "$1" != -t ]'
+run_script rejected fail2ban.sh
+check rejected "exit code 1" has_exit_code 1
+check rejected "the settings file is gone after Fail2Ban rejects it" not test -f "$fail2ban_settings"
+
+#@ fail2ban
+reset_system
+
+test_case "ask: Ctrl-C at a question"
+answer_script stopped fail2ban.sh $'\x03'
+check stopped "exit code 130" has_exit_code 130
+check stopped "no settings are written" not test -e "$fail2ban_settings"
+check stopped "the state file has exit code 130" state_file_has "^Exit code: 130$"
+check stopped "the state file says Ctrl-C" state_file_has "\[WARN\] \[core\] You stopped this with Ctrl-C after '[0-9ms ]*'\.$"
+check stopped "the state file does not say Failed" not state_file_has Failed
+check stopped "the screen does not either" not shows Failed
+
+test_case "ask: fail2ban"
+answer_script typed fail2ban.sh '192.0.2.7|0|5|2h'
+check typed "exit code 0" has_exit_code 0
+check typed "an error for 0 failed logins" shows "ERROR.*Not a number of failed logins: '0'\."
+check typed "the address is on the ignore line" file_has "$fail2ban_settings" "^ignoreip = .* 192.0.2.7$"
+check typed "the other two answers are in the settings" has_settings "$fail2ban_settings" 'maxretry = 5' 'bantime = 2h'
+
+test_case "ask: fail2ban, a rerun"
+typed_settings=$(cat "$fail2ban_settings")
+answer_script only-enter fail2ban.sh '||'
+check only-enter "only Enter changes nothing" equals "$typed_settings" "$(cat "$fail2ban_settings")"
+answer_script no-addresses fail2ban.sh 'none||'
+check no-addresses "none clears the addresses" not file_has "$fail2ban_settings" "192.0.2.7"
+check no-addresses "the failed logins stay" has_settings "$fail2ban_settings" 'maxretry = 5'
+
+#@ tailscale
+reset_system
+fake tailscale 'echo "tailscale $*" >> "$TEST_FOLDER/calls"; [ "$1" != status ]'
+
+test_case "tailscale"
+run_script sign-in tailscale.sh --tailscale-routes 10.0.0.0/24,fd00::/64 --tailscale-exit-node
+check sign-in "exit code 0" has_exit_code 0
+check sign-in "both routes are set after the sign-in" \
+    called_before "tailscale up" "tailscale set --advertise-routes=10.0.0.0/24,fd00::/64"
+check sign-in "the settings file for forwarding is not empty" test -s "$test_folder/root/etc/sysctl.d/99-tailscale.conf"
+check sign-in "the output says to run firewall.sh" shows "Run firewall.sh next"
+
+test_case "tailscale --tailscale-sign-in-later"
+run_script sign-in-later tailscale.sh --defaults --tailscale-sign-in-later --tailscale-routes 10.0.0.0/24 --tailscale-accept-routes
+later_command="sudo sh -c 'tailscale up && tailscale set --accept-dns=true --accept-routes=true --advertise-routes=10.0.0.0/24"
+later_command="$later_command && tailscale set --auto-update=true'"
+check sign-in-later "exit code 0" has_exit_code 0
+check sign-in-later "the service starts" called "systemctl enable --now tailscaled"
+check sign-in-later "Tailscale is only asked for its status" \
+    equals "tailscale status" "$(grep "^tailscale" "$runs/sign-in-later/calls")"
+check sign-in-later "the command for later has every setting, after the sign-in" \
+    grep -qF "$later_command" "$runs/sign-in-later/output"
+check sign-in-later "no word about firewall.sh" not shows "firewall.sh"
+
+#@ tailscale
+reset_system
+
+test_case "ask: tailscale, slow copy"
+# A slow copy to the state file must not let a question overtake what was printed before it. A tee that starts late does that, as on a
+# busy computer.
+fake tee "$real_sleep 0.3; exec $STORE/tools/tee \"\$@\""
+fake tailscale 'echo "tailscale $*" >> "$TEST_FOLDER/calls"'
+answer_script slow-copy tailscale.sh '10.0.0.0/33|10.0.0.0/24,fd00::/129|10.0.0.0/24|y|y'
+check slow-copy "exit code 0" has_exit_code 0
+check slow-copy "an error for the bad IPv4 range" shows_times 1 "ERROR.*range: '10\.0\.0\.0/33'\."
+check slow-copy "an error for the bad IPv6 range" shows_times 1 "ERROR.*range: 'fd00::/129'\."
+check slow-copy "Tailscale accepts routes" called_like "accept-routes=true"
+
+test_case "ask: tailscale, what is on already is not asked"
+rm "$test_folder/bin/tee" "$test_folder/bin/tee.fake"
+fake tailscale '
+    echo "tailscale $*" >> "$TEST_FOLDER/calls"
+    [ "$1" != debug ] || cat <<EOF
+{
+	"RouteAll": true,
+	"AdvertiseRoutes": [
+		"192.0.2.0/24",
+		"0.0.0.0/0",
+		"::/0"
+	],
+	"Hostname": "a"
+}
+EOF'
+answer_script only-enter tailscale.sh ''
+check only-enter "exit code 0" has_exit_code 0
+check only-enter "the networks of now are the default" shows "shares now \[192.0.2.0/24\]: "
+check only-enter "Enter keeps them" called_like "advertise-routes=192.0.2.0/24$"
+check only-enter "the exit node is not asked" not shows "exit node?"
+check only-enter "the networks of other devices are not asked" not shows "devices share?"
+
+#@ cloudflared
+reset_system
+test_case "cloudflared"
+mkdir -p "$test_folder/root/usr/share/keyrings" "$test_folder/root/etc/apt/sources.list.d"
+run_script default cloudflared.sh
+check default "exit code 0" has_exit_code 0
+
+#@ remote-desktop
+# An earlier run opened the port on eth9, and the user has a session file.
+reset_system
+fake xfce4-session ':'
+touch "$test_folder/flag.firewall-on"
+add_firewall_rule 'allow in on eth9 to any port 3389 proto tcp' 'fus: Remote Desktop over eth9'
+add_firewall_rule 'allow in on eth0 to any port 3389 proto tcp' 'fus: Remote Desktop over eth0'
+session_file="$test_folder/root/home/me/.xsession"
+echo mine > "$session_file"
+chmod 700 "$session_file"
+watch_root
+run_script on-eth0 remote-desktop.sh --user me --remote-desktop-session xfce --remote-desktop-interface eth0
+
+test_case "rdp opens TCP on one interface only"
+check on-eth0 "exit code 0" has_exit_code 0
+check on-eth0 "port 3389 opens on eth0, and only the old rule for eth9 goes" \
+    equals "allow in on eth0 to any port 3389 proto tcp
+delete allow in on eth9 to any port 3389 proto tcp" "$(firewall_changes on-eth0)"
+check on-eth0 "the new rule has the mark of the scripts" \
+    called "ufw allow in on eth0 to any port 3389 proto tcp comment fus: Remote Desktop over eth0"
+
+test_case "rdp: the session file is written as the user"
+check on-eth0 "it starts Xfce" file_has "$session_file" "exec xfce4-session"
+check on-eth0 "it has mode 0755" equals 0755 "$(file_mode "$session_file")"
+check on-eth0 "the old one is kept" equals mine "$(cat "$session_file".*.bak)"
+check on-eth0 "root itself touches neither" not test -s "$test_folder/root-writes"
+
+#@ remote-desktop
+use_system arch pacman
+fake gnome-session ':'
+fake gnome-shell 'echo "GNOME Shell 49.1"'
+
+test_case "rdp stops on Arch, with the firewall off and with GNOME 49"
+run_script three-problems remote-desktop.sh --user me --remote-desktop-session gnome --remote-desktop-interface eth0
+check three-problems "exit code 1" has_exit_code 1
+check three-problems "a failed check names UFW" shows "Check failed: UFW must be on"
+check three-problems "a failed check says that xRDP can open no desktop" \
+    shows "Check failed: no desktop was found that xRDP can open"
+check three-problems "a failed check names the AUR" shows "Check failed: .*AUR"
+check three-problems "each of the three counts" shows "'3' of '4' checks failed"
+check three-problems "nothing is installed" not called_like "^pacman"
+
+test_case "rdp and the GNOME version"
+run_function gnome-49 remote-desktop.sh 'echo "Problem: <$(check_desktop gnome)>"'
+check gnome-49 "GNOME 49 is refused" shows "^Problem: <xRDP cannot open GNOME 49 or newer\."
+fake gnome-shell 'echo "GNOME Shell 48.4"'
+run_function gnome-48 remote-desktop.sh 'echo "Problem: <$(check_desktop gnome)>"'
+check gnome-48 "GNOME 48 is fine" shows "^Problem: <>$"
+
+#@ remote-desktop
+reset_system
+fake xfce4-session ':'
+
+test_case "rdp refuses a firewall that is off or allows incoming"
+run_script firewall-off remote-desktop.sh --user me --remote-desktop-session xfce --remote-desktop-interface eth0
+fake ufw 'echo "ufw $*" >> "$TEST_FOLDER/calls"; [ "$1" != status ] || echo "Default: allow (incoming), allow (outgoing)"'
+run_script incoming-allowed remote-desktop.sh --user me --remote-desktop-session xfce --remote-desktop-interface eth0
+for run_name in firewall-off incoming-allowed; do
+    check "$run_name" "exit code 1" has_exit_code 1
+    check "$run_name" "the failed check names UFW" shows "Check failed: UFW must be on"
+    check "$run_name" "no port opens" equals "" "$(firewall_changes "$run_name")"
+    check "$run_name" "nothing is installed" not called_like apt-get
+done
+
+test_case "ask: rdp, answers that are known are not asked"
+fake ufw 'echo "ufw $*" >> "$TEST_FOLDER/calls"
+    case $1 in
+        status) echo "Default: deny (incoming), allow (outgoing)" ;;
+        show) cat "$TEST_FOLDER/flag.firewall-rules" ;;
+    esac'
+add_firewall_rule 'allow in on eth0 to any port 3389 proto tcp' 'fus: Remote Desktop over eth0'
+answer_script only-enter remote-desktop.sh '' --user me
+check only-enter "exit code 0" has_exit_code 0
+check only-enter "the only desktop is not asked" shows "Desktop to open: xfce. There is no other choice"
+check only-enter "Enter keeps the interface of the earlier run" called_like "allow in on eth0 to any port 3389"
+
+#@ add-keys
+reset_system
+test_case "add-keys: a rerun changes no byte, other keys kept"
+authorized_keys="$test_folder/root/home/me/.ssh/authorized_keys"
+printf 'ssh-ed25519 AAAAone one\nssh-ed25519 AAAAtwo two\n' > "$test_folder/keys"
+echo 'ssh-rsa AAAAown own' > "$authorized_keys"
+run_script first add-keys.sh
+check first "exit code 0" has_exit_code 0
+echo 'ssh-rsa AAAAlate late' >> "$authorized_keys"
+keys_before=$(sed 's/Last sync.*//' "$authorized_keys")
+# The time as older versions wrote it.
+sed 's/Last sync: .* -->/Last sync: 2026-12-25T17:05:04Z -->/' "$authorized_keys" > "$test_folder/new-keys"
+cat "$test_folder/new-keys" > "$authorized_keys"
+run_script rerun add-keys.sh
+check rerun "exit code 0" has_exit_code 0
+check rerun "only the sync time differs" equals "$keys_before" "$(sed 's/Last sync.*//' "$authorized_keys")"
+check rerun "that is a full UTC time" grep -Eq "^# <-- END .* Last sync: $time_pattern -->$" "$authorized_keys"
+check rerun "all 4 keys are there" equals 4 "$(grep -c "^ssh-.* AAAA" "$authorized_keys")"
+check rerun "the file has mode 0600" equals 0600 "$(file_mode "$authorized_keys")"
+
+#@ add-keys
+# The folder that the link leads to can refuse a chmod (flag.no-chmod) or a new file (flag.no-new-file).
+reset_system
+link_authorized_keys
+fake chmod 'case $*:$(ls "$TEST_FOLDER") in *root/priv/*flag.no-chmod*) exit 1 ;; esac; exec "$STORE/tools/chmod" "$@"'
+fake mktemp 'case $*:$(ls "$TEST_FOLDER") in *root/priv/*flag.no-new-file*) exit 1 ;; esac; exec "$STORE/tools/mktemp" "$@"'
+
+# Usage: check_link_kept RUN.
+check_link_kept() {
+    check "$1" "exit code 0" has_exit_code 0
+    check "$1" "authorized_keys is still a link" test -L "$authorized_keys"
+    check "$1" "your own key comes first in the file it leads to" equals "ssh-rsa AAAAown own" "$(head -1 "$linked_file")"
+    check "$1" "the new key is there too" equals 2 "$(grep -c "^ssh-" "$linked_file")"
+    check "$1" "no other file is left in the SSH folder" equals authorized_keys "$(ls -A "$ssh_folder")"
+    check "$1" "nor in the folder of the file" equals authorized_keys "$(ls -A "$test_folder/root/priv")"
+}
+
+for refused in nothing no-chmod no-new-file; do
+    test_case "add-keys: a link stays a link ($refused refused)"
+    [ "$refused" = nothing ] || touch "$test_folder/flag.$refused"
+    echo 'ssh-rsa AAAAown own' > "$linked_file"
+    run_script "$refused-first" add-keys.sh
+    check_link_kept "$refused-first"
+    run_script "$refused-rerun" add-keys.sh
+    check_link_kept "$refused-rerun"
+done
+
+#@ add-keys
+reset_system
+link_authorized_keys
+
+# Usage: check_link_refused RUN REASON. Nothing is changed, and the error has the reason.
+check_link_refused() {
+    check "$1" "exit code 1" has_exit_code 1
+    check "$1" "an error that says why" shows "ERROR.*$2"
+    check "$1" "authorized_keys is still a link" test -L "$authorized_keys"
+    check "$1" "the file has your own key only" equals "ssh-rsa AAAAown own" "$(cat "$linked_file")"
+    check "$1" "no other file is left" equals authorized_keys "$(ls -A "$ssh_folder")"
+}
+
+test_case "add-keys: a write that fails halfway is undone"
+fake mktemp 'case $* in *root/priv/*) exit 1 ;; esac; exec "$STORE/tools/mktemp" "$@"'
+fake cat '! grep -q "^# <-- END" "$1" || { echo half; exit 1; }; exec "$STORE/tools/cat" "$@"'
+run_script half-write add-keys.sh
+rm "$test_folder/bin/cat" "$test_folder/bin/cat.fake"
+check_link_refused half-write "It is as it was before"
+
+test_case "add-keys: a link to a file of another user is refused"
+fake ls '
+    case $* in
+        "-ldn "*root/priv/*) echo "-rw------- 1 4321 0 0 Dec 25 12:00 x" ;;
+        *) exec "$STORE/tools/ls" "$@" ;;
+    esac'
+run_script other-owner add-keys.sh
+rm "$test_folder/bin/ls" "$test_folder/bin/ls.fake"
+check_link_refused other-owner "belongs to another user"
+
+mkdir "$test_folder/root/folder"
+chmod 755 "$ssh_folder"
+for target in nothing folder; do
+    test_case "add-keys: a link that leads to $target is refused"
+    rm "$authorized_keys"
+    ln -s "$test_folder/root/$target" "$authorized_keys"
+    run_script "link-to-$target" add-keys.sh
+    check_link_refused "link-to-$target" "is a link that "
+    check "link-to-$target" "the SSH folder keeps its mode" equals 0755 "$(file_mode "$ssh_folder")"
+    check "link-to-$target" "no file is made at the end of the link" not test -f "$test_folder/root/$target"
+done
