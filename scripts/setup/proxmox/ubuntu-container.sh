@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.11.1'
+version='1.12.0'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
@@ -30,6 +30,7 @@ usage='ubuntu-container.sh --user <userName> [--id <containerId>] [--hostname <h
   [--git] [--git-name <gitName>] [--git-email <gitEmail>] [--git-add-private-gpg-key <pathToPrivateGpgKey>]
   [--git-use-github-ssh|--no-git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
   --ip uses /24 when the bits are left out.
+  --gateway can be left out when another container or this host already uses a gateway in the same network.
   --add-febkosq8-public-ssh-keys lets Febkosq8 log in as the user, with the SSH keys Febkosq8 owns.'
 
 base_url='https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup'
@@ -442,7 +443,8 @@ setting() {
     ! setting_row "$@" || settings_edits="$settings_edits $settings_word"
 }
 
-# Usage: switch NAME FLAG GIVEN on|off TEXT [VALUE] [NOW]. A row that is on or off, and how it starts. GIVEN is yes or no.
+# Usage: switch NAME FLAG GIVEN on|off TEXT [VALUE] [NOW]. A row that is on or off, and how it starts. GIVEN is yes or no. NOW is
+# shown while it is on, in place of On.
 switch() {
     ! setting_row "$1" "$2" "$3" "${7-}" "$5" "${6-}" || [ "$4" = off ] || settings_on="$settings_on $settings_word"
 }
@@ -1007,6 +1009,187 @@ Other	-	-	-	-"
     if [ "$answer" = other ]; then
         ask "VLAN tag from 1 to 4094" '' check_vlan
         [ -n "$back" ] || log "VLAN of the container: $answer"
+    fi
+}
+
+# Lists the GitHub users in the notes that this script wrote for the containers of this host, each as TIME ID NAME, with the newest first.
+# TIME is when the note was made, or 0.
+note_github_users() {
+    for value in /etc/pve/lxc/*.conf; do
+        [ -r "$value" ] || continue
+        guest=${value##*/}
+        # The note is at the top, with a # before each line and a colon as %3A. Snapshots follow the first [section].
+        awk -v id="${guest%.conf}" '
+            /^\[/ { exit }
+            !/^#/ { next }
+            { gsub(/%3A/, ":") }
+            match($0, /--github-user [A-Za-z0-9-]+/) { name = substr($0, RSTART + 14, RLENGTH - 14) }
+            match($0, />github\.com\/(<wbr>)?[A-Za-z0-9-]+<\/a>/) {
+                link = substr($0, RSTART + 12, RLENGTH - 16)
+                sub(/^<wbr>/, "", link)
+            }
+            /^#<div>Made .*\/febkosq8\/utils-scripts">ubuntu-container\.sh<\/a>/ {
+                ours = 1
+                if (split($0, part, /[- :]/) > 7) time = sprintf("%04d%02d%02d%02d%02d%02d", part[4],
+                    (index("JanFebMarAprMayJunJulAugSepOctNovDec", part[3]) + 2) / 3, part[2], part[5], part[6], part[7])
+            }
+            END { if (name == "") name = link; if (ours && name != "") print (time == "" ? 0 : time), id, name }
+        ' "$value" 2>/dev/null || :
+    done | sort -k 1,1nr -k 2,2nr
+}
+
+# Usage: git_github_user USER. Prints the GitHub user in the Git settings of USER, or nothing.
+git_github_user() {
+    command -v git >/dev/null 2>&1 || return 0
+    (
+        cd /
+        gpg_as "$1" git config --global --get github.user ||
+            gpg_as "$1" git config --global --get user.email | sed -nE 's/^[0-9]+\+([A-Za-z0-9-]+)@users\.noreply\.github\.com$/\1/p'
+    ) 2>/dev/null </dev/null | head -n 1
+}
+
+# Looks for a GitHub user name on this host, as the default for the import. Sets $github_found to it, or to nothing, and
+# $github_found_in to where it is from. It never reads a token or a private key, and sends nothing.
+find_github_user() {
+    github_found='' github_found_in=''
+    value=$(note_github_users | while read -r _ guest name; do
+        [ -n "$(github_name "$name")" ] || continue
+        echo "$guest $name"
+        break
+    done)
+    if [ -n "$value" ]; then
+        github_found=${value#* } github_found_in="the note of container '${value%% *}'"
+        return 0
+    fi
+    github_found=$(github_name "$(git_github_user "${SUDO_USER:-root}")")
+    github_found_in="the Git settings of user '${SUDO_USER:-root}'"
+    [ -z "$github_found" ] && [ -n "$key_file" ] || return 0
+    # ssh-import-id leaves the account behind each key. This only reads the file that the option gave.
+    github_found=$(github_name "$(sed -n 's/.*# ssh-import-id gh:\([A-Za-z0-9-]*\).*/\1/p' "$key_file" 2>/dev/null | head -n 1)")
+    github_found_in="'$key_file'"
+}
+
+# Says where the default for the import is from.
+github_found_show() {
+    [ -z "$github_found" ] || log "Found GitHub user '$github_found' in $github_found_in."
+}
+
+# Usage: ip_number ADDRESS. Prints an IPv4 address as one number.
+ip_number() (
+    IFS=.
+    # shellcheck disable=SC2086 # Split at the dots.
+    set -- $1
+    echo "$((($1 << 24) + ($2 << 16) + ($3 << 8) + $4))"
+)
+
+# Usage: in_network ADDRESS. Is this an IPv4 address in the network that find_gateway looks at?
+in_network() {
+    is_ipv4 "$1" && [ "$(($(ip_number "$1") / net_size * net_size))" -eq "$net_first" ]
+}
+
+# Usage: gateway_fits ADDRESS. Can this be the gateway there? The first and last address of a network belong to no machine, except
+# in a network of two.
+gateway_fits() {
+    in_network "$1" && [ "$1" != "${ip%/*}" ] || return 1
+    [ "$net_size" -gt 2 ] || return 0
+    [ "$(ip_number "$1")" -ne "$net_first" ] && [ "$(ip_number "$1")" -ne $((net_first + net_size - 1)) ]
+}
+
+# Lists the containers with a fixed address and a gateway on the same bridge and VLAN, each as ID ADDRESS GATEWAY.
+guest_gateways() {
+    for value in /etc/pve/lxc/*.conf; do
+        [ -r "$value" ] || continue
+        guest=${value##*/}
+        # Snapshots and pending changes follow the first [section].
+        awk -F '[ ,]+' -v id="${guest%.conf}" -v bridge="$bridge" -v tag="$vlan" '
+            /^\[/ { exit }
+            /^net[0-9]+: / {
+                split("", card)
+                for (i = 2; i <= NF; i++) { n = index($i, "="); card[substr($i, 1, n - 1)] = substr($i, n + 1) }
+                sub(/\/.*/, "", card["ip"])
+                if (card["bridge"] "" == bridge "" && card["tag"] "" == tag "" && card["ip"] != "" && card["gw"] != "") print id, card["ip"], card["gw"]
+            }
+        ' "$value" 2>/dev/null || :
+    done
+}
+
+# Prints the default gateway of this host if it fits and is reached over the bridge, or over a VLAN interface on it.
+host_gateway() {
+    ip route show default 2>/dev/null | awk '
+        {
+            via = dev = ""
+            for (i = 1; i < NF; i++) { if ($i == "via") via = $(i + 1); if ($i == "dev") dev = $(i + 1) }
+            sub(/@.*/, "", dev)
+            if (via != "" && dev != "") print via, dev
+        }' | while read -r address value; do
+        gateway_fits "$address" || continue
+        [ "$value" = "$bridge" ] || ip -o link show dev "$value" 2>/dev/null | grep -Fq "@$bridge: " || continue
+        echo "$address"
+        break
+    done
+}
+
+# Looks for the gateway of the network of $ip. Sets $gateway_guess to it, or to nothing, $gateway_from to a line that says where it is
+# from, and $gateway_known to 1 when it is in use already and not only a guess.
+find_gateway() {
+    gateway_guess='' gateway_from='' gateway_known=1
+    net_size=$((1 << (32 - ${ip#*/})))
+    net_first=$(($(ip_number "${ip%/*}") / net_size * net_size))
+    # The most used one, with the first container that has it.
+    value=$(guest_gateways | while read -r guest address value; do
+        ! in_network "$address" || ! gateway_fits "$value" || echo "$guest $value"
+    done | awk '
+        !($2 in id) { id[$2] = $1; list[++count] = $2 }
+        { used[$2]++ }
+        END {
+            for (i = 1; i <= count; i++) if (used[list[i]] > most) { most = used[list[i]]; best = list[i] }
+            if (count) print id[best], best
+        }')
+    if [ -n "$value" ]; then
+        gateway_guess=${value#* }
+        gateway_from="Container '${value%% *}' uses gateway '$gateway_guess' in this network."
+        return 0
+    fi
+    gateway_guess=$(host_gateway)
+    if [ -n "$gateway_guess" ]; then
+        gateway_from="The gateway of $this_host is '$gateway_guess', in this network."
+        return 0
+    fi
+    gateway_known=
+    [ "$net_size" -gt 2 ] || return 0
+    value=$((net_first + 1))
+    value=$((value >> 24)).$((value >> 16 & 255)).$((value >> 8 & 255)).$((value & 255))
+    gateway_fits "$value" || return 0
+    gateway_guess=$value
+    gateway_from='No gateway is known for this network, so the first address is the default. This is a guess.'
+}
+
+# Usage: gateway_line QUESTION DEFAULT CHECK. The part of ask that reads the answer, with the line about the default above it. An
+# earlier answer as the default gets no such line.
+gateway_line() {
+    [ -z "$gateway_from" ] || [ "$2" != "$gateway_guess" ] || log "$gateway_from"
+    ask_line "$@"
+}
+
+# Asks for the gateway. Without a terminal it takes one that is in use already, but never a guess.
+ask_gateway() {
+    answer=
+    [ -z "$back" ] || return 0
+    # After going back, it only looks again for another network.
+    if [ "${gateway_for-}" != "$bridge $vlan $ip" ]; then
+        find_gateway
+        gateway_for="$bridge $vlan $ip"
+    fi
+    if can_ask; then
+        # An earlier answer only counts for the same network.
+        ask_about=$gateway_for ask_with=gateway_line
+        ask "Gateway address" "$gateway_guess" check_gateway
+        ask_with=
+    elif [ -n "$gateway_known" ]; then
+        log "$gateway_from The new container uses it too."
+        answer=$gateway_guess
+    else
+        fail "$(check_gateway '')${gateway_guess:+ For '$ip' it may be '$gateway_guess', but that is a guess.}"
     fi
 }
 
@@ -2137,7 +2320,7 @@ ask_questions() {
     given "Network bridge" --bridge "$bridge" || { busy_start 'Looking at the network bridges...'; table_rows 'Bridge|Address|Used by' "$(bridge_rows)"; busy_stop; choose_table "Network bridge that connects the container" "$(pick_default "$bridges" vmbr0)" "$table_body" "$table_head"; bridge=$answer; }
     given "VLAN" --vlan "$vlan" || { ask_vlan; vlan=$answer; }
     given "IP address" --ip "$ip" || { ask_with=ip_line; ask "IP address, such as 192.168.1.50, or dhcp" dhcp check_ip; ask_with='' ip=$answer; }
-    [ "$ip" = dhcp ] || given "Gateway address" --gateway "$gateway" || { ask "Gateway address" '' check_gateway; gateway=$answer; }
+    [ "$ip" = dhcp ] || given "Gateway address" --gateway "$gateway" || { ask_gateway; gateway=$answer; }
     given "Privileged container" --privileged "${privileged:+yes}" || { ask_yes "Make the container privileged? Root inside is then root on this host" n; privileged=$answer; }
     given "Start when Proxmox starts" "$(flag_of start-on-boot "$onboot")" "$(yes_no "$onboot")" || { ask_yes "Start the container when Proxmox starts?" y; onboot=$answer; }
     [ -z "$back" ] || return 0
@@ -2148,7 +2331,10 @@ ask_questions() {
             if [ -n "$git_name" ] && [ -n "$git_email" ]; then
                 from_flag "GitHub profile" "--git-name and --git-email"
             else
-                ask_github_profile
+                [ -n "${github_found+set}" ] || find_github_user
+                github_found_show
+                ask_show=github_found_show
+                ask_github_profile "$github_found"
             fi
         fi
         user_default=$(printf '%s\n' "$github_user" | tr '[:upper:]' '[:lower:]')

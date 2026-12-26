@@ -78,7 +78,7 @@ The script never changes a container that already exists. If the setup stops hal
 | `--bridge <bridgeName>` | The network bridge. | `vmbr0`, or else the first one |
 | `--vlan <vlanTag>` | The VLAN tag. | `<none>` |
 | `--ip dhcp` or `--ip <address>[/<bits>]` | The address, such as `192.168.1.50/24`. Without the bits, `/24` is used. | `dhcp` |
-| `--gateway <gatewayAddress>` | The gateway. | `<none>`, required with a fixed address |
+| `--gateway <gatewayAddress>` | The gateway, for a fixed address. Required if no gateway is known for the network and the script cannot ask. | The one that another container or this host uses in the same network |
 | `--dns <dnsAddress>` | The DNS server, such as `1.1.1.1`. | Same as the host |
 | `--privileged` | Makes a privileged container. | Off |
 | `--start-on-boot` | Starts the container when Proxmox starts. | On |
@@ -165,6 +165,8 @@ Public keys let someone log in to the container. The private key lets your user 
 > Anyone with root in the container or on the host can read the private key, and gets the file of the GPG key. By default the user runs `sudo`, and Docker if it is there, without a password, so any program the user runs can become root. To stop that, use `--no-passwordless-sudo` and `--no-docker-without-sudo`.
 
 Without the option, the script offers to list the private keys in the `~/.ssh` of root and the login users on the host, by path and public key. A key that can log in to the host as root has a note in the list, and you get a warning if you choose it, because whoever gets it in the container then controls the host. A key with a passphrase is checked only as far as possible without that passphrase.
+
+Without `--github-user`, the script asks if it should import from your GitHub profile. It suggests the GitHub user in the note of an earlier container, in your Git settings on the host, or in the file of `--add-file-public-ssh-keys`, if `ssh-import-id` made it.
 
 With `--github-user`, Git gets the public name and email of that GitHub account, or its noreply address when the email is hidden. `--git-name` and `--git-email` replace them. Without a GitHub account, they come from the GPG key, or else Git needs both.
 

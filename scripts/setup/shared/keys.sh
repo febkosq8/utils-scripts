@@ -2,7 +2,7 @@
 # Reads SSH keys and names from GitHub, the web and this machine. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.6.0
+# Version: 1.7.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Usage: github_name VALUE. Prints the account name in a name or github.com address, or nothing if it is neither.
@@ -68,14 +68,18 @@ github_profile_once() {
 }
 
 # Asks if a GitHub profile fills in the name and email for Git, and which one, until one is read and agreed to or the answer is
-# empty. The account goes into $github_user. This adds no SSH keys.
+# empty. The account goes into $github_user. This adds no SSH keys. Usage: ask_github_profile [ACCOUNT]. With an ACCOUNT, yes is the
+# default, and so is that name.
 ask_github_profile() {
-    ask_yes "Import from your GitHub profile?" n
+    github_default=${1-}
+    if [ -n "$github_default" ]; then ask_yes "Import from your GitHub profile?" y; else ask_yes "Import from your GitHub profile?" n; fi
     [ "$answer" -eq 1 ] || return 0
     while :; do
         back_mark=$back_done
-        ask "GitHub username" '' check_github
+        ask "GitHub username" "$github_default" check_github
         [ -n "$answer" ] || return 0
+        # A name that does not work or is refused is not offered again, and an empty answer then ends this.
+        github_default=
         github_profile_once "$(github_name "$answer")"
         if [ -n "$problem" ]; then
             say ERROR "$problem" >&2

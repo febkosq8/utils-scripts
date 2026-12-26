@@ -142,12 +142,12 @@
           "type": "string",
           "valueName": "<gatewayAddress>",
           "group": "Container",
-          "description": "The gateway. Required with a fixed address.",
+          "description": "The gateway, for a fixed address. Required if no gateway is known for the network and the script cannot ask.",
           "requires": [
             "--ip"
           ],
           "example": "192.168.1.1",
-          "default": "none, required with a fixed address"
+          "default": "the one that another container or this host uses in the same network"
         },
         {
           "flag": "--dns",

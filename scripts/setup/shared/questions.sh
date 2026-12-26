@@ -2,7 +2,7 @@
 # Questions, lists to choose from, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.8.0
+# Version: 1.9.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
@@ -716,7 +716,8 @@ table_fit() {
 # values that start ticked. ENTRIES has one entry per line: the value, then a text. HEADER is a line above the rows. Line the
 # rows up with it first, such as with table_rows. VALUES has one word for each entry, for rows that do not start with their value.
 # The ticked values go into $answer. EDITS, also an empty one, makes it a table of settings. It has the values of the rows that show
-# a setting such as a port. Their box says edit when ticked, and else keep. The box of every other row says on or off.
+# a setting such as a port. Their box says edit when ticked, and else keep. The box of every other row says on or off, and so does
+# its cell below the header Now, see tick_now.
 tick() {
     [ -z "$back" ] || { answer=; return 0; }
     tick_on=" $2 "
@@ -728,7 +729,7 @@ tick() {
     # The boxes of a table of settings are 3 wider.
     tick_side=$((9 + ${tick_settings:+3}+0))
     choose_default=
-    tick_entries=$3
+    tick_texts=$3
     tick_ask=
     if can_ask; then
         # Without a count such as (1 of 5), as that can change. The kept answer has all rows too: with other rows it is another
@@ -757,6 +758,7 @@ tick() {
         if [ -n "$tick_ask" ]; then
             question_gap
             tick_back=
+            tick_now
             if tick_start "$1" tick_rows; then
                 tick_at=1
                 tick_keys "$1" tick_rows
@@ -835,8 +837,30 @@ tick_restore() {
     size_end=
 }
 
+# Sets $tick_entries to the rows as they are now. In a table of settings, the column Now of an on/off row says Off when it is off. When it
+# is on, that is On, or the value of the row if it has one.
+tick_now() {
+    tick_entries=$tick_texts
+    [ -n "$tick_settings" ] || return 0
+    # shellcheck disable=SC2086 # One word for each row.
+    tick_entries=$(printf '%s\n' "$list_head" "$tick_texts" | awk -v names="$(printf '%s ' $tick_values)" -v on="$tick_on" -v edits="$tick_edits" -v none="$none_text" '
+        NR == 1 {
+            if (match($0, /  Now( +|$)/)) { start = RSTART + 2; wide = RLENGTH - 2 }
+            split(names, name, " ")
+            next
+        }
+        start && !index(edits, " " name[NR - 1] " ") {
+            now = substr($0, start, wide)
+            sub(/ +$/, "", now)
+            if (!index(on, " " name[NR - 1] " ")) now = "Off"; else if (now == none) now = "On"
+            $0 = sprintf("%-" (start - 1) "s%-" wide "s%s", substr($0, 1, start - 1), now, substr($0, start + wide))
+        }
+        { print }')
+}
+
 # Prints the rows: numbered when tick_at is 0, or else with a pointer at row tick_at.
 tick_rows() {
+    tick_now
     tick_n=0
     # shellcheck disable=SC2086 # One word for each row.
     set -- $tick_values
