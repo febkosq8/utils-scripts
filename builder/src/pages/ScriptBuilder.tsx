@@ -2,6 +2,7 @@ import CommandCard from "@builder/components/CommandCard";
 import Notice from "@builder/components/Notice";
 import OptionsCard from "@builder/components/OptionsCard";
 import ScriptTags from "@builder/components/ScriptTags";
+import VersionTag from "@builder/components/VersionTag";
 import { getErrors, getImpliedFlags, picksFromSearch, picksToSearch, setPick } from "@builder/helpers/command";
 import type { Script, ScriptFolder } from "@builder/interfaces/Options";
 import { cx } from "@rinzai/zen";
@@ -50,7 +51,10 @@ export default function ScriptBuilder({ folder, script }: { folder: ScriptFolder
 				All scripts
 			</Link>
 			<div className="flex flex-col gap-2">
-				<h1 className="typography-heading-3">{script.name}</h1>
+				<div className="flex items-center justify-between gap-2">
+					<h1 className="typography-heading-3">{script.name}</h1>
+					<VersionTag script={script} />
+				</div>
 				<p className="text-muted-foreground">{script.description}</p>
 				<ScriptTags script={script} />
 			</div>

@@ -9,7 +9,6 @@ export default function ScriptTags({ script }: { script: Script }) {
 					{platform}
 				</Tag>
 			))}
-			{script.version && <Tag variant="outline">v{script.version}</Tag>}
 		</div>
 	);
 }

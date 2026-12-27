@@ -1,4 +1,5 @@
 import ScriptTags from "@builder/components/ScriptTags";
+import VersionTag from "@builder/components/VersionTag";
 import { getScriptPage, platforms, scriptFolders } from "@builder/helpers/scripts";
 import type { Script } from "@builder/interfaces/Options";
 import { Card, Input, Pill } from "@febkosq8/arc";
@@ -60,7 +61,10 @@ export default function Home() {
 								className="rounded-lg focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
 							>
 								<Card className="flex h-full flex-col gap-2">
-									<Card.Header className="text-lg!">{script.name}</Card.Header>
+									<Card.Header className="flex-row! items-center! justify-between! gap-2 text-lg!">
+										<span>{script.name}</span>
+										<VersionTag script={script} />
+									</Card.Header>
 									<Card.Content className="text-sm leading-6!">{script.description}</Card.Content>
 									<Card.Footer>
 										<ScriptTags script={script} />
