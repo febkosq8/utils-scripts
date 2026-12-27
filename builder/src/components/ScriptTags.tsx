@@ -9,7 +9,7 @@ export default function ScriptTags({ script }: { script: Script }) {
 					{platform}
 				</Tag>
 			))}
-			<Tag variant="outline">{script.runAs === "root" ? "Runs as root" : "Runs as your user"}</Tag>
+			{script.version && <Tag variant="outline">v{script.version}</Tag>}
 		</div>
 	);
 }

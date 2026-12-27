@@ -7,7 +7,8 @@
 		<meta name="author" content="Febkosq8" />
 		<meta name="description" content="Pick a setup script, choose its options and copy the command to run." />
 		<title>utils-scripts builder</title>
-		<script>
+		<!-- data-cfasync keeps Rocket Loader of Cloudflare from running this too late -->
+		<script data-cfasync="false">
 			// Sets the theme before the first paint, in the same way as ThemeSwitcher of arc, so it does not flash.
 			(() => {
 				const theme = localStorage.getItem("theme");

@@ -7,6 +7,10 @@
 
 A collection of utilities, scripts, and configuration files for setup, maintenance, and everyday development tasks.
 
+## Build your command
+
+Go to **[utils-scripts.febkosq8.me](https://utils-scripts.febkosq8.me)**, pick a script, choose its options, and copy the command. The code of this website is in [`builder/`](./builder/README.md).
+
 ## Disclaimer
 
 > [!WARNING]
@@ -31,16 +35,12 @@ A collection of utilities, scripts, and configuration files for setup, maintenan
 
 ## Using a script
 
-Use its documented command to download and run the current version from the repository's `main` branch. Each script's index entry links to its usage instructions.
+Use its documented command, or one from the [utils-scripts builder](https://utils-scripts.febkosq8.me), to download and run the current version from the repository's `main` branch. Each script's index entry links to its usage instructions.
 
 The setup scripts share code in [`scripts/setup/shared/`](./scripts/setup/shared). Each one downloads the parts it needs when it starts.
 
 > [!TIP]
 > Every setup script takes `--verbose` to show more detail. See [Log options](./scripts/setup/README.md#log-options).
-
-## utils-scripts builder
-
-The [utils-scripts builder](./builder/README.md) is a website that makes the command for you: pick a script, choose its options, and copy the command.
 
 ## Adding a script
 

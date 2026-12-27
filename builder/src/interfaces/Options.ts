@@ -1,4 +1,4 @@
-/** The shape of an options.json file. Keep it the same as options.schema.json. */
+/** The shape of an options.json file. Keep it the same as options.schema.json, except for what the build adds. */
 export interface ScriptFolder {
 	schemaVersion: number;
 	folder: string;
@@ -12,6 +12,8 @@ export interface Script {
 	name: string;
 	description: string;
 	path: string;
+	/** Added by the build, from the script itself. A script without a version has none. */
+	version?: string;
 	url: string;
 	platforms: string[];
 	runAs: "root" | "user";
