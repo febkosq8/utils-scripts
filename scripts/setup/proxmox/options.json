@@ -193,7 +193,8 @@
           "group": "Setup",
           "description": "The user to create inside the container. Not a name the system uses itself, such as games or sudo.",
           "required": true,
-          "pattern": "^[a-z_][a-z0-9_-]{0,31}$"
+          "pattern": "^[a-z_][a-z0-9_-]{0,31}$",
+          "example": "alex"
         },
         {
           "flag": "--github-user",

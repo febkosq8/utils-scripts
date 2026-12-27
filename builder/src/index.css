@@ -1,0 +1,16 @@
+@import "@febkosq8/arc/styles.css";
+
+@layer base {
+	html {
+		color-scheme: light;
+		scrollbar-gutter: stable;
+	}
+
+	html.dark {
+		color-scheme: dark;
+	}
+
+	body {
+		@apply min-h-dvh font-sans antialiased;
+	}
+}

@@ -1,4 +1,7 @@
-# Utils Scripts
+<div align="center">
+	<img src="./builder/public/logo.svg" alt="" width="96" height="96">
+	<h1>Utils Scripts</h1>
+</div>
 
 ## What does this repository do?
 
@@ -35,12 +38,17 @@ The setup scripts share code in [`scripts/setup/shared/`](./scripts/setup/shared
 > [!TIP]
 > Every setup script takes `--verbose` to show more detail. See [Log options](./scripts/setup/README.md#log-options).
 
+## utils-scripts builder
+
+The [utils-scripts builder](./builder/README.md) is a website that makes the command for you: pick a script, choose its options, and copy the command.
+
 ## Adding a script
 
 1. Place it under the appropriate category, such as `scripts/ssh/`, `scripts/setup/`, or `scripts/maintenance/`.
 2. Keep platform variants, shared files, and task documentation together in that category folder; use matching filenames with platform-specific extensions.
 3. Add usage notes and prerequisites to the task README, with a download-and-run command for the current `main` version.
-4. Add the task to the matching category in the Script index.
+4. Add the script and its options to the folder's `options.json`, so the utils-scripts builder shows it.
+5. Add the task to the matching category in the Script index.
 
 ## Tests
 

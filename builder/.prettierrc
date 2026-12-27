@@ -1,0 +1,7 @@
+{
+	"tabWidth": 2,
+	"useTabs": true,
+	"printWidth": 120,
+	"tailwindStylesheet": "./src/index.css",
+	"plugins": ["prettier-plugin-organize-imports", "prettier-plugin-tailwindcss"]
+}

@@ -68,11 +68,21 @@ This repository is a public collection of utilities and scripts for setup, maint
 
 ## Options files
 
-Each script folder has an `options.json` that follows `options.schema.json` at the repository root. A static website reads it to build the command for the options a user picks.
+Each script folder has an `options.json` that follows `options.schema.json` at the repository root. The utils-scripts builder in `builder/` reads it to build the command for the options a user picks.
 
 - List every script in the folder and every option its argument parser accepts, except `-h`/`--help`.
 - Update it in the same change whenever a script's options, defaults, run command or README wording change.
 - Keep `baseCommand` and `commandTemplate` the same as the README's run command; `{args}` is where the chosen options go.
+- Give an option with a `pattern` an `example` too, as the builder shows it when a value is wrong.
+
+## utils-scripts builder
+
+- Use the components and theme colors of `@febkosq8/arc` wherever it has them. Build a new component only for what arc lacks, out of arc parts.
+- Keep what makes the command in `builder/src/helpers/command.ts`, without React. Every value goes through its quoting. That quoting is for `sh`: the first `.ps1` script that takes options needs its own, with single quotes and `'` doubled.
+- The builder has no tests. Do not add any.
+- Never add the name of a script or an option to the builder. All of it comes from `options.json`, and `--defaults` is the only flag it knows.
+- When `options.schema.json` changes, change `builder/src/interfaces/Options.ts` too.
+- Run `pnpm prettier` and `pnpm build` before you finish.
 
 ## README index
 

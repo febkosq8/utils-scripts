@@ -94,7 +94,8 @@
           "group": "Setup",
           "description": "The user to create. It cannot be a name that the system itself uses, such as www-data.",
           "required": true,
-          "pattern": "^[a-z_][a-z0-9_-]{0,31}$"
+          "pattern": "^[a-z_][a-z0-9_-]{0,31}$",
+          "example": "alex"
         },
         {
           "flag": "--full-name",
@@ -103,7 +104,8 @@
           "group": "Setup",
           "description": "The full name of the user's account. It cannot have a colon, a comma or an equals sign. An existing user also gets it.",
           "default": "none, and an existing name stays",
-          "pattern": "^[^:,=]+$"
+          "pattern": "^[^:,=]+$",
+          "example": "Alex Smith"
         },
         {
           "flag": "--github-user",
@@ -513,7 +515,8 @@
           "description": "A user who may log in. Repeat it for more users.",
           "required": true,
           "repeatable": true,
-          "pattern": "^([0-9.][0-9.-]*)?[A-Za-z_][A-Za-z0-9_.$-]*$"
+          "pattern": "^([0-9.][0-9.-]*)?[A-Za-z_][A-Za-z0-9_.$-]*$",
+          "example": "alex"
         },
         {
           "flag": "--ssh-allow-root-login",
