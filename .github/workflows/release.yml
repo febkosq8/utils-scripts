@@ -1,0 +1,134 @@
+# Makes a GitHub release by itself each time the Tests workflow passes for a push to main.
+#
+# The version is the UTC time of the release, such as 27-Dec-2026_17-05-04_UTC.
+#
+# It releases the commit that was tested. If main has a newer commit by then, it makes no
+# release, as the newer commit gets its own when its tests pass.
+#
+# Every file under scripts/ is attached, except README.md and options.json, because the
+# commands in the READMEs and the scripts themselves download from the latest release.
+# A new file is picked up without a change here, but no two may have the same name.
+name: Release
+
+on:
+  workflow_run:
+    workflows: [Tests] # the name in tests.yml
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  release:
+    name: Release
+    # This workflow can write, also when a pull request started the tests. So only a push to
+    # main of this repository gets past this line.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # to create the tag and the release
+    # One release at a time. The others wait, and none is dropped.
+    concurrency:
+      group: release
+      queue: max
+    defaults:
+      run:
+        shell: bash # also stops when a command in a pipe fails
+    env:
+      GH_REPO: ${{ github.repository }}
+      TESTED_COMMIT: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      # Release files have no folders, so all of them are copied into one.
+      - name: Collect the files
+        run: |
+          mkdir "$RUNNER_TEMP/files"
+          git ls-files scripts | while IFS= read -r path; do
+            name="${path##*/}"
+            case "$name" in
+              README.md | options.json) continue ;;
+              # GitHub changes other names, and then the download address is wrong.
+              [!A-Za-z0-9]* | *[!A-Za-z0-9._-]*)
+                echo "::error::Use only letters, digits, dots, - and _ in the name of $path"
+                exit 1
+                ;;
+            esac
+            if [ -e "$RUNNER_TEMP/files/$name" ]; then
+              echo "::error::Two files under scripts/ are named $name. Rename one, as release files have no folders: $path"
+              exit 1
+            fi
+            cp "$path" "$RUNNER_TEMP/files/$name"
+            echo "$path"
+          done
+
+      - name: Create the release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          main_commit="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)"
+          if [ "$main_commit" != "$TESTED_COMMIT" ]; then
+            echo "::notice::No release for $TESTED_COMMIT, as main is now at $main_commit"
+            echo "No release: main has a newer commit, which gets its own." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # When the tests or this workflow run again for a commit that is already released,
+          # only the downloads are checked again.
+          latest="$(gh release view --json targetCommitish,tagName --jq '.targetCommitish + " " + .tagName' || true)"
+          if [ "${latest% *}" = "$TESTED_COMMIT" ]; then
+            tag="${latest#* }"
+            echo "$TESTED_COMMIT is already released as $tag"
+          else
+            now="$(LC_ALL=C date -u '+%d-%b-%Y_%H-%M-%S_UTC|%d-%b-%Y %H:%M:%S UTC')"
+            tag="${now%|*}"
+            # With files, gh makes a draft, uploads them and only then publishes it. So the
+            # latest release always has all of its files.
+            gh release create "$tag" --target "$TESTED_COMMIT" --title "${now#*|}" \
+              --generate-notes --latest "$RUNNER_TEMP"/files/*
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+          address="$GITHUB_SERVER_URL/$GH_REPO/releases"
+          {
+            echo "| Release | Commit |"
+            echo "| --- | --- |"
+            echo "| [$tag]($address/tag/$tag) | $TESTED_COMMIT |"
+            echo
+            echo "| File |"
+            echo "| --- |"
+            for file in "$RUNNER_TEMP"/files/*; do
+              echo "| [${file##*/}]($address/download/$tag/${file##*/}) |"
+            done
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The commands in the READMEs use these addresses. GitHub can take a moment to point them
+      # to the new release, so try each for about a minute.
+      - name: Check the real downloads
+        if: steps.release.outputs.tag != ''
+        run: |
+          for file in "$RUNNER_TEMP"/files/*; do
+            name="${file##*/}"
+            for try in $(seq 12); do
+              if curl -fsSL --max-time 30 "$GITHUB_SERVER_URL/$GH_REPO/releases/latest/download/$name" -o "$RUNNER_TEMP/downloaded" &&
+                cmp "$file" "$RUNNER_TEMP/downloaded"; then
+                echo "$name is right (try $try)"
+                continue 2
+              fi
+              sleep 5
+            done
+            echo "::error::The release is out, but its $name cannot be downloaded or is not the right one"
+            echo "**The download of $name is wrong.**" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          done
+          echo "All downloads from the latest release are the same as in the commit." >> "$GITHUB_STEP_SUMMARY"
