@@ -1,18 +1,29 @@
 import FlagText from "@builder/components/FlagText";
-import { SWITCHED_ON } from "@builder/helpers/command";
+import PopoverTag from "@builder/components/PopoverTag";
+import { getBlockers, isOnByDefault, isRequired, SWITCHED_ON } from "@builder/helpers/command";
 import type { OptionControl } from "@builder/helpers/controls";
-import type { Picks, ScriptOption } from "@builder/interfaces/Options";
+import type { Picks, Script, ScriptOption } from "@builder/interfaces/Options";
 import { Button, ErrorText, Input, LabelField, MultiDropdown, Select, Switch, Tag } from "@febkosq8/arc";
-import { FiPlus, FiX } from "react-icons/fi";
+import type { ReactNode } from "react";
+import { FiAlertTriangle, FiPlus, FiX, FiXCircle } from "react-icons/fi";
 
 interface OptionFieldProps {
+	script: Script;
 	control: OptionControl;
 	picks: Picks;
+	/** The picks that are in the command. */
+	activePicks: Picks;
 	errors: Map<string, string>;
-	impliedFlags: Map<string, string>;
 	onPick: (flag: string, values: string[]) => void;
 }
 
+interface FieldProps extends OptionFieldProps {
+	disabled: boolean;
+	/** Shown next to the name of the option. */
+	tags: ReactNode;
+}
+
+const headingStyle = "flex flex-wrap items-center gap-2";
 const flagStyle = "font-mono text-sm font-bold wrap-anywhere";
 const noDefaultTexts = ["none", "not used"];
 
@@ -25,26 +36,28 @@ function getDefaultText(option: ScriptOption): string | null {
 	return `Default: ${option.default}.`;
 }
 
-/** Default, On and Off, for an option that has a --no- twin. */
-function OnOffField({ control, picks, impliedFlags, onPick }: OptionFieldProps) {
+/** On and Off, for an option that has a --no- twin. The default is selected until the user picks one. */
+function OnOffField({ script, control, activePicks, disabled, tags, onPick }: FieldProps) {
 	const { option, offOption } = control;
 	if (!offOption) return null;
 
-	const isImplied = impliedFlags.has(option.flag);
-	const isOn = option.flag in picks || isImplied;
-	const isOff = offOption.flag in picks;
+	const isOff = offOption.flag in activePicks;
+	const isDefaultOn = isOnByDefault(script, activePicks, option);
+	const isOn = !isOff && (option.flag in activePicks || isDefaultOn);
 	const labelId = `label${option.flag}`;
 
 	const choices = [
-		{ label: "Default", active: !isOn && !isOff, pick: () => onPick(isOff ? offOption.flag : option.flag, []) },
-		{ label: "On", active: isOn, pick: () => onPick(option.flag, [SWITCHED_ON]) },
-		{ label: "Off", active: isOff, pick: () => onPick(offOption.flag, [SWITCHED_ON]) },
+		{ label: "On", flag: option.flag, active: isOn, isDefault: isDefaultOn },
+		{ label: "Off", flag: offOption.flag, active: !isOn, isDefault: !isDefaultOn },
 	];
 	return (
 		<>
-			<span id={labelId} className={flagStyle}>
-				{isOff ? offOption.flag : option.flag}
-			</span>
+			<div className={headingStyle}>
+				<span id={labelId} className={flagStyle}>
+					{isOff ? offOption.flag : option.flag}
+				</span>
+				{tags}
+			</div>
 			<Button.Group aria-labelledby={labelId} selectedVariant="primary">
 				{choices.map((choice) => (
 					<Button
@@ -53,10 +66,11 @@ function OnOffField({ control, picks, impliedFlags, onPick }: OptionFieldProps) 
 						size="sm"
 						variant="ghost"
 						aria-pressed={choice.active}
-						disabled={isImplied}
-						onClick={choice.pick}
+						disabled={disabled}
+						// A second click takes the option out of the command again.
+						onClick={() => onPick(choice.flag, choice.flag in activePicks ? [] : [SWITCHED_ON])}
 					>
-						{choice.label}
+						{choice.isDefault ? `${choice.label} (default)` : choice.label}
 					</Button>
 				))}
 			</Button.Group>
@@ -64,23 +78,28 @@ function OnOffField({ control, picks, impliedFlags, onPick }: OptionFieldProps) 
 	);
 }
 
-function SwitchField({ control, picks, impliedFlags, onPick }: OptionFieldProps) {
+function SwitchField({ control, activePicks, disabled, tags, onPick }: FieldProps) {
 	const { flag } = control.option;
-	const isImplied = impliedFlags.has(flag);
 	return (
-		<label className="flex w-fit items-center gap-3">
-			<Switch
-				checked={flag in picks || isImplied}
-				disabled={isImplied}
-				onChange={(checked) => onPick(flag, checked ? [SWITCHED_ON] : [])}
-				aria-describedby={`about${flag}`}
-			/>
-			<span className={flagStyle}>{flag}</span>
-		</label>
+		<div className={headingStyle}>
+			<label className="flex w-fit items-center gap-2">
+				{/* The switch of arc has only one size. */}
+				<span className="flex shrink-0 [zoom:0.7]">
+					<Switch
+						checked={flag in activePicks}
+						disabled={disabled}
+						onChange={(checked) => onPick(flag, checked ? [SWITCHED_ON] : [])}
+						aria-describedby={`about${flag}`}
+					/>
+				</span>
+				<span className={flagStyle}>{flag}</span>
+			</label>
+			{tags}
+		</div>
 	);
 }
 
-function ChoiceControl({ option, values, onChange }: ValueControlProps) {
+function ChoiceControl({ option, values, disabled, onChange }: ValueControlProps) {
 	const items = (option.choices ?? []).map((choice) => ({ key: choice, label: choice }));
 	if (option.repeatable) {
 		return (
@@ -90,6 +109,7 @@ function ChoiceControl({ option, values, onChange }: ValueControlProps) {
 				value={values}
 				onChange={(pickedItems) => onChange(pickedItems.map((item) => String(item.key)))}
 				placeholder="None picked"
+				disabled={disabled}
 			/>
 		);
 	}
@@ -99,6 +119,7 @@ function ChoiceControl({ option, values, onChange }: ValueControlProps) {
 			value={values[0] ?? ""}
 			onChange={(value) => onChange([value])}
 			data={[{ key: "", label: "Not set" }, ...items]}
+			disabled={disabled}
 		/>
 	);
 }
@@ -107,11 +128,12 @@ interface ValueControlProps {
 	option: ScriptOption;
 	values: string[];
 	invalid: boolean;
+	disabled: boolean;
 	onChange: (values: string[]) => void;
 }
 
 /** A text field, or several when the option may be given more than once. */
-function TextControl({ option, values, invalid, onChange }: ValueControlProps) {
+function TextControl({ option, values, invalid, disabled, onChange }: ValueControlProps) {
 	const shownValues = values.length > 0 ? values : [""];
 	const placeholder = option.example ?? option.valueName;
 	return (
@@ -123,6 +145,7 @@ function TextControl({ option, values, invalid, onChange }: ValueControlProps) {
 						aria-label={index === 0 ? undefined : `${option.flag} ${index + 1}`}
 						aria-describedby={`about${option.flag}`}
 						aria-invalid={invalid}
+						disabled={disabled}
 						className="min-w-0 flex-1"
 						value={value}
 						inputMode={option.type === "number" ? "numeric" : undefined}
@@ -137,6 +160,7 @@ function TextControl({ option, values, invalid, onChange }: ValueControlProps) {
 							variant="ghost"
 							size="icon-sm"
 							aria-label={`Remove ${option.flag} ${index + 1}`}
+							disabled={disabled}
 							onClick={() => onChange(shownValues.toSpliced(index, 1))}
 						>
 							<FiX aria-hidden="true" />
@@ -150,7 +174,7 @@ function TextControl({ option, values, invalid, onChange }: ValueControlProps) {
 					variant="ghost"
 					size="xs"
 					className="w-fit gap-1"
-					disabled={shownValues.includes("")}
+					disabled={disabled || shownValues.includes("")}
 					onClick={() => onChange([...shownValues, ""])}
 				>
 					<FiPlus aria-hidden="true" />
@@ -161,23 +185,25 @@ function TextControl({ option, values, invalid, onChange }: ValueControlProps) {
 	);
 }
 
-function ValueField({ control, picks, errors, onPick }: OptionFieldProps) {
+function ValueField({ script, control, picks, activePicks, errors, disabled, tags, onPick }: FieldProps) {
 	const { option } = control;
 	const ValueControl = option.type === "choice" ? ChoiceControl : TextControl;
 	return (
 		<>
-			<div className="flex items-center gap-2">
+			<div className={headingStyle}>
 				<LabelField
 					id={option.flag}
 					label={option.flag}
-					className="w-fit! min-w-0 [&_label]:truncate [&_label]:font-mono [&_label]:text-sm"
+					className="w-fit! min-w-0 [&_label]:font-mono [&_label]:text-sm [&_label]:leading-5! [&_label]:wrap-anywhere"
 				/>
-				{option.required && <Tag>Required</Tag>}
+				{isRequired(script, activePicks, option) && <Tag>Required</Tag>}
+				{tags}
 			</div>
 			<ValueControl
 				option={option}
 				values={picks[option.flag] ?? []}
 				invalid={errors.has(option.flag)}
+				disabled={disabled}
 				onChange={(values) => onPick(option.flag, values)}
 			/>
 		</>
@@ -185,23 +211,44 @@ function ValueField({ control, picks, errors, onPick }: OptionFieldProps) {
 }
 
 export default function OptionField(props: OptionFieldProps) {
-	const { control, picks, errors, impliedFlags } = props;
+	const { script, control, activePicks, errors } = props;
 	const { option, offOption } = control;
-	const shownOption = offOption && offOption.flag in picks ? offOption : option;
-	const impliedBy = impliedFlags.get(option.flag);
-	const aboutText = [shownOption.description, getDefaultText(option), impliedBy && `Turned on by ${impliedBy}.`]
-		.filter(Boolean)
-		.join(" ");
+	const shownOption = offOption && offOption.flag in activePicks ? offOption : option;
+	const risk = option.warning ?? offOption?.warning;
+	const blockers = getBlockers(script, activePicks, option);
+	const aboutText = [shownOption.description, getDefaultText(option)].filter(Boolean).join("\n");
 	const error = errors.get(option.flag) ?? (offOption && errors.get(offOption.flag));
 	const Field = offOption ? OnOffField : option.type === "boolean" ? SwitchField : ValueField;
 
 	return (
 		<div className="flex min-w-0 flex-col gap-1.5">
-			<Field {...props} />
-			<p id={`about${option.flag}`} className="text-sm wrap-break-word text-muted-foreground">
+			<Field
+				{...props}
+				disabled={blockers.length > 0}
+				tags={
+					<>
+						{risk && (
+							<PopoverTag variant="warning" label={`Risk of ${option.flag}`} help={risk}>
+								<FiAlertTriangle aria-hidden="true" className="size-3" />
+							</PopoverTag>
+						)}
+						{blockers.map((blocker) => (
+							<PopoverTag key={blocker.label} variant="outline" help={blocker.help}>
+								{blocker.label}
+							</PopoverTag>
+						))}
+					</>
+				}
+			/>
+			<p id={`about${option.flag}`} className="text-sm wrap-break-word whitespace-pre-line text-muted-foreground">
 				<FlagText text={aboutText} />
 			</p>
-			{error && <ErrorText data={error} className="text-sm! whitespace-normal!" />}
+			{error && (
+				<div className="flex gap-1.5 text-destructive">
+					<FiXCircle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+					<ErrorText data={error} className="min-w-0 text-sm! wrap-anywhere whitespace-pre-line!" />
+				</div>
+			)}
 		</div>
 	);
 }

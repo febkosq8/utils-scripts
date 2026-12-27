@@ -30,6 +30,25 @@
         "baseCommand": { "type": "string", "description": "The command with no options." },
         "commandTemplate": { "type": "string", "description": "The command with options. {args} is replaced by the chosen options, joined by spaces and shell-quoted." },
         "notes": { "type": "array", "items": { "type": "string" }, "description": "Short facts the UI should show next to the command." },
+        "needsOneOf": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["flags", "reason"],
+            "additionalProperties": false,
+            "properties": {
+              "flags": { "type": "array", "items": { "type": "string" }, "description": "At least one of these must be set." },
+              "when": { "type": "string", "description": "Only when this flag is set." },
+              "unless": {
+                "type": "object",
+                "additionalProperties": { "type": "string" },
+                "description": "Not when this flag has this value, such as a skipped step."
+              },
+              "reason": { "type": "string", "description": "Why, and what to do." }
+            }
+          },
+          "description": "Groups of options of which the script needs at least one. The builder shows the first group that has none."
+        },
         "options": { "type": "array", "items": { "$ref": "#/$defs/option" } }
       }
     },
@@ -45,17 +64,41 @@
         },
         "valueName": { "type": "string", "description": "Placeholder for the value, as the README and --help write it, such as <userName> or <port>,<port>." },
         "description": { "type": "string" },
-        "group": { "type": "string", "description": "UI section heading, such as Container or Setup." },
-        "default": { "description": "What the script uses when the option is left out. A string for a description such as 'next free ID'." },
+        "group": { "type": "string", "description": "The tab in the builder, such as Container or Setup." },
+        "section": { "type": "string", "description": "The card inside that tab, such as Network or Git. For a tab with many options." },
+        "default": { "description": "What the script uses when the option is left out. A string for a description such as 'next free ID'. For an on/off option whose default depends on others: 'on with --a or --b' or 'on with --a and --b', with ', or else off' behind it if you like. The builder reads those flags." },
         "required": { "type": "boolean", "default": false },
+        "requiredWithout": { "type": "array", "items": { "type": "string" }, "description": "Flags that can give the value too. Without all of them, this option is required, once everything in its requires is set." },
         "repeatable": { "type": "boolean", "default": false, "description": "The flag may be given more than once, one value each time." },
         "choices": { "type": "array", "items": { "type": "string" }, "description": "Allowed values for type choice." },
-        "pattern": { "type": "string", "description": "Regular expression a value must match." },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["pattern", "error"],
+            "additionalProperties": false,
+            "properties": {
+              "pattern": { "type": "string", "description": "Regular expression a value must match." },
+              "error": { "type": "string", "description": "What is wrong with a value that does not match, and what to do." }
+            }
+          },
+          "description": "What a value must pass, in order. The builder shows the error of the first one that fails."
+        },
         "min": { "type": "number" },
         "max": { "type": "number" },
         "example": { "type": "string" },
-        "requires": { "type": "array", "items": { "type": "string" }, "description": "Flags that must also be set when this one is." },
-        "implies": { "type": "array", "items": { "type": "string" }, "description": "Flags this one turns on by itself; the UI may tick them." },
+        "requires": { "type": "array", "items": { "type": "string" }, "description": "Flags that must also be set when this one is. The builder turns the field off until they are, also when the script would turn them on by itself." },
+        "disables": {
+          "type": "object",
+          "additionalProperties": { "type": "array", "items": { "type": "string" } },
+          "description": "For type choice: the flags that are of no use when a choice is picked, by choice. The builder turns their fields off."
+        },
+        "choiceRequires": {
+          "type": "object",
+          "additionalProperties": { "type": "array", "items": { "type": "string" } },
+          "description": "For type choice: the flags that must also be set when a choice is picked, by choice."
+        },
+        "mustInclude": { "type": "string", "description": "For a repeatable choice: the choice that must be one of the picked ones." },
         "conflicts": { "type": "array", "items": { "type": "string" }, "description": "Flags that cannot be used with this one." },
         "warning": { "type": "string", "description": "A security or data risk the UI should show when the option is picked." }
       }

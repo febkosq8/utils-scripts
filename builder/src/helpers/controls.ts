@@ -11,6 +11,19 @@ export interface ControlGroup {
 	controls: OptionControl[];
 }
 
+export interface ControlSection {
+	/** Empty for the controls without a section. */
+	name: string;
+	controls: OptionControl[];
+}
+
+/** Splits the controls of a group into its sections, in the order of options.json. */
+export function splitIntoSections(controls: OptionControl[]): ControlSection[] {
+	const getSection = ({ option }: OptionControl) => option.section ?? "";
+	const names = [...new Set(controls.map(getSection))];
+	return names.map((name) => ({ name, controls: controls.filter((control) => getSection(control) === name) }));
+}
+
 /** Groups the options as options.json does, with the required ones first in each group. */
 export function groupControls(options: ScriptOption[]): ControlGroup[] {
 	const findOption = (flag: string) => options.find((option) => option.flag === flag && option.type === "boolean");

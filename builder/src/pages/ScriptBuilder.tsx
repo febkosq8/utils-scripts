@@ -3,11 +3,19 @@ import Notice from "@builder/components/Notice";
 import OptionsCard from "@builder/components/OptionsCard";
 import ScriptTags from "@builder/components/ScriptTags";
 import VersionTag from "@builder/components/VersionTag";
-import { getErrors, getImpliedFlags, picksFromSearch, picksToSearch, setPick } from "@builder/helpers/command";
+import {
+	getActivePicks,
+	getEmptyGroup,
+	getEmptyRequiredFlags,
+	getErrors,
+	picksFromSearch,
+	picksToSearch,
+	setPick,
+} from "@builder/helpers/command";
 import type { Script, ScriptFolder } from "@builder/interfaces/Options";
 import { cx } from "@rinzai/zen";
 import { useEffect, useRef, useState } from "react";
-import { FiArrowLeft } from "react-icons/fi";
+import { FiArrowLeft, FiLink } from "react-icons/fi";
 import { Link, useSearchParams } from "react-router-dom";
 
 // Browsers limit how often a page may change its address, so it waits for a pause in the typing.
@@ -28,17 +36,21 @@ export default function ScriptBuilder({ folder, script }: { folder: ScriptFolder
 		setFilledByLink(addressSearch !== "");
 	}, [addressSearch, script]);
 
+	const activePicks = getActivePicks(script, picks);
+	const newSearch = picksToSearch(script, activePicks);
+
 	useEffect(() => {
-		const newSearch = picksToSearch(script, picks);
 		if (newSearch === knownSearch.current) return;
 		const timer = setTimeout(() => {
 			knownSearch.current = newSearch;
 			setSearchParams(newSearch, { replace: true });
 		}, ADDRESS_DELAY_MS);
 		return () => clearTimeout(timer);
-	}, [picks, script, setSearchParams]);
+	}, [newSearch, setSearchParams]);
 
-	const errors = getErrors(script, picks);
+	const errors = getErrors(script, activePicks);
+	const emptyRequiredFlags = getEmptyRequiredFlags(script, activePicks);
+	const emptyGroup = getEmptyGroup(script, activePicks);
 	const hasOptions = script.options.length > 0;
 
 	return (
@@ -59,20 +71,33 @@ export default function ScriptBuilder({ folder, script }: { folder: ScriptFolder
 				<ScriptTags script={script} />
 			</div>
 			{filledByLink && (
-				<Notice variant="warning">The link filled in these options. Check the command before you run it.</Notice>
+				<Notice variant="info" icon={FiLink} title="The link filled in these options">
+					<p>Check the command before you run it.</p>
+				</Notice>
 			)}
 			<div className={cx("grid items-start gap-4", hasOptions && "lg:grid-cols-[minmax(0,1fr)_24rem]")}>
 				{hasOptions && (
 					<OptionsCard
 						script={script}
 						picks={picks}
+						activePicks={activePicks}
 						errors={errors}
-						impliedFlags={getImpliedFlags(script, picks)}
+						emptyRequiredFlags={emptyRequiredFlags}
+						emptyGroup={emptyGroup}
 						onPick={(flag, values) => setPicks((currentPicks) => setPick(script, currentPicks, flag, values))}
 					/>
 				)}
 				<div className="min-w-0 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:overflow-y-auto">
-					<CommandCard folder={folder} script={script} picks={picks} errors={errors} onReset={() => setPicks({})} />
+					<CommandCard
+						folder={folder}
+						script={script}
+						picks={activePicks}
+						errors={errors}
+						emptyRequiredFlags={emptyRequiredFlags}
+						emptyGroup={emptyGroup}
+						canReset={Object.keys(picks).length > 0}
+						onReset={() => setPicks({})}
+					/>
 				</div>
 			</div>
 		</div>

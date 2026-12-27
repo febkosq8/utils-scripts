@@ -146,7 +146,7 @@ Creates the user, or updates it if it exists. The user can use `sudo` and read s
 | `--github-user <githubNameOrUrl>` | The GitHub account for the option below, by name or `github.com` address. | `<none>` |
 | `--add-user-public-ssh-keys <existingUserName>` | Also accept the public SSH keys of this existing user. Keys that only run a command, have an end date or are of the old type `ssh-dss` are left out. | `<none>` |
 | `--add-github-user-public-ssh-keys` | Also accept the public SSH keys of the `--github-user` account. | Off |
-| `--add-url-public-ssh-keys <urlToPublicKeys>` | Also accept the public SSH keys in a text file on the web, one per line. The address must start with `https://`. | `<none>` |
+| `--add-url-public-ssh-keys <urlToPublicKeys>` | Also accept the public SSH keys in a text file on the web, one per line. The address must start with `https://` and open without a sign-in. | `<none>` |
 | `--add-febkosq8-public-ssh-keys` | Also accept Febkosq8's own public SSH keys, using the [SSH key setup](../ssh/README.md). Febkosq8 can then log in as this user. | Off |
 | `--add-private-ssh-key <pathToPrivateKey>` | Copies this private SSH key to the user's `~/.ssh`, so the user can sign in to other places, such as GitHub. Repeat it for a key of another type. | `<none>` |
 | `--passwordless-sudo` | `sudo` never asks for a password. | Off, and stays on when it is on already, also by a rule of a cloud image or a group |

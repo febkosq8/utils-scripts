@@ -1,44 +1,77 @@
 import CopyButton from "@builder/components/CopyButton";
 import FlagText from "@builder/components/FlagText";
-import Notice from "@builder/components/Notice";
-import { buildCommand, getImpliedFlags, picksToSearch } from "@builder/helpers/command";
+import Notice, { NoticeOptions } from "@builder/components/Notice";
+import { buildCommand, picksToSearch } from "@builder/helpers/command";
 import { getScriptPage } from "@builder/helpers/scripts";
-import type { Picks, Script, ScriptFolder } from "@builder/interfaces/Options";
+import type { OptionGroup, Picks, Script, ScriptFolder } from "@builder/interfaces/Options";
 import { Button, Card, Divider, TextLink } from "@febkosq8/arc";
+import { cx } from "@rinzai/zen";
+import { FiAlertCircle, FiAlertTriangle, FiXCircle } from "react-icons/fi";
 
 interface CommandCardProps {
 	folder: ScriptFolder;
 	script: Script;
 	picks: Picks;
 	errors: Map<string, string>;
+	emptyRequiredFlags: string[];
+	emptyGroup: OptionGroup | undefined;
+	canReset: boolean;
 	onReset: () => void;
 }
 
-export default function CommandCard({ folder, script, picks, errors, onReset }: CommandCardProps) {
-	const hasPicks = Object.keys(picks).length > 0;
+export default function CommandCard({
+	folder,
+	script,
+	picks,
+	errors,
+	emptyRequiredFlags,
+	emptyGroup,
+	canReset,
+	onReset,
+}: CommandCardProps) {
 	const search = picksToSearch(script, picks);
 	const page = `${window.location.href.split("#")[0]}#${getScriptPage(folder, script)}`;
-	const impliedFlags = getImpliedFlags(script, picks);
-	const riskyOptions = script.options.filter(
-		(option) => option.warning && (option.flag in picks || impliedFlags.has(option.flag)),
-	);
+	const canCopy = errors.size === 0 && emptyRequiredFlags.length === 0 && !emptyGroup;
+	const riskyOptions = script.options.filter((option) => option.warning && option.flag in picks);
 
 	return (
 		<Card hoverable={false} role="region" aria-label="Command" className="flex flex-col gap-3">
 			<Card.Header className="text-xl!">Command</Card.Header>
+			{emptyRequiredFlags.length > 0 && (
+				<Notice variant="info" icon={FiAlertCircle} title="Fill in the required options first">
+					<NoticeOptions options={emptyRequiredFlags.map((flag) => ({ flag }))} />
+				</Notice>
+			)}
+			{emptyGroup && (
+				<Notice variant="info" icon={FiAlertCircle} title="Pick at least one of these">
+					<p>
+						<FlagText text={emptyGroup.reason} />
+					</p>
+					<NoticeOptions options={emptyGroup.flags.map((flag) => ({ flag }))} />
+				</Notice>
+			)}
 			<pre
 				tabIndex={0}
 				aria-label="The command to run"
-				className="max-h-80 overflow-y-auto rounded-md border border-border bg-background p-3 font-mono text-sm wrap-anywhere whitespace-pre-wrap focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+				// Until it can be copied with the button, it cannot be selected by hand either.
+				className={cx(
+					"max-h-80 overflow-y-auto rounded-md border border-border bg-background p-3 font-mono text-sm wrap-anywhere whitespace-pre-wrap focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+					!canCopy && "opacity-50 select-none",
+				)}
 			>
 				<FlagText text={buildCommand(script, picks)} />
 			</pre>
 			<div className="flex flex-wrap gap-2">
-				<CopyButton text={buildCommand(script, picks)} label="Copy command" disabled={errors.size > 0} />
+				<CopyButton text={buildCommand(script, picks)} label="Copy command" disabled={!canCopy} />
 				{script.options.length > 0 && (
 					<>
-						<CopyButton text={search ? `${page}?${search}` : page} label="Copy link" variant="outline-primary" />
-						<Button type="button" size="sm" variant="ghost" disabled={!hasPicks} onClick={onReset}>
+						<CopyButton
+							text={search ? `${page}?${search}` : page}
+							label="Copy link"
+							variant="outline-primary"
+							disabled={!canCopy}
+						/>
+						<Button type="button" size="sm" variant="ghost" disabled={!canReset} onClick={onReset}>
 							Reset
 						</Button>
 					</>
@@ -46,22 +79,15 @@ export default function CommandCard({ folder, script, picks, errors, onReset }: 
 			</div>
 
 			{errors.size > 0 && (
-				<Notice variant="destructive">
-					<p className="font-bold">Fix this first</p>
-					<ul>
-						{[...errors].map(([flag, error]) => (
-							<li key={flag}>
-								<code className="font-bold">{flag}</code> <FlagText text={error} />
-							</li>
-						))}
-					</ul>
+				<Notice variant="destructive" icon={FiXCircle} title="Fix this first">
+					<NoticeOptions options={[...errors].map(([flag, error]) => ({ flag, text: error }))} />
 				</Notice>
 			)}
-			{riskyOptions.map((option) => (
-				<Notice key={option.flag} variant="warning">
-					<code className="font-bold">{option.flag}</code> {option.warning}
+			{riskyOptions.length > 0 && (
+				<Notice variant="warning" icon={FiAlertTriangle} title="Know the risk">
+					<NoticeOptions options={riskyOptions.map(({ flag, warning }) => ({ flag, text: warning }))} />
 				</Notice>
-			))}
+			)}
 
 			<p className="text-sm">
 				Read it before you run it: <TextLink href={script.url} text="script" /> or{" "}

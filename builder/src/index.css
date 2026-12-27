@@ -1,12 +1,22 @@
 @import "@febkosq8/arc/styles.css";
 
+/* The arc theme has no color for info. */
+@theme inline {
+	--color-info: var(--info);
+	--color-info-foreground: var(--info-foreground);
+}
+
 @layer base {
 	html {
+		--info: var(--color-blue-600);
+		--info-foreground: var(--color-white);
 		color-scheme: light;
 		scrollbar-gutter: stable;
 	}
 
 	html.dark {
+		--info: var(--color-blue-400);
+		--info-foreground: var(--color-black);
 		color-scheme: dark;
 	}
 

@@ -73,14 +73,18 @@ Each script folder has an `options.json` that follows `options.schema.json` at t
 - List every script in the folder and every option its argument parser accepts, except `-h`/`--help`.
 - Update it in the same change whenever a script's options, defaults, run command or README wording change.
 - Keep `baseCommand` and `commandTemplate` the same as the README's run command; `{args}` is where the chosen options go.
-- Give an option with a `pattern` an `example` too, as the builder shows it when a value is wrong.
+- When an option belongs to another one, give it `requires`, also when the script turns the other one on by itself. When a choice such as a skipped step makes options useless, list them in its `disables`. The builder then turns those fields off, with a tag that says what they need.
+- When an option is required only if nothing else gives its value, list those other flags in its `requiredWithout`.
+- When a script needs at least one of several options, add them to its `needsOneOf`. When one choice needs another option, use `choiceRequires`, and `mustInclude` for a choice that must always be there.
+- `group` is the tab of an option and `section` the card inside that tab. In a tab with sections, give every option one, and keep related options next to each other with the main one first.
+- Give a value that has rules its `checks`, one for each rule, with an `error` that says exactly what is wrong. Never refuse a value that the script takes. Add an `example` too, as the builder shows it below the error.
 
 ## utils-scripts builder
 
 - Use the components and theme colors of `@febkosq8/arc` wherever it has them. Build a new component only for what arc lacks, out of arc parts.
 - Keep what makes the command in `builder/src/helpers/command.ts`, without React. Every value goes through its quoting. That quoting is for `sh`: the first `.ps1` script that takes options needs its own, with single quotes and `'` doubled.
 - The builder has no tests. Do not add any.
-- Never add the name of a script or an option to the builder. All of it comes from `options.json`, and `--defaults` is the only flag it knows.
+- Never add the name of a script or an option to the builder. All of it comes from `options.json`.
 - When `options.schema.json` changes, change `builder/src/interfaces/Options.ts` too.
 - Run `pnpm prettier` and `pnpm build` before you finish.
 

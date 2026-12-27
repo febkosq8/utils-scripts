@@ -109,7 +109,7 @@ Each run writes a state file on the host, and each step writes its own inside th
 | `--github-user <githubNameOrUrl>` | Your GitHub account, by name or `github.com` address. Git gets its public name and email. It adds no SSH keys by itself. | `<none>` |
 | `--add-file-public-ssh-keys <pathToPublicKeys>` | A file on the host with public SSH keys. Root and the user both get them. | `<none>` |
 | `--add-github-user-public-ssh-keys` | The public SSH keys of the `--github-user` account. Root and the user both get them. | Off |
-| `--add-url-public-ssh-keys <urlToPublicKeys>` | The public SSH keys in a text file on the web, one per line. The address must start with `https://`. Root and the user both get them. | `<none>` |
+| `--add-url-public-ssh-keys <urlToPublicKeys>` | The public SSH keys in a text file on the web, one per line. The address must start with `https://` and open without a sign-in. Root and the user both get them. | `<none>` |
 | `--add-febkosq8-public-ssh-keys` | Also gives the user Febkosq8's own public SSH keys, using the [SSH key setup](../../ssh/README.md). Febkosq8 can then log in as this user. | Off |
 | `--add-private-ssh-key <pathToPrivateKey>` | Copies this private SSH key from the host to the user's `~/.ssh`, so the user can sign in to other places, such as GitHub. Repeat it for a key of another type. | `<none>` |
 | `--passwordless-sudo` | `sudo` never asks the user for a password. | On |

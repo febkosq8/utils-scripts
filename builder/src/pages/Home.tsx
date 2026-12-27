@@ -1,8 +1,9 @@
 import ScriptTags from "@builder/components/ScriptTags";
+import SearchField from "@builder/components/SearchField";
 import VersionTag from "@builder/components/VersionTag";
 import { getScriptPage, platforms, scriptFolders } from "@builder/helpers/scripts";
 import type { Script } from "@builder/interfaces/Options";
-import { Card, Input, Pill } from "@febkosq8/arc";
+import { Card, Pill } from "@febkosq8/arc";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -27,14 +28,7 @@ export default function Home() {
 				<p className="text-muted-foreground">Pick a script, choose its options, and copy the command.</p>
 			</div>
 			<div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-				<Input
-					type="search"
-					aria-label="Find a script"
-					placeholder="Find a script"
-					className="h-10! w-full sm:max-w-xs"
-					value={search}
-					onChange={(event) => setSearch(event.target.value)}
-				/>
+				<SearchField label="Find a script" className="w-full sm:max-w-xs" value={search} onChange={setSearch} />
 				<div role="group" aria-label="Platform" className="flex flex-wrap gap-2">
 					{[null, ...platforms].map((choice) => (
 						<Pill
@@ -55,22 +49,22 @@ export default function Home() {
 					<h2 className="typography-heading-4">{folder.title}</h2>
 					<div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
 						{scripts.map((script) => (
-							<Link
-								key={script.path}
-								to={getScriptPage(folder, script)}
-								className="rounded-lg focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-							>
-								<Card className="flex h-full flex-col gap-2">
-									<Card.Header className="flex-row! items-center! justify-between! gap-2 text-lg!">
-										<span>{script.name}</span>
-										<VersionTag script={script} />
-									</Card.Header>
-									<Card.Content className="text-sm leading-6!">{script.description}</Card.Content>
-									<Card.Footer>
-										<ScriptTags script={script} />
-									</Card.Footer>
-								</Card>
-							</Link>
+							<Card key={script.path} className="flex h-full flex-col gap-2">
+								<Card.Header className="flex-row! items-center! justify-between! gap-2 text-lg!">
+									{/* This link covers the whole card. The version lies on top of it, with a link of its own. */}
+									<Link
+										to={getScriptPage(folder, script)}
+										className="after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring"
+									>
+										{script.name}
+									</Link>
+									<VersionTag script={script} />
+								</Card.Header>
+								<Card.Content className="text-sm leading-6!">{script.description}</Card.Content>
+								<Card.Footer>
+									<ScriptTags script={script} />
+								</Card.Footer>
+							</Card>
 						))}
 					</div>
 				</section>

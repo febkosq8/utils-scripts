@@ -30,7 +30,13 @@
           "group": "Setup",
           "description": "The time zone. By default it stays the same.",
           "default": "the current time zone",
-          "example": "Europe/London"
+          "example": "Europe/London",
+          "checks": [
+            {
+              "pattern": "^\\S+$",
+              "error": "A time zone has no spaces. Use _ instead, as in America/New_York."
+            }
+          ]
         },
         {
           "flag": "--defaults",
@@ -92,32 +98,101 @@
           "type": "string",
           "valueName": "<userName>",
           "group": "Setup",
+          "section": "User",
           "description": "The user to create. It cannot be a name that the system itself uses, such as www-data.",
           "required": true,
-          "pattern": "^[a-z_][a-z0-9_-]{0,31}$",
-          "example": "alex"
+          "example": "alex",
+          "checks": [
+            {
+              "pattern": "^[a-z0-9_-]+$",
+              "error": "Use only lowercase letters, digits, - and _."
+            },
+            {
+              "pattern": "^[a-z_]",
+              "error": "It must start with a lowercase letter or _."
+            },
+            {
+              "pattern": "^.{1,32}$",
+              "error": "It is too long. Use at most 32 characters."
+            },
+            {
+              "pattern": "^(?!root$)",
+              "error": "Root exists already. Choose another name."
+            }
+          ]
         },
         {
           "flag": "--full-name",
           "type": "string",
           "valueName": "<fullName>",
           "group": "Setup",
+          "section": "User",
           "description": "The full name of the user's account. It cannot have a colon, a comma or an equals sign. An existing user also gets it.",
           "default": "none, and an existing name stays",
-          "pattern": "^[^:,=]+$",
-          "example": "Alex Smith"
+          "example": "Alex Smith",
+          "checks": [
+            {
+              "pattern": "^[^:,=]+$",
+              "error": "It cannot have a colon, a comma or an equals sign."
+            }
+          ]
         },
         {
           "flag": "--github-user",
           "type": "string",
           "valueName": "<githubNameOrUrl>",
           "group": "Setup",
+          "section": "User",
           "description": "The GitHub account for --add-github-user-public-ssh-keys, by name or github.com address.",
           "default": "none",
-          "pattern": "^(@|(https://)?(www\\.)?github\\.com/)?[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\\.keys)?/?$",
           "example": "your-name",
           "requires": [
             "--add-github-user-public-ssh-keys"
+          ],
+          "checks": [
+            {
+              "pattern": "^\\S+$",
+              "error": "A GitHub name has no spaces."
+            },
+            {
+              "pattern": "^(@|(https://)?(www\\.)?github\\.com/)?[^/]+/?$",
+              "error": "Give only the account name, or its https://github.com address."
+            },
+            {
+              "pattern": "^(@|(https://)?(www\\.)?github\\.com/)?[A-Za-z0-9-]+(\\.keys)?/?$",
+              "error": "A GitHub name has only letters, digits and hyphens."
+            },
+            {
+              "pattern": "^(@|(https://)?(www\\.)?github\\.com/)?[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\\.keys)?/?$",
+              "error": "A GitHub name cannot start or end with a hyphen, or have two in a row."
+            },
+            {
+              "pattern": "^(@|(https://)?(www\\.)?github\\.com/)?[A-Za-z0-9-]{1,39}(\\.keys)?/?$",
+              "error": "It is too long. A GitHub name has at most 39 characters."
+            }
+          ]
+        },
+        {
+          "flag": "--passwordless-sudo",
+          "type": "boolean",
+          "group": "Setup",
+          "section": "User",
+          "description": "sudo never asks for a password. It stays on when it is on already, also by a rule of a cloud image or a group.",
+          "default": false,
+          "conflicts": [
+            "--no-passwordless-sudo"
+          ],
+          "warning": "Any program this user runs can then become root."
+        },
+        {
+          "flag": "--no-passwordless-sudo",
+          "type": "boolean",
+          "group": "Setup",
+          "section": "User",
+          "description": "sudo asks for a password again. Without one, the user cannot use sudo. You get a warning if another rule still wins.",
+          "default": false,
+          "conflicts": [
+            "--passwordless-sudo"
           ]
         },
         {
@@ -125,6 +200,7 @@
           "type": "string",
           "valueName": "<existingUserName>",
           "group": "Setup",
+          "section": "SSH keys",
           "description": "Also accept the public SSH keys of this existing user. Keys that only run a command, have an end date or are of the old type ssh-dss are left out.",
           "default": "none"
         },
@@ -132,6 +208,7 @@
           "flag": "--add-github-user-public-ssh-keys",
           "type": "boolean",
           "group": "Setup",
+          "section": "SSH keys",
           "description": "Also accept the public SSH keys of the --github-user account.",
           "default": false,
           "requires": [
@@ -144,16 +221,39 @@
           "type": "string",
           "valueName": "<urlToPublicKeys>",
           "group": "Setup",
-          "description": "Also accept the public SSH keys in a text file on the web, one per line. The address must start with https://.",
+          "section": "SSH keys",
+          "description": "Also accept the public SSH keys in a text file on the web, one per line. The address must start with https:// and open without a sign-in.",
           "default": "none",
-          "pattern": "^https://[^\\s/?#@]+([/?#]\\S*)?$",
           "example": "https://example.com/keys.pub",
-          "warning": "Whoever controls the address when the script runs decides who can log in. The log keeps the address, so do not use one with a secret in it."
+          "warning": "Whoever controls the address when the script runs decides who can log in. The log keeps the address, so do not use one with a secret in it.",
+          "checks": [
+            {
+              "pattern": "^\\S+$",
+              "error": "An address has no spaces."
+            },
+            {
+              "pattern": "^https://",
+              "error": "It must start with https://."
+            },
+            {
+              "pattern": "^https://[^/?#@]*([/?#]|$)",
+              "error": "Take the name and password out of the address. It must open without a sign-in."
+            },
+            {
+              "pattern": "^https://([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(:[0-9]{1,5})?([/?#]|$)",
+              "error": "The name of the site is missing or wrong. It comes right after https://."
+            },
+            {
+              "pattern": "^[\\]\\[A-Za-z0-9._~:/?#@!$&'()*+,;=%-]+$",
+              "error": "It has a character that a web address cannot have."
+            }
+          ]
         },
         {
           "flag": "--add-febkosq8-public-ssh-keys",
           "type": "boolean",
           "group": "Setup",
+          "section": "SSH keys",
           "description": "Also accept Febkosq8's own public SSH keys, using the SSH key setup.",
           "default": false,
           "warning": "Febkosq8 can then log in as this user."
@@ -163,32 +263,12 @@
           "type": "string",
           "valueName": "<pathToPrivateKey>",
           "group": "Setup",
+          "section": "SSH keys",
           "description": "Copies this private SSH key to the user's ~/.ssh, so the user can sign in to other places, such as GitHub. It does not let anyone log in to this system. Repeat it for a key of another type.",
           "default": "none",
           "repeatable": true,
           "example": "/root/github-key",
           "warning": "Anyone with root on this system can read the key."
-        },
-        {
-          "flag": "--passwordless-sudo",
-          "type": "boolean",
-          "group": "Setup",
-          "description": "sudo never asks for a password. It stays on when it is on already, also by a rule of a cloud image or a group.",
-          "default": false,
-          "conflicts": [
-            "--no-passwordless-sudo"
-          ],
-          "warning": "Any program this user runs can then become root."
-        },
-        {
-          "flag": "--no-passwordless-sudo",
-          "type": "boolean",
-          "group": "Setup",
-          "description": "sudo asks for a password again. Without one, the user cannot use sudo. You get a warning if another rule still wins.",
-          "default": false,
-          "conflicts": [
-            "--passwordless-sudo"
-          ]
         },
         {
           "flag": "--defaults",
@@ -300,8 +380,29 @@
           "group": "Setup",
           "description": "Takes the name and email from this GitHub account, by name or github.com address. A hidden email becomes the account's noreply address.",
           "default": "none",
-          "pattern": "^(@|(https://)?(www\\.)?github\\.com/)?[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\\.keys)?/?$",
-          "example": "your-name"
+          "example": "your-name",
+          "checks": [
+            {
+              "pattern": "^\\S+$",
+              "error": "A GitHub name has no spaces."
+            },
+            {
+              "pattern": "^(@|(https://)?(www\\.)?github\\.com/)?[^/]+/?$",
+              "error": "Give only the account name, or its https://github.com address."
+            },
+            {
+              "pattern": "^(@|(https://)?(www\\.)?github\\.com/)?[A-Za-z0-9-]+(\\.keys)?/?$",
+              "error": "A GitHub name has only letters, digits and hyphens."
+            },
+            {
+              "pattern": "^(@|(https://)?(www\\.)?github\\.com/)?[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\\.keys)?/?$",
+              "error": "A GitHub name cannot start or end with a hyphen, or have two in a row."
+            },
+            {
+              "pattern": "^(@|(https://)?(www\\.)?github\\.com/)?[A-Za-z0-9-]{1,39}(\\.keys)?/?$",
+              "error": "It is too long. A GitHub name has at most 39 characters."
+            }
+          ]
         },
         {
           "flag": "--git-name",
@@ -317,7 +418,18 @@
           "valueName": "<gitEmail>",
           "group": "Setup",
           "description": "The email on your commits.",
-          "default": "the email of --github-user, or else your current Git email, or else the one of the GPG key; required without any"
+          "default": "the email of --github-user, or else your current Git email, or else the one of the GPG key; required without any",
+          "example": "you@example.com",
+          "checks": [
+            {
+              "pattern": "^\\S+$",
+              "error": "An email address has no spaces."
+            },
+            {
+              "pattern": "^[^@]+@[^@]+$",
+              "error": "It needs one @, with text before and after it."
+            }
+          ]
         },
         {
           "flag": "--git-gpg-signing-key",
@@ -413,8 +525,21 @@
           "group": "Network",
           "description": "Shares these networks with your other Tailscale devices.",
           "default": "none",
-          "pattern": "^[0-9A-Fa-f.:]+/[0-9]+(,[0-9A-Fa-f.:]+/[0-9]+)*$",
-          "example": "192.168.1.0/24"
+          "example": "192.168.1.0/24",
+          "checks": [
+            {
+              "pattern": "^\\S+$",
+              "error": "Put only a comma between two ranges, with no space."
+            },
+            {
+              "pattern": "^[^,/]+/[^,/]+(,[^,/]+/[^,/]+)*$",
+              "error": "Each range needs a / with a number behind it. Put one comma between two ranges."
+            },
+            {
+              "pattern": "^(((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/([0-9]|[12][0-9]|3[0-2])|[0-9A-Fa-f:]*:[0-9A-Fa-f:]*/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))(,(((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/([0-9]|[12][0-9]|3[0-2])|[0-9A-Fa-f:]*:[0-9A-Fa-f:]*/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8])))*$",
+              "error": "A range is wrong. It has four numbers from 0 to 255, then a / and a number from 0 to 32."
+            }
+          ]
         },
         {
           "flag": "--tailscale-exit-node",
@@ -515,8 +640,17 @@
           "description": "A user who may log in. Repeat it for more users.",
           "required": true,
           "repeatable": true,
-          "pattern": "^([0-9.][0-9.-]*)?[A-Za-z_][A-Za-z0-9_.$-]*$",
-          "example": "alex"
+          "example": "alex",
+          "checks": [
+            {
+              "pattern": "^[A-Za-z0-9_.$-]+$",
+              "error": "Use only letters, digits, dots, hyphens, _ and $."
+            },
+            {
+              "pattern": "^([0-9.][0-9.-]*)?[A-Za-z_]",
+              "error": "It needs a letter or _, and cannot start with a hyphen or $."
+            }
+          ]
         },
         {
           "flag": "--ssh-allow-root-login",
@@ -639,8 +773,21 @@
           "group": "Firewall",
           "description": "Also opens these ports, on the same interfaces as SSH. A port is TCP, or UDP with /udp behind it. To close one again, run the script without it.",
           "default": "none",
-          "pattern": "^[1-9][0-9]{0,4}(/udp)?(,[1-9][0-9]{0,4}(/udp)?)*$",
-          "example": "80,443,51820/udp"
+          "example": "80,443,51820/udp",
+          "checks": [
+            {
+              "pattern": "^\\S+$",
+              "error": "Put only a comma between two ports, with no space."
+            },
+            {
+              "pattern": "^[0-9]+(/udp)?(,[0-9]+(/udp)?)*$",
+              "error": "Use only port numbers, with one comma between two. Only /udp can come behind a number."
+            },
+            {
+              "pattern": "^([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])(/udp)?(,([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])(/udp)?)*$",
+              "error": "A port is a number from 1 to 65535."
+            }
+          ]
         },
         {
           "flag": "--firewall-forward-tailscale",
@@ -713,8 +860,21 @@
           "description": "Never ban this address or range. Repeat it for more.",
           "default": "none",
           "repeatable": true,
-          "pattern": "^[0-9A-Fa-f]*[.:][0-9A-Fa-f.:]*(/[0-9]{1,3})?$",
-          "example": "192.168.1.0/24"
+          "example": "192.168.1.0/24",
+          "checks": [
+            {
+              "pattern": "^[0-9A-Fa-f.:/]+$",
+              "error": "Use one address or range, not a name. Add another one in a new field."
+            },
+            {
+              "pattern": "^[^/]*(/[0-9]+)?$",
+              "error": "Behind the / comes one number."
+            },
+            {
+              "pattern": "^(((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(/([0-9]|[12][0-9]|3[0-2]))?|[0-9A-Fa-f:]*:[0-9A-Fa-f:]*(/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))?)$",
+              "error": "The address is wrong. It has four numbers from 0 to 255. A range also has a / and a number from 0 to 32."
+            }
+          ]
         },
         {
           "flag": "--fail2ban-ban-after-failed-logins",
@@ -732,8 +892,21 @@
           "group": "Fail2Ban",
           "description": "How long a ban lasts: a number with m, h or d.",
           "default": "1h",
-          "pattern": "^[1-9][0-9]{0,4}[mhd]$",
-          "example": "7d"
+          "example": "7d",
+          "checks": [
+            {
+              "pattern": "^[0-9]+[mhd]$",
+              "error": "Write a number with m, h or d right behind it, for minutes, hours or days."
+            },
+            {
+              "pattern": "^[1-9]",
+              "error": "The number must be 1 or more, with no 0 in front."
+            },
+            {
+              "pattern": "^[0-9]{1,5}[mhd]$",
+              "error": "The number is too long. Use at most 5 digits."
+            }
+          ]
         },
         {
           "flag": "--defaults",
@@ -802,7 +975,7 @@
           "group": "Setup",
           "description": "Does the same, and makes zsh your default shell.",
           "default": false,
-          "implies": [
+          "requires": [
             "--zsh"
           ]
         },
@@ -929,7 +1102,13 @@
           "group": "Setup",
           "description": "Installs this Node.js version instead, such as 26.",
           "default": "lts/* (the newest long-term version)",
-          "example": "26"
+          "example": "26",
+          "checks": [
+            {
+              "pattern": "^(lts/(\\*|[a-z]+)|node|v?[0-9]+(\\.[0-9]+){0,2})$",
+              "error": "Use a number, or lts/* for the newest long-term version."
+            }
+          ]
         },
         {
           "flag": "--node-skip-global-packages",
@@ -1297,11 +1476,24 @@
           "group": "Updates",
           "description": "Restarts the system at this time instead of some minutes after the update, only when an update needs it.",
           "default": "not used",
-          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
           "example": "04:30",
           "conflicts": [
             "--auto-updates-reboot-after",
             "--auto-updates-no-reboot"
+          ],
+          "checks": [
+            {
+              "pattern": "^[0-9]{2}:[0-9]{2}$",
+              "error": "Write it as hour:minute, with two digits each."
+            },
+            {
+              "pattern": "^([01][0-9]|2[0-3]):",
+              "error": "The hour goes from 00 to 23."
+            },
+            {
+              "pattern": ":[0-5][0-9]$",
+              "error": "The minutes go from 00 to 59."
+            }
           ]
         },
         {

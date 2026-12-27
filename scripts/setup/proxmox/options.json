@@ -26,12 +26,36 @@
         "It never changes a container that already exists.",
         "It never waits for you after you confirm. What is left, such as the Tailscale sign-in and the passwords, goes in a to-do script that you start with one line."
       ],
+      "needsOneOf": [
+        {
+          "flags": [
+            "--add-file-public-ssh-keys",
+            "--add-github-user-public-ssh-keys",
+            "--add-url-public-ssh-keys",
+            "--add-febkosq8-public-ssh-keys"
+          ],
+          "unless": {
+            "--skip": "harden-ssh"
+          },
+          "reason": "The harden-ssh step needs an SSH key for the user. Pick where it comes from, or skip that step."
+        },
+        {
+          "flags": [
+            "--add-file-public-ssh-keys",
+            "--add-github-user-public-ssh-keys",
+            "--add-url-public-ssh-keys"
+          ],
+          "when": "--ssh-allow-root-login",
+          "reason": "Root logins are on, so root needs an SSH key too. Febkosq8's keys are only for the user."
+        }
+      ],
       "options": [
         {
           "flag": "--id",
           "type": "number",
           "valueName": "<containerId>",
           "group": "Container",
+          "section": "General",
           "description": "The container ID.",
           "default": "the next free ID",
           "min": 100,
@@ -42,126 +66,46 @@
           "type": "string",
           "valueName": "<hostName>",
           "group": "Container",
+          "section": "General",
           "description": "The host name.",
           "default": "ubuntu- and 8 random letters or digits, new each run",
-          "pattern": "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$",
-          "example": "ubuntu-k3f9x2ab"
+          "example": "ubuntu-k3f9x2ab",
+          "checks": [
+            {
+              "pattern": "^[A-Za-z0-9-]+$",
+              "error": "Use only letters, digits and hyphens."
+            },
+            {
+              "pattern": "^[^-](.*[^-])?$",
+              "error": "It cannot start or end with a hyphen."
+            },
+            {
+              "pattern": "^.{1,63}$",
+              "error": "It is too long. Use at most 63 characters."
+            }
+          ]
         },
         {
           "flag": "--ubuntu",
           "type": "string",
           "valueName": "<ubuntuVersion>",
           "group": "Container",
+          "section": "General",
           "description": "The Ubuntu version.",
           "default": "The newest LTS that Proxmox offers",
-          "pattern": "^[0-9]+\\.[0-9]+$",
-          "example": "26.04"
-        },
-        {
-          "flag": "--template-storage",
-          "type": "string",
-          "valueName": "<templateStorageName>",
-          "group": "Container",
-          "description": "Where the template is kept.",
-          "default": "One that has the template already, or else any that can hold it. Of several, local or else the first"
-        },
-        {
-          "flag": "--storage",
-          "type": "string",
-          "valueName": "<diskStorageName>",
-          "group": "Container",
-          "description": "Where the disk is kept.",
-          "default": "The one with the most free space. Of equal ones, local-lvm or else the first"
-        },
-        {
-          "flag": "--disk",
-          "type": "number",
-          "valueName": "<sizeInGb>",
-          "group": "Container",
-          "description": "The disk size in GB.",
-          "default": 15,
-          "min": 1
-        },
-        {
-          "flag": "--cores",
-          "type": "number",
-          "valueName": "<coreCount>",
-          "group": "Container",
-          "description": "CPU cores.",
-          "default": 2,
-          "min": 1,
-          "max": 8192
-        },
-        {
-          "flag": "--memory",
-          "type": "number",
-          "valueName": "<sizeInMb>",
-          "group": "Container",
-          "description": "Memory in MB.",
-          "default": 2048,
-          "min": 16
-        },
-        {
-          "flag": "--swap",
-          "type": "number",
-          "valueName": "<sizeInMb>",
-          "group": "Container",
-          "description": "Swap in MB. 0 for none.",
-          "default": 1024,
-          "min": 0
-        },
-        {
-          "flag": "--bridge",
-          "type": "string",
-          "valueName": "<bridgeName>",
-          "group": "Container",
-          "description": "The network bridge.",
-          "default": "vmbr0, or else the first one"
-        },
-        {
-          "flag": "--vlan",
-          "type": "number",
-          "valueName": "<vlanTag>",
-          "group": "Container",
-          "description": "The VLAN tag.",
-          "default": "none",
-          "min": 1,
-          "max": 4094
-        },
-        {
-          "flag": "--ip",
-          "type": "string",
-          "valueName": "dhcp|<address>[/<bits>]",
-          "group": "Container",
-          "description": "The address: dhcp, or a fixed address such as 192.168.1.50/24. Without the bits, /24 is used.",
-          "default": "dhcp",
-          "example": "192.168.1.50/24"
-        },
-        {
-          "flag": "--gateway",
-          "type": "string",
-          "valueName": "<gatewayAddress>",
-          "group": "Container",
-          "description": "The gateway, for a fixed address. Required if no gateway is known for the network and the script cannot ask.",
-          "requires": [
-            "--ip"
-          ],
-          "example": "192.168.1.1",
-          "default": "the one that another container or this host uses in the same network"
-        },
-        {
-          "flag": "--dns",
-          "type": "string",
-          "valueName": "<dnsAddress>",
-          "group": "Container",
-          "description": "The DNS server.",
-          "default": "the same as the host",
-          "example": "1.1.1.1"
+          "example": "26.04",
+          "checks": [
+            {
+              "pattern": "^[0-9]+\\.[0-9]+$",
+              "error": "Write the version as two numbers with a dot between them."
+            }
+          ]
         },
         {
           "flag": "--privileged",
           "type": "boolean",
           "group": "Container",
+          "section": "General",
           "description": "Makes a privileged container.",
           "default": false,
           "warning": "Root inside the container is then root on the host."
@@ -170,6 +114,7 @@
           "flag": "--start-on-boot",
           "type": "boolean",
           "group": "Container",
+          "section": "General",
           "description": "Starts the container when Proxmox starts. This is already the default; the flag only skips the question.",
           "default": true,
           "conflicts": [
@@ -180,6 +125,7 @@
           "flag": "--no-start-on-boot",
           "type": "boolean",
           "group": "Container",
+          "section": "General",
           "description": "Leaves the container off until you start it.",
           "default": false,
           "conflicts": [
@@ -187,30 +133,240 @@
           ]
         },
         {
+          "flag": "--template-storage",
+          "type": "string",
+          "valueName": "<templateStorageName>",
+          "group": "Container",
+          "section": "Storage",
+          "description": "Where the template is kept.",
+          "default": "One that has the template already, or else any that can hold it. Of several, local or else the first"
+        },
+        {
+          "flag": "--storage",
+          "type": "string",
+          "valueName": "<diskStorageName>",
+          "group": "Container",
+          "section": "Storage",
+          "description": "Where the disk is kept.",
+          "default": "The one with the most free space. Of equal ones, local-lvm or else the first"
+        },
+        {
+          "flag": "--disk",
+          "type": "number",
+          "valueName": "<sizeInGb>",
+          "group": "Container",
+          "section": "Storage",
+          "description": "The disk size in GB.",
+          "default": 15,
+          "min": 1
+        },
+        {
+          "flag": "--cores",
+          "type": "number",
+          "valueName": "<coreCount>",
+          "group": "Container",
+          "section": "Resources",
+          "description": "CPU cores.",
+          "default": 2,
+          "min": 1,
+          "max": 8192
+        },
+        {
+          "flag": "--memory",
+          "type": "number",
+          "valueName": "<sizeInMb>",
+          "group": "Container",
+          "section": "Resources",
+          "description": "Memory in MB.",
+          "default": 2048,
+          "min": 16
+        },
+        {
+          "flag": "--swap",
+          "type": "number",
+          "valueName": "<sizeInMb>",
+          "group": "Container",
+          "section": "Resources",
+          "description": "Swap in MB. 0 for none.",
+          "default": 1024,
+          "min": 0
+        },
+        {
+          "flag": "--bridge",
+          "type": "string",
+          "valueName": "<bridgeName>",
+          "group": "Container",
+          "section": "Network",
+          "description": "The network bridge.",
+          "default": "vmbr0, or else the first one"
+        },
+        {
+          "flag": "--vlan",
+          "type": "number",
+          "valueName": "<vlanTag>",
+          "group": "Container",
+          "section": "Network",
+          "description": "The VLAN tag.",
+          "default": "none",
+          "min": 1,
+          "max": 4094
+        },
+        {
+          "flag": "--ip",
+          "type": "string",
+          "valueName": "dhcp|<address>[/<bits>]",
+          "group": "Container",
+          "section": "Network",
+          "description": "The address: dhcp, or a fixed address such as 192.168.1.50/24. Without the bits, /24 is used.",
+          "default": "dhcp",
+          "example": "192.168.1.50/24",
+          "checks": [
+            {
+              "pattern": "^(dhcp|[0-9]+(\\.[0-9]+){3}(/[0-9]+)?)$",
+              "error": "Use dhcp, or four numbers with dots between them. A / and a number can come behind that."
+            },
+            {
+              "pattern": "^(dhcp|((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(/.*)?)$",
+              "error": "Each of the four numbers goes from 0 to 255, with no 0 in front."
+            },
+            {
+              "pattern": "^[^/]+(/([1-9]|[12][0-9]|3[0-2]))?$",
+              "error": "The number behind the / goes from 1 to 32."
+            }
+          ]
+        },
+        {
+          "flag": "--gateway",
+          "type": "string",
+          "valueName": "<gatewayAddress>",
+          "group": "Container",
+          "section": "Network",
+          "description": "The gateway, for a fixed address. Required if no gateway is known for the network and the script cannot ask.",
+          "requires": [
+            "--ip"
+          ],
+          "example": "192.168.1.1",
+          "default": "the one that another container or this host uses in the same network",
+          "checks": [
+            {
+              "pattern": "^[0-9]+(\\.[0-9]+){3}$",
+              "error": "Use four numbers with dots between them, and nothing behind that."
+            },
+            {
+              "pattern": "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$",
+              "error": "Each of the four numbers goes from 0 to 255, with no 0 in front."
+            }
+          ]
+        },
+        {
+          "flag": "--dns",
+          "type": "string",
+          "valueName": "<dnsAddress>",
+          "group": "Container",
+          "section": "Network",
+          "description": "The DNS server.",
+          "default": "the same as the host",
+          "example": "1.1.1.1",
+          "checks": [
+            {
+              "pattern": "^([0-9]+(\\.[0-9]+){3}|[0-9A-Fa-f:]*:[0-9A-Fa-f:]*)$",
+              "error": "Use one address, not a name. It has four numbers with dots between them."
+            },
+            {
+              "pattern": "^(((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])|[0-9A-Fa-f:]*:[0-9A-Fa-f:]*)$",
+              "error": "Each of the four numbers goes from 0 to 255, with no 0 in front."
+            }
+          ]
+        },
+        {
           "flag": "--user",
           "type": "string",
           "valueName": "<userName>",
           "group": "Setup",
+          "section": "User",
           "description": "The user to create inside the container. Not a name the system uses itself, such as games or sudo.",
           "required": true,
-          "pattern": "^[a-z_][a-z0-9_-]{0,31}$",
-          "example": "alex"
+          "example": "alex",
+          "checks": [
+            {
+              "pattern": "^[a-z0-9_-]+$",
+              "error": "Use only lowercase letters, digits, - and _."
+            },
+            {
+              "pattern": "^[a-z_]",
+              "error": "It must start with a lowercase letter or _."
+            },
+            {
+              "pattern": "^.{1,32}$",
+              "error": "It is too long. Use at most 32 characters."
+            },
+            {
+              "pattern": "^(?!root$)",
+              "error": "Root exists already. Choose another name."
+            }
+          ]
         },
         {
           "flag": "--github-user",
           "type": "string",
           "valueName": "<githubNameOrUrl>",
           "group": "Setup",
+          "section": "User",
           "description": "Your GitHub account, by name or github.com address. Git gets its public name and email, unless you give them. It adds no SSH keys by itself.",
           "default": "none",
-          "pattern": "^(@|(https://)?(www\\.)?github\\.com/)?[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\\.keys)?/?$",
-          "example": "your-name"
+          "example": "your-name",
+          "checks": [
+            {
+              "pattern": "^\\S+$",
+              "error": "A GitHub name has no spaces."
+            },
+            {
+              "pattern": "^(@|(https://)?(www\\.)?github\\.com/)?[^/]+/?$",
+              "error": "Give only the account name, or its https://github.com address."
+            },
+            {
+              "pattern": "^(@|(https://)?(www\\.)?github\\.com/)?[A-Za-z0-9-]+(\\.keys)?/?$",
+              "error": "A GitHub name has only letters, digits and hyphens."
+            },
+            {
+              "pattern": "^(@|(https://)?(www\\.)?github\\.com/)?[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\\.keys)?/?$",
+              "error": "A GitHub name cannot start or end with a hyphen, or have two in a row."
+            },
+            {
+              "pattern": "^(@|(https://)?(www\\.)?github\\.com/)?[A-Za-z0-9-]{1,39}(\\.keys)?/?$",
+              "error": "It is too long. A GitHub name has at most 39 characters."
+            }
+          ]
+        },
+        {
+          "flag": "--passwordless-sudo",
+          "type": "boolean",
+          "group": "Setup",
+          "section": "User",
+          "description": "sudo never asks the user for a password. This is already the default; the flag only skips the question.",
+          "default": true,
+          "conflicts": [
+            "--no-passwordless-sudo"
+          ],
+          "warning": "Any program the user runs can then become root."
+        },
+        {
+          "flag": "--no-passwordless-sudo",
+          "type": "boolean",
+          "group": "Setup",
+          "section": "User",
+          "description": "sudo asks the user for a password, which you choose at the end.",
+          "default": false,
+          "conflicts": [
+            "--passwordless-sudo"
+          ]
         },
         {
           "flag": "--add-file-public-ssh-keys",
           "type": "string",
           "valueName": "<pathToPublicKeys>",
           "group": "Setup",
+          "section": "SSH keys",
           "description": "A file on the host with public SSH keys. Root and the user both get them.",
           "example": "/root/your-keys.pub",
           "default": "none"
@@ -219,6 +375,7 @@
           "flag": "--add-github-user-public-ssh-keys",
           "type": "boolean",
           "group": "Setup",
+          "section": "SSH keys",
           "description": "The public SSH keys of the --github-user account. Root and the user both get them.",
           "default": false,
           "requires": [
@@ -231,16 +388,39 @@
           "type": "string",
           "valueName": "<urlToPublicKeys>",
           "group": "Setup",
-          "description": "The public SSH keys in a text file on the web, one per line. The address must start with https://. Root and the user both get them.",
+          "section": "SSH keys",
+          "description": "The public SSH keys in a text file on the web, one per line. The address must start with https:// and open without a sign-in. Root and the user both get them.",
           "default": "none",
-          "pattern": "^https://[^\\s/?#@]+([/?#]\\S*)?$",
           "example": "https://example.com/keys.pub",
-          "warning": "Whoever controls the address when the script runs decides who can log in. The note and the log keep the address, so do not use one with a secret in it."
+          "warning": "Whoever controls the address when the script runs decides who can log in. The note and the log keep the address, so do not use one with a secret in it.",
+          "checks": [
+            {
+              "pattern": "^\\S+$",
+              "error": "An address has no spaces."
+            },
+            {
+              "pattern": "^https://",
+              "error": "It must start with https://."
+            },
+            {
+              "pattern": "^https://[^/?#@]*([/?#]|$)",
+              "error": "Take the name and password out of the address. It must open without a sign-in."
+            },
+            {
+              "pattern": "^https://([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(:[0-9]{1,5})?([/?#]|$)",
+              "error": "The name of the site is missing or wrong. It comes right after https://."
+            },
+            {
+              "pattern": "^[\\]\\[A-Za-z0-9._~:/?#@!$&'()*+,;=%-]+$",
+              "error": "It has a character that a web address cannot have."
+            }
+          ]
         },
         {
           "flag": "--add-febkosq8-public-ssh-keys",
           "type": "boolean",
           "group": "Setup",
+          "section": "SSH keys",
           "description": "Also gives the user Febkosq8's own public SSH keys.",
           "default": false,
           "warning": "Febkosq8 can then log in as this user."
@@ -250,6 +430,7 @@
           "type": "string",
           "valueName": "<pathToPrivateKey>",
           "group": "Setup",
+          "section": "SSH keys",
           "description": "Copies this private SSH key from the host to the user's ~/.ssh in the container, so the user can sign in to other places, such as GitHub. It does not let anyone log in to the container. Repeat it for a key of another type.",
           "default": "none",
           "repeatable": true,
@@ -257,89 +438,19 @@
           "warning": "Anyone with root in the container or on the host can read the key."
         },
         {
-          "flag": "--passwordless-sudo",
-          "type": "boolean",
-          "group": "Setup",
-          "description": "sudo never asks the user for a password. This is already the default; the flag only skips the question.",
-          "default": true,
-          "conflicts": [
-            "--no-passwordless-sudo"
-          ],
-          "warning": "Any program the user runs can then become root."
-        },
-        {
-          "flag": "--no-passwordless-sudo",
-          "type": "boolean",
-          "group": "Setup",
-          "description": "sudo asks the user for a password, which you choose at the end.",
-          "default": false,
-          "conflicts": [
-            "--passwordless-sudo"
-          ]
-        },
-        {
           "flag": "--timezone",
           "type": "string",
           "valueName": "<area>/<city>",
           "group": "Setup",
+          "section": "System",
           "description": "The time zone. If the container does not know it, its own stays.",
           "default": "the same as the host",
-          "example": "Europe/London"
-        },
-        {
-          "flag": "--ssh-port",
-          "type": "number",
-          "valueName": "<sshPort>",
-          "group": "Setup",
-          "description": "The SSH port. Needs the harden-ssh step.",
-          "default": 22,
-          "min": 1,
-          "max": 65535
-        },
-        {
-          "flag": "--ssh-allow-root-login",
-          "type": "boolean",
-          "group": "Setup",
-          "description": "Root can log in over SSH too, with an SSH key. With --ssh-allow-password-login, a password also works, once you set one for root. Needs the harden-ssh step, and SSH keys from a file, GitHub or the web.",
-          "default": false,
-          "warning": "Whoever logs in as root controls the whole container."
-        },
-        {
-          "flag": "--ssh-allow-password-login",
-          "type": "boolean",
-          "group": "Setup",
-          "description": "Users can log in over SSH with a password too. Needs the harden-ssh step.",
-          "default": false,
-          "warning": "Anyone who can reach the SSH port can then try passwords."
-        },
-        {
-          "flag": "--ssh-max-login-tries",
-          "type": "number",
-          "valueName": "<tryCount>",
-          "group": "Setup",
-          "description": "Login tries per SSH connection. Each key your SSH program offers counts as one. Needs the harden-ssh step.",
-          "default": 3,
-          "min": 1,
-          "max": 10
-        },
-        {
-          "flag": "--ssh-block-forwarding",
-          "type": "boolean",
-          "group": "Setup",
-          "description": "Blocks all SSH forwarding, such as tunnels and X11. Needs the harden-ssh step.",
-          "default": false,
-          "conflicts": [
-            "--ssh-allow-x11-forwarding"
-          ]
-        },
-        {
-          "flag": "--ssh-allow-x11-forwarding",
-          "type": "boolean",
-          "group": "Setup",
-          "description": "Shows windows of the container's programs on your own screen. Needs the harden-ssh step.",
-          "default": false,
-          "conflicts": [
-            "--ssh-block-forwarding"
+          "example": "Europe/London",
+          "checks": [
+            {
+              "pattern": "^\\S+$",
+              "error": "A time zone has no spaces. Use _ instead, as in America/New_York."
+            }
           ]
         },
         {
@@ -347,6 +458,7 @@
           "type": "choice",
           "valueName": "<stepName>",
           "group": "Setup",
+          "section": "System",
           "description": "Skips a step. Repeat it for more.",
           "repeatable": true,
           "choices": [
@@ -358,35 +470,148 @@
             "quiet-messages",
             "auto-updates"
           ],
+          "disables": {
+            "harden-ssh": [
+              "--ssh-port",
+              "--ssh-allow-root-login",
+              "--ssh-allow-password-login",
+              "--ssh-max-login-tries",
+              "--ssh-block-forwarding",
+              "--ssh-allow-x11-forwarding"
+            ],
+            "firewall": [
+              "--firewall-allow-ports",
+              "--firewall-interface",
+              "--firewall-forward-tailscale"
+            ],
+            "fail2ban": [
+              "--fail2ban-never-ban",
+              "--no-fail2ban-never-ban-host",
+              "--fail2ban-ban-after-failed-logins",
+              "--fail2ban-ban-duration"
+            ],
+            "shell-profile": [
+              "--zsh"
+            ],
+            "auto-updates": [
+              "--auto-updates-reboot-at",
+              "--auto-updates-reboot-after",
+              "--auto-updates-no-reboot"
+            ]
+          },
           "default": "none"
+        },
+        {
+          "flag": "--ssh-port",
+          "type": "number",
+          "valueName": "<sshPort>",
+          "group": "Setup",
+          "section": "SSH server",
+          "description": "The SSH port. Needs the harden-ssh step.",
+          "default": 22,
+          "min": 1,
+          "max": 65535
+        },
+        {
+          "flag": "--ssh-allow-root-login",
+          "type": "boolean",
+          "group": "Setup",
+          "section": "SSH server",
+          "description": "Root can log in over SSH too, with an SSH key. With --ssh-allow-password-login, a password also works, once you set one for root. Needs the harden-ssh step, and SSH keys from a file, GitHub or the web.",
+          "default": false,
+          "warning": "Whoever logs in as root controls the whole container."
+        },
+        {
+          "flag": "--ssh-allow-password-login",
+          "type": "boolean",
+          "group": "Setup",
+          "section": "SSH server",
+          "description": "Users can log in over SSH with a password too. Needs the harden-ssh step.",
+          "default": false,
+          "warning": "Anyone who can reach the SSH port can then try passwords."
+        },
+        {
+          "flag": "--ssh-max-login-tries",
+          "type": "number",
+          "valueName": "<tryCount>",
+          "group": "Setup",
+          "section": "SSH server",
+          "description": "Login tries per SSH connection. Each key your SSH program offers counts as one. Needs the harden-ssh step.",
+          "default": 3,
+          "min": 1,
+          "max": 10
+        },
+        {
+          "flag": "--ssh-block-forwarding",
+          "type": "boolean",
+          "group": "Setup",
+          "section": "SSH server",
+          "description": "Blocks all SSH forwarding, such as tunnels and X11. Needs the harden-ssh step.",
+          "default": false,
+          "conflicts": [
+            "--ssh-allow-x11-forwarding"
+          ]
+        },
+        {
+          "flag": "--ssh-allow-x11-forwarding",
+          "type": "boolean",
+          "group": "Setup",
+          "section": "SSH server",
+          "description": "Shows windows of the container's programs on your own screen. Needs the harden-ssh step.",
+          "default": false,
+          "conflicts": [
+            "--ssh-block-forwarding"
+          ]
         },
         {
           "flag": "--firewall-allow-ports",
           "type": "string",
           "valueName": "<port>,<port>",
           "group": "Setup",
+          "section": "Firewall",
           "description": "Also opens these ports in the firewall. A port is TCP, or UDP with /udp behind it. Needs the firewall step.",
           "default": "none",
-          "pattern": "^[1-9][0-9]{0,4}(/udp)?(,[1-9][0-9]{0,4}(/udp)?)*$",
-          "example": "80,443,51820/udp"
+          "example": "80,443,51820/udp",
+          "checks": [
+            {
+              "pattern": "^\\S+$",
+              "error": "Put only a comma between two ports, with no space."
+            },
+            {
+              "pattern": "^[0-9]+(/udp)?(,[0-9]+(/udp)?)*$",
+              "error": "Use only port numbers, with one comma between two. Only /udp can come behind a number."
+            },
+            {
+              "pattern": "^([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])(/udp)?(,([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])(/udp)?)*$",
+              "error": "A port is a number from 1 to 65535."
+            }
+          ]
         },
         {
           "flag": "--firewall-interface",
           "type": "choice",
           "valueName": "<interfaceName>",
           "group": "Setup",
+          "section": "Firewall",
           "description": "Where SSH is allowed. Repeat it for both. eth0 must be one of them, so SSH on the main network stays open. Needs the firewall step.",
           "default": "eth0, and tailscale0 with --tailscale",
           "repeatable": true,
           "choices": [
             "eth0",
             "tailscale0"
-          ]
+          ],
+          "mustInclude": "eth0",
+          "choiceRequires": {
+            "tailscale0": [
+              "--tailscale"
+            ]
+          }
         },
         {
           "flag": "--firewall-forward-tailscale",
           "type": "boolean",
           "group": "Setup",
+          "section": "Firewall",
           "description": "Tailscale devices can reach the main network through the container. Needs the firewall step.",
           "default": false,
           "requires": [
@@ -399,15 +624,31 @@
           "type": "string",
           "valueName": "<addressOrRange>",
           "group": "Setup",
+          "section": "Fail2Ban",
           "description": "Fail2Ban never bans this address or range, on top of the Proxmox host. Repeat it for more. Needs the fail2ban step.",
           "default": "only the addresses of the Proxmox host, on the container's bridge and on its default route",
           "repeatable": true,
-          "example": "192.168.1.0/24"
+          "example": "192.168.1.0/24",
+          "checks": [
+            {
+              "pattern": "^[0-9A-Fa-f.:/]+$",
+              "error": "Use one address or range, not a name. Add another one in a new field."
+            },
+            {
+              "pattern": "^[^/]*(/[0-9]+)?$",
+              "error": "Behind the / comes one number."
+            },
+            {
+              "pattern": "^(((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(/([0-9]|[12][0-9]|3[0-2]))?|[0-9A-Fa-f:]*:[0-9A-Fa-f:]*(/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))?)$",
+              "error": "The address is wrong. It has four numbers from 0 to 255. A range also has a / and a number from 0 to 32."
+            }
+          ]
         },
         {
           "flag": "--no-fail2ban-never-ban-host",
           "type": "boolean",
           "group": "Setup",
+          "section": "Fail2Ban",
           "description": "Fail2Ban can ban the Proxmox host too.",
           "default": false
         },
@@ -416,6 +657,7 @@
           "type": "number",
           "valueName": "<failedLoginCount>",
           "group": "Setup",
+          "section": "Fail2Ban",
           "description": "Failed logins before a ban. Needs the fail2ban step.",
           "default": 3,
           "min": 1
@@ -425,23 +667,51 @@
           "type": "string",
           "valueName": "<banDuration>",
           "group": "Setup",
+          "section": "Fail2Ban",
           "description": "How long a ban lasts, in minutes, hours or days. Needs the fail2ban step.",
           "default": "1h",
-          "pattern": "^[1-9][0-9]{0,4}[mhd]$",
-          "example": "7d"
+          "example": "7d",
+          "checks": [
+            {
+              "pattern": "^[0-9]+[mhd]$",
+              "error": "Write a number with m, h or d right behind it, for minutes, hours or days."
+            },
+            {
+              "pattern": "^[1-9]",
+              "error": "The number must be 1 or more, with no 0 in front."
+            },
+            {
+              "pattern": "^[0-9]{1,5}[mhd]$",
+              "error": "The number is too long. Use at most 5 digits."
+            }
+          ]
         },
         {
           "flag": "--auto-updates-reboot-at",
           "type": "string",
           "valueName": "<hour>:<minute>",
           "group": "Setup",
+          "section": "Automatic updates",
           "description": "The container restarts by itself at this time instead of some minutes after the update, only when an update needs it. Needs the auto-updates step.",
           "default": "none",
-          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
           "example": "04:30",
           "conflicts": [
             "--auto-updates-reboot-after",
             "--auto-updates-no-reboot"
+          ],
+          "checks": [
+            {
+              "pattern": "^[0-9]{2}:[0-9]{2}$",
+              "error": "Write it as hour:minute, with two digits each."
+            },
+            {
+              "pattern": "^([01][0-9]|2[0-3]):",
+              "error": "The hour goes from 00 to 23."
+            },
+            {
+              "pattern": ":[0-5][0-9]$",
+              "error": "The minutes go from 00 to 59."
+            }
           ]
         },
         {
@@ -449,6 +719,7 @@
           "type": "number",
           "valueName": "<minuteCount>",
           "group": "Setup",
+          "section": "Automatic updates",
           "description": "The container restarts by itself this many minutes after the update has finished, only when an update needs it. Needs the auto-updates step.",
           "default": 20,
           "min": 1,
@@ -463,6 +734,7 @@
           "flag": "--auto-updates-no-reboot",
           "type": "boolean",
           "group": "Setup",
+          "section": "Automatic updates",
           "description": "The container never restarts by itself. Needs the auto-updates step.",
           "default": false,
           "conflicts": [
@@ -474,6 +746,7 @@
           "flag": "--tailscale",
           "type": "boolean",
           "group": "Extras",
+          "section": "Tailscale",
           "description": "Installs Tailscale and gives the container /dev/net/tun. Needs Proxmox 8.1 or newer. You sign in at the end, with the to-do script.",
           "default": false
         },
@@ -482,17 +755,33 @@
           "type": "string",
           "valueName": "<networkRange>,<networkRange>",
           "group": "Extras",
+          "section": "Tailscale",
           "description": "Shares these networks with your Tailscale devices. You approve them in the Tailscale admin console after the sign-in.",
           "default": "none",
           "requires": [
             "--tailscale"
           ],
-          "example": "192.168.1.0/24"
+          "example": "192.168.1.0/24",
+          "checks": [
+            {
+              "pattern": "^\\S+$",
+              "error": "Put only a comma between two ranges, with no space."
+            },
+            {
+              "pattern": "^[^,/]+/[^,/]+(,[^,/]+/[^,/]+)*$",
+              "error": "Each range needs a / with a number behind it. Put one comma between two ranges."
+            },
+            {
+              "pattern": "^(((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/([0-9]|[12][0-9]|3[0-2])|[0-9A-Fa-f:]*:[0-9A-Fa-f:]*/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))(,(((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/([0-9]|[12][0-9]|3[0-2])|[0-9A-Fa-f:]*:[0-9A-Fa-f:]*/([0-9]|[1-9][0-9]|1[01][0-9]|12[0-8])))*$",
+              "error": "A range is wrong. It has four numbers from 0 to 255, then a / and a number from 0 to 32."
+            }
+          ]
         },
         {
           "flag": "--tailscale-exit-node",
           "type": "boolean",
           "group": "Extras",
+          "section": "Tailscale",
           "description": "Offers the container as an exit node. You approve it in the Tailscale admin console after the sign-in.",
           "default": false,
           "requires": [
@@ -503,6 +792,7 @@
           "flag": "--tailscale-accept-routes",
           "type": "boolean",
           "group": "Extras",
+          "section": "Tailscale",
           "description": "The container uses networks that your other devices share.",
           "default": false,
           "requires": [
@@ -513,6 +803,7 @@
           "flag": "--docker",
           "type": "boolean",
           "group": "Extras",
+          "section": "Docker",
           "description": "Installs Docker. In an unprivileged container this also turns on keyctl.",
           "default": false
         },
@@ -520,6 +811,7 @@
           "flag": "--docker-without-sudo",
           "type": "boolean",
           "group": "Extras",
+          "section": "Docker",
           "description": "The user can run Docker without sudo. This is already on with --docker; the flag only skips the question.",
           "default": "on with --docker",
           "requires": [
@@ -534,6 +826,7 @@
           "flag": "--no-docker-without-sudo",
           "type": "boolean",
           "group": "Extras",
+          "section": "Docker",
           "description": "The user needs sudo to run Docker.",
           "default": false,
           "conflicts": [
@@ -544,6 +837,7 @@
           "flag": "--node",
           "type": "boolean",
           "group": "Extras",
+          "section": "Node.js",
           "description": "Installs Node.js for the user.",
           "default": false
         },
@@ -552,17 +846,28 @@
           "type": "string",
           "valueName": "<nodeVersion>",
           "group": "Extras",
-          "description": "The Node.js version. Needs --node, --pnpm or --pm2.",
+          "section": "Node.js",
+          "description": "The Node.js version. Needs --node.",
           "default": "the newest long-term version",
-          "example": "26"
+          "requires": [
+            "--node"
+          ],
+          "example": "26",
+          "checks": [
+            {
+              "pattern": "^(lts/(\\*|[a-z]+)|node|v?[0-9]+(\\.[0-9]+){0,2})$",
+              "error": "Use a number, or lts/* for the newest long-term version."
+            }
+          ]
         },
         {
           "flag": "--pnpm",
           "type": "boolean",
           "group": "Extras",
-          "description": "Also installs pnpm. This is already on with --node or --pm2.",
-          "default": "on with --node or --pm2",
-          "implies": [
+          "section": "Node.js",
+          "description": "Also installs pnpm. This is already on with --node.",
+          "default": "on with --node",
+          "requires": [
             "--node"
           ],
           "conflicts": [
@@ -573,6 +878,7 @@
           "flag": "--no-pnpm",
           "type": "boolean",
           "group": "Extras",
+          "section": "Node.js",
           "description": "Installs Node.js without pnpm.",
           "default": false,
           "conflicts": [
@@ -583,25 +889,20 @@
           "flag": "--pm2",
           "type": "boolean",
           "group": "Extras",
+          "section": "Node.js",
           "description": "Also installs PM2 and starts it at boot.",
           "default": false,
-          "implies": [
+          "requires": [
             "--node"
           ]
-        },
-        {
-          "flag": "--cloudflared",
-          "type": "boolean",
-          "group": "Extras",
-          "description": "Installs Cloudflared.",
-          "default": false
         },
         {
           "flag": "--git",
           "type": "boolean",
           "group": "Extras",
-          "description": "Installs the newest Git from the Git team, and sets it up for the user. Needs a name and email, from --github-user, the GPG key, or --git-name and --git-email. This is already on with any of those.",
-          "default": "on with --github-user, --git-name, --git-email or --git-add-private-gpg-key, or else off",
+          "section": "Git",
+          "description": "Installs the newest Git from the Git team, and sets it up for the user. Needs a name and email, from --github-user, the GPG key, or --git-name and --git-email. This is already on with --github-user.",
+          "default": "on with --github-user, or else off",
           "conflicts": [
             "--no-git"
           ]
@@ -610,33 +911,11 @@
           "flag": "--no-git",
           "type": "boolean",
           "group": "Extras",
+          "section": "Git",
           "description": "Leaves Git out, also when --github-user is there for its SSH keys.",
           "default": false,
           "conflicts": [
-            "--git",
-            "--git-name",
-            "--git-email",
-            "--git-add-private-gpg-key"
-          ]
-        },
-        {
-          "flag": "--zsh",
-          "type": "boolean",
-          "group": "Extras",
-          "description": "Installs zsh and makes it the user's default shell. This is already the default, unless you skip the shell-profile step, which it needs.",
-          "default": true,
-          "conflicts": [
-            "--no-zsh"
-          ]
-        },
-        {
-          "flag": "--no-zsh",
-          "type": "boolean",
-          "group": "Extras",
-          "description": "Keeps Bash as the user's shell.",
-          "default": false,
-          "conflicts": [
-            "--zsh"
+            "--git"
           ]
         },
         {
@@ -644,30 +923,52 @@
           "type": "string",
           "valueName": "<gitName>",
           "group": "Extras",
+          "section": "Git",
           "description": "The name on the user's commits, and the full name of the user's account if that can hold it. The default is the name on the GitHub profile of --github-user, or else the one of the GPG key. Without both, --git-email is needed too.",
-          "implies": [
+          "requires": [
             "--git"
           ],
-          "default": "the name of --github-user, or else of the GPG key, or else none"
+          "default": "the name of --github-user, or else of the GPG key, or else none",
+          "requiredWithout": [
+            "--github-user",
+            "--git-add-private-gpg-key"
+          ]
         },
         {
           "flag": "--git-email",
           "type": "string",
           "valueName": "<gitEmail>",
           "group": "Extras",
+          "section": "Git",
           "description": "The email on the user's commits. The default is the public email of the --github-user account, or its noreply address. A GPG key that does not have that email gives its own. Without both, --git-name is needed too.",
-          "implies": [
+          "requires": [
             "--git"
           ],
-          "default": "the email of --github-user, or the one of the GPG key when they differ, or else none"
+          "default": "the email of --github-user, or the one of the GPG key when they differ, or else none",
+          "requiredWithout": [
+            "--github-user",
+            "--git-add-private-gpg-key"
+          ],
+          "example": "you@example.com",
+          "checks": [
+            {
+              "pattern": "^\\S+$",
+              "error": "An email address has no spaces."
+            },
+            {
+              "pattern": "^[^@]+@[^@]+$",
+              "error": "It needs one @, with text before and after it."
+            }
+          ]
         },
         {
           "flag": "--git-add-private-gpg-key",
           "type": "string",
           "valueName": "<pathToPrivateGpgKey>",
           "group": "Extras",
+          "section": "Git",
           "description": "Copies the private GPG key in this file from the host to the user's keyring in the container, and signs every commit with it. A key with a password keeps it. The host needs GnuPG.",
-          "implies": [
+          "requires": [
             "--git"
           ],
           "default": "none",
@@ -678,8 +979,12 @@
           "flag": "--git-use-github-ssh",
           "type": "boolean",
           "group": "Extras",
+          "section": "Git",
           "description": "Git uses SSH for every GitHub address. The user then needs an SSH key that GitHub knows, for example from --add-private-ssh-key. Needs --git.",
           "default": "on with --git and --add-private-ssh-key, or else off",
+          "requires": [
+            "--git"
+          ],
           "conflicts": [
             "--no-git-use-github-ssh"
           ]
@@ -688,10 +993,41 @@
           "flag": "--no-git-use-github-ssh",
           "type": "boolean",
           "group": "Extras",
+          "section": "Git",
           "description": "Git uses each GitHub address as it is.",
           "default": false,
           "conflicts": [
             "--git-use-github-ssh"
+          ]
+        },
+        {
+          "flag": "--cloudflared",
+          "type": "boolean",
+          "group": "Extras",
+          "section": "More tools",
+          "description": "Installs Cloudflared.",
+          "default": false
+        },
+        {
+          "flag": "--zsh",
+          "type": "boolean",
+          "group": "Extras",
+          "section": "More tools",
+          "description": "Installs zsh and makes it the user's default shell. This is already the default, unless you skip the shell-profile step, which it needs.",
+          "default": true,
+          "conflicts": [
+            "--no-zsh"
+          ]
+        },
+        {
+          "flag": "--no-zsh",
+          "type": "boolean",
+          "group": "Extras",
+          "section": "More tools",
+          "description": "Keeps Bash as the user's shell.",
+          "default": false,
+          "conflicts": [
+            "--zsh"
           ]
         },
         {

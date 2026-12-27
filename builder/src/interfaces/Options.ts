@@ -20,7 +20,16 @@ export interface Script {
 	baseCommand: string;
 	commandTemplate: string;
 	notes?: string[];
+	needsOneOf?: OptionGroup[];
 	options: ScriptOption[];
+}
+
+/** Options of which the script needs at least one. */
+export interface OptionGroup {
+	flags: string[];
+	when?: string;
+	unless?: Record<string, string>;
+	reason: string;
 }
 
 export interface ScriptOption {
@@ -29,16 +38,20 @@ export interface ScriptOption {
 	valueName?: string;
 	description: string;
 	group?: string;
+	section?: string;
 	default?: string | number | boolean;
 	required?: boolean;
+	requiredWithout?: string[];
 	repeatable?: boolean;
 	choices?: string[];
-	pattern?: string;
+	checks?: { pattern: string; error: string }[];
 	min?: number;
 	max?: number;
 	example?: string;
 	requires?: string[];
-	implies?: string[];
+	disables?: Record<string, string[]>;
+	choiceRequires?: Record<string, string[]>;
+	mustInclude?: string;
 	conflicts?: string[];
 	warning?: string;
 }
