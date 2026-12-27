@@ -3,6 +3,8 @@ import type { OptionGroup, Picks, Script, ScriptOption } from "../interfaces/Opt
 /** The value of a picked on/off option. */
 export const SWITCHED_ON = "1";
 
+// The _ keeps it apart from the options in a link, as no flag has one.
+const INTERACTIVE_KEY = "_interactive";
 const PLAIN_VALUE = /^[A-Za-z0-9_./:@%+=,-]+$/;
 const WHOLE_NUMBER = /^(0|[1-9][0-9]*)$/;
 // A pasted control character can end the paste early and run what follows it.
@@ -202,7 +204,15 @@ export function picksToSearch(script: Script, picks: Picks): string {
 	for (const option of script.options) {
 		for (const value of filledValues(picks[option.flag])) searchParams.append(option.flag.replace(/^-+/, ""), value);
 	}
+	// Without any pick, the link would open in interactive mode again.
+	if (script.interactive && searchParams.size === 0) searchParams.set(INTERACTIVE_KEY, "off");
 	return searchParams.toString();
+}
+
+/** Whether a link opens in interactive mode: the script has one, and the link has no picks and does not turn it off. */
+export function isInteractiveSearch(script: Script, search: string): boolean {
+	if (!script.interactive || new URLSearchParams(search).get(INTERACTIVE_KEY) === "off") return false;
+	return Object.keys(picksFromSearch(script, search)).length === 0;
 }
 
 /** Reads the picks from a link. What the script does not know is left out. */

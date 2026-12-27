@@ -17,6 +17,8 @@ export interface Script {
 	url: string;
 	platforms: string[];
 	runAs: "root" | "user";
+	/** Whether the script asks questions when it runs without options. */
+	interactive?: boolean;
 	baseCommand: string;
 	commandTemplate: string;
 	notes?: string[];

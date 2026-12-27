@@ -1,7 +1,7 @@
 import CopyButton from "@builder/components/CopyButton";
 import FlagText from "@builder/components/FlagText";
 import Notice, { NoticeOptions } from "@builder/components/Notice";
-import { buildCommand, picksToSearch } from "@builder/helpers/command";
+import { buildCommand } from "@builder/helpers/command";
 import { getScriptPage } from "@builder/helpers/scripts";
 import type { OptionGroup, Picks, Script, ScriptFolder } from "@builder/interfaces/Options";
 import { Button, Card, Divider, TextLink } from "@febkosq8/arc";
@@ -12,6 +12,9 @@ interface CommandCardProps {
 	folder: ScriptFolder;
 	script: Script;
 	picks: Picks;
+	/** The part of the link after the ?. */
+	search: string;
+	isInteractive: boolean;
 	errors: Map<string, string>;
 	emptyRequiredFlags: string[];
 	emptyGroup: OptionGroup | undefined;
@@ -23,13 +26,14 @@ export default function CommandCard({
 	folder,
 	script,
 	picks,
+	search,
+	isInteractive,
 	errors,
 	emptyRequiredFlags,
 	emptyGroup,
 	canReset,
 	onReset,
 }: CommandCardProps) {
-	const search = picksToSearch(script, picks);
 	const page = `${window.location.href.split("#")[0]}#${getScriptPage(folder, script)}`;
 	const canCopy = errors.size === 0 && emptyRequiredFlags.length === 0 && !emptyGroup;
 	const riskyOptions = script.options.filter((option) => option.warning && option.flag in picks);
@@ -37,6 +41,7 @@ export default function CommandCard({
 	return (
 		<Card hoverable={false} role="region" aria-label="Command" className="flex flex-col gap-3">
 			<Card.Header className="text-xl!">Command</Card.Header>
+			{isInteractive && <p className="text-sm">The script asks for each setting it needs in the terminal.</p>}
 			{emptyRequiredFlags.length > 0 && (
 				<Notice variant="info" icon={FiAlertCircle} title="Fill in the required options first">
 					<NoticeOptions options={emptyRequiredFlags.map((flag) => ({ flag }))} />
@@ -71,9 +76,11 @@ export default function CommandCard({
 							variant="outline-primary"
 							disabled={!canCopy}
 						/>
-						<Button type="button" size="sm" variant="ghost" disabled={!canReset} onClick={onReset}>
-							Reset
-						</Button>
+						{!isInteractive && (
+							<Button type="button" size="sm" variant="ghost" disabled={!canReset} onClick={onReset}>
+								Reset
+							</Button>
+						)}
 					</>
 				)}
 			</div>

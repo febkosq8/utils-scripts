@@ -2,7 +2,7 @@
 
 ## What does this do?
 
-A website, [utils-scripts.febkosq8.me](https://utils-scripts.febkosq8.me), that builds the command to run a script from this repository. Pick a script, choose its options, and copy the command. It has no server, and it sends nothing anywhere.
+A website, [utils-scripts.febkosq8.me](https://utils-scripts.febkosq8.me), that builds the command to run a script from this repository. Pick a script and copy the command. A script that asks questions opens in interactive mode; switch that off to choose the options here. It has no server, and it sends nothing anywhere.
 
 It is made with [arc](https://github.com/febkosq8/arc), React and Tailwind CSS.
 

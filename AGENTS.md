@@ -78,6 +78,7 @@ Each script folder has an `options.json` that follows `options.schema.json` at t
 - List every script in the folder and every option its argument parser accepts, except `-h`/`--help`.
 - Update it in the same change whenever a script's options, defaults, run command or README wording change.
 - Keep `baseCommand` and `commandTemplate` the same as the README's run command; `{args}` is where the chosen options go.
+- Set `interactive` to `true` exactly when the README label of the script is **Interactive mode**. Leave it out for **Run**. The builder then opens with the plain command, and shows the options when the user switches interactive mode off.
 - Keep `url` on `raw.githubusercontent.com` and `main`. The builder only opens it for reading, and a release address would save the file instead of showing it.
 - When an option belongs to another one, give it `requires`, also when the script turns the other one on by itself. When a choice such as a skipped step makes options useless, list them in its `disables`. The builder then turns those fields off, with a tag that says what they need.
 - When an option is required only if nothing else gives its value, list those other flags in its `requiredWithout`.

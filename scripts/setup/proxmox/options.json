@@ -15,6 +15,7 @@
         "Proxmox"
       ],
       "runAs": "root",
+      "interactive": true,
       "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ubuntu-container.sh | sh -s --",
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ubuntu-container.sh | sh -s -- {args}",
       "notes": [

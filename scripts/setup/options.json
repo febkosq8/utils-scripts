@@ -15,6 +15,7 @@
         "Linux"
       ],
       "runAs": "root",
+      "interactive": true,
       "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/sync-machine.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/sync-machine.sh | sudo sh -s -- {args}",
       "notes": [
@@ -109,6 +110,7 @@
         "Linux"
       ],
       "runAs": "root",
+      "interactive": true,
       "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/base-system.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/base-system.sh | sudo sh -s -- {args}",
       "notes": [
@@ -181,6 +183,7 @@
         "Linux"
       ],
       "runAs": "root",
+      "interactive": true,
       "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/create-user.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/create-user.sh | sudo sh -s -- {args}",
       "notes": [
@@ -462,6 +465,7 @@
         "Linux"
       ],
       "runAs": "user",
+      "interactive": true,
       "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/git.sh | sh -s --",
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/git.sh | sh -s -- {args}",
       "notes": [
@@ -605,6 +609,7 @@
         "Linux"
       ],
       "runAs": "root",
+      "interactive": true,
       "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/tailscale.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/tailscale.sh | sudo sh -s -- {args}",
       "notes": [
@@ -706,6 +711,7 @@
         "Linux"
       ],
       "runAs": "root",
+      "interactive": true,
       "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/harden-ssh.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/harden-ssh.sh | sudo sh -s -- {args}",
       "notes": [
@@ -853,6 +859,7 @@
         "Linux"
       ],
       "runAs": "root",
+      "interactive": true,
       "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/firewall.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/firewall.sh | sudo sh -s -- {args}",
       "notes": [
@@ -951,6 +958,7 @@
         "Linux"
       ],
       "runAs": "root",
+      "interactive": true,
       "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/fail2ban.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/fail2ban.sh | sudo sh -s -- {args}",
       "notes": [
@@ -1063,6 +1071,7 @@
         "Linux"
       ],
       "runAs": "user",
+      "interactive": true,
       "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/shell-profile.sh | sh -s --",
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/shell-profile.sh | sh -s -- {args}",
       "notes": [
@@ -1135,6 +1144,7 @@
         "Linux"
       ],
       "runAs": "root",
+      "interactive": true,
       "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/docker.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/docker.sh | sudo sh -s -- {args}",
       "options": [
@@ -1195,6 +1205,7 @@
         "Linux"
       ],
       "runAs": "user",
+      "interactive": true,
       "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/node.sh | sh -s --",
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/node.sh | sh -s -- {args}",
       "notes": [
@@ -1382,6 +1393,7 @@
         "Linux"
       ],
       "runAs": "user",
+      "interactive": true,
       "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/vscode-tunnel.sh | sh -s --",
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/vscode-tunnel.sh | sh -s -- {args}",
       "notes": [
@@ -1439,6 +1451,7 @@
         "Linux"
       ],
       "runAs": "root",
+      "interactive": true,
       "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/remote-desktop.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/remote-desktop.sh | sudo sh -s -- {args}",
       "notes": [
@@ -1576,6 +1589,7 @@
         "Linux"
       ],
       "runAs": "root",
+      "interactive": true,
       "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/auto-updates.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/auto-updates.sh | sudo sh -s -- {args}",
       "notes": [
