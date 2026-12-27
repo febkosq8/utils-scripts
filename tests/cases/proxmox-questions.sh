@@ -8,7 +8,7 @@
 
 # These options answer every question about the container itself, so a run starts with the ones about the setup in it.
 container_options="--id 100 --hostname a --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512
-    --swap 0 --bridge vmbr0 --vlan 1 --ip dhcp --privileged --start-on-boot"
+    --swap 0 --bridge vmbr0 --vlan 1 --mac-address 02:00:00:00:00:10 --ip dhcp --privileged --start-on-boot"
 
 # Usage: join_answers ANSWER... Prints the answers the way answer_script wants them, with | between them.
 join_answers() {
@@ -49,7 +49,7 @@ folder_is_empty() {
 reset_system
 use_proxmox
 test_case "ask: container, status line below the questions"
-typed_answers=$(join_answers '' $'we\1b' $'\1\e[B\e[A\1' '' '' '' '' '' '' y '' 30 '' '' '' '' '' $'\1 \1 ' $'\x03')
+typed_answers=$(join_answers '' $'we\1b' $'\1\e[B\e[A\1' '' '' '' '' '' '' y '' 30 '' '' '' '' '' '' $'\1 \1 ' $'\x03')
 answer_script waiting ubuntu-container.sh "$typed_answers" $required_options --no-passwordless-sudo
 drawing_mark=$(printf '\002')
 status_line=" Stage 2 of 7: Questions ([0-9m ]*s) | Total [0-9m ]*s"
@@ -77,6 +77,9 @@ check waiting "the state file says that Ctrl-C stopped it" state_file_has "You s
 check waiting "no VLAN is the default" file_has "$test_folder/drawings" "==> Use a VLAN for the container? (y/N): "
 check waiting "after a yes, the VLAN tag cannot be empty" state_file_has "ERROR.*Give a VLAN tag from 1 to 4094\."
 check waiting "the typed VLAN tag is used" state_file_has "INFO.*VLAN of the container: 30$"
+check waiting "no MAC address of your own is the default" \
+    file_has "$test_folder/drawings" "==> Set your own MAC address for the container? With no, Proxmox makes one (y/N): "
+check waiting "the log says that Proxmox makes the MAC address" state_file_has "INFO.*MAC address of the container: Proxmox makes one$"
 check waiting "the only storage for the template is used, with a line that says so" \
     state_file_has "INFO.*Storage to download the Ubuntu template to: local. There is no other choice\."
 check waiting "that is no question" not shows "==> Storage to download the Ubuntu template to"
@@ -137,6 +140,7 @@ typed_answers=(
     badinput 4 '' ''                # CPU cores: wrong, then right. Memory, swap
     $'\e[B'                         # Network bridge: the second one
     '' '$' n '$' y ''               # VLAN: yes, back from its table, no, back from the address, yes, the first row
+    y '' 02-00-00-00-00-03 02-00-00-00-00-1a  # MAC address: yes, empty, the one of VM 203, then a free one
     192.168.1.9/24 192.168.1.9 ''   # Address. Gateway: the same address, then the default
     dawda '' ''                     # Privileged: wrong, then the default. Start on boot
     '' me                           # No GitHub profile, user
@@ -188,6 +192,15 @@ check all-typed "the table of bridges has the number of guests" \
 check all-typed "the table of bridges has the address" shows "^    vmbr1  *192.0.2.5/24  *4 guests$"
 check all-typed "the sources of public SSH keys are a table" shows "Source  *What it adds$"
 
+test_case "ask: container, own MAC address"
+check all-typed "after a yes, it cannot be empty" shows_times 1 "\[ERROR\].*Give a MAC address, such as 02:00:00:00:00:10\."
+check all-typed "one that a VM has is refused, with the name of that VM" \
+    shows_times 1 "\[ERROR\].*MAC address '02:00:00:00:00:03' is already used by VM '203' ('name2')\."
+check all-typed "the log has the typed one in the form of Proxmox" shows "INFO.*MAC address of the container: 02:00:00:00:00:1A$"
+check all-typed "the summary has it" shows "^  MAC address  *02:00:00:00:00:1A$"
+check all-typed "a line in the note says how to give the next container one" \
+    file_has "$runs/all-typed/note" "^This container has a MAC address of your choice\. Add <code>--mac-address</code> with another one"
+
 test_case "ask: container, one settings table per script"
 check all-typed "one list of the scripts, then a table for each ticked one with settings, and typed values right after their table" equals \
 "Scripts to run
@@ -225,7 +238,7 @@ test_case "ask: container, numbers and ticks used"
 check all-typed "the container has the typed host name, template and cores" \
     called_like "pct create 100 usb:vztmpl/ubuntu-24.04.*--hostname web .*--cores 4 .*--rootfs local:15 "
 check all-typed "the container has the chosen network" \
-    called_like "--net0 name=eth0,bridge=vmbr1,ip=192.168.1.9/24,gw=192.168.1.1,tag=50 --unprivileged 1"
+    called_like "--net0 name=eth0,bridge=vmbr1,ip=192.168.1.9/24,gw=192.168.1.1,tag=50,hwaddr=02:00:00:00:00:1A --unprivileged 1"
 check all-typed "only the ticked steps run, in order" equals \
 "base-system.sh create-user.sh latest-git.sh git.sh harden-ssh.sh fail2ban.sh shell-profile.sh docker.sh node.sh login-messages.sh \
 quiet-messages.sh auto-updates.sh" "$(grep -Eo "setup/[a-z0-9/-]+\.sh" "$runs/all-typed/calls" | sed 's#.*/##' | paste -sd ' ' -)"
@@ -237,7 +250,7 @@ check all-typed "no password is asked for during the setup" not called_like "-- 
 check all-typed "the password for me is left for the to-do list" shows "Ask you for a new password for 'me'\."
 
 test_case "note: every answer is in the command, and the time is the state file's"
-check all-typed "the command has exactly the options that match the answers, without the fixed address and its gateway" equals \
+check all-typed "the command has exactly the options of the answers, without the fixed address, gateway and MAC address" equals \
 "<--defaults> <--user> <me> <--hostname> <web> <--ubuntu> <24.04> <--template-storage> <usb> <--storage> <local> <--disk> <15> \
 <--cores> <4> <--memory> <2048> <--swap> <1024> <--bridge> <vmbr1> <--vlan> <50> <--start-on-boot> \
 <--add-file-public-ssh-keys> <$test_folder/hostkey.pub> <--no-passwordless-sudo> <--timezone> <Europe/London> <--ssh-port> <2222> \
@@ -443,8 +456,8 @@ check networks "no guess in a network of one address" shows "^192.0.2.6/32 30:.*
 test_case "ask: container, default gateway"
 answer_script going-back ubuntu-container.sh '192.0.2.6|192.0.2.6|192.0.2.7|$|$|192.0.2.38/28||||||n' $required_options --id 100 \
     --hostname a --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512 --swap 0 \
-    --bridge vmbr0 --vlan 30 --privileged --start-on-boot --passwordless-sudo --timezone Europe/London --skip harden-ssh \
-    --skip shell-profile --skip firewall --skip fail2ban --skip auto-updates
+    --bridge vmbr0 --vlan 30 --mac-address 02:00:00:00:00:10 --privileged --start-on-boot --passwordless-sudo \
+    --timezone Europe/London --skip harden-ssh --skip shell-profile --skip firewall --skip fail2ban --skip auto-updates
 check going-back "exit code 1 after the answer no" has_exit_code 1
 defaults_shown=$(grep -o "Gateway address \[[0-9.]*\]\|The gateway of host\|the first address is the default" \
     "$runs/going-back/output")
@@ -770,8 +783,8 @@ fake stty '
     "$STORE/tools/sleep" 0.2
     exec "$real_stty" "$settings_read"'
 given_options="--id 100 --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512 --swap 0 --vlan 1
-    --ip dhcp --privileged --start-on-boot --timezone Europe/London --skip shell-profile --skip firewall --skip fail2ban
-    --skip auto-updates"
+    --mac-address 02:00:00:00:00:10 --ip dhcp --privileged --start-on-boot --timezone Europe/London --skip shell-profile
+    --skip firewall --skip fail2ban --skip auto-updates"
 
 # Usage: results_of RUN. Prints the command in the note, all calls and the last summary.
 results_of() {
@@ -975,8 +988,8 @@ fake_disk_storages() {
 test_case "ask: container, storage for the template"
 fake_disk_storages 62914560
 answer_script needs-download ubuntu-container.sh $'\e[B||||||n' $required_options --id 100 --hostname a --ubuntu 24.10 --disk 8 --cores 1 \
-    --memory 512 --swap 0 --bridge vmbr0 --vlan 1 --ip dhcp --privileged --start-on-boot --passwordless-sudo \
-    --timezone Europe/London --skip harden-ssh --skip shell-profile --skip firewall --skip fail2ban --skip auto-updates
+    --memory 512 --swap 0 --bridge vmbr0 --vlan 1 --mac-address 02:00:00:00:00:10 --ip dhcp --privileged --start-on-boot \
+    --passwordless-sudo --timezone Europe/London --skip harden-ssh --skip shell-profile --skip firewall --skip fail2ban --skip auto-updates
 check needs-download "exit code 1 after the answer no" has_exit_code 1
 check needs-download "each row shows the free space with its part of the total" \
     shows "^  > local (default)  dir   50 GB / 100 GB (50%)$"
@@ -1026,7 +1039,8 @@ sed "/Create the container/q" "$runs/all-given/output" > "$test_folder/before-qu
 check all-given "the whole summary is shown before the question" file_has "$test_folder/before-question" "^  Extras "
 check all-given "a password login is in that summary" file_has "$test_folder/before-question" "^  Password login  *yes"
 check all-given "there is no other question" test "$(grep -c "): $" "$runs/all-given/output")" -le 1
-for answer_line in "Container ID: '100', from --id" "Disk size in GB: '8', from --disk" "Script firewall: 'no', from --skip" \
+for answer_line in "Container ID: '100', from --id" "Disk size in GB: '8', from --disk" \
+    "MAC address: '02:00:00:00:00:10', from --mac-address" "Script firewall: 'no', from --skip" \
     "Script git: 'yes', from --git-name" "Script node: 'yes', from --node" "SSH port: '22', from --ssh-port" \
     "X11 forwarding: 'no', from --ssh-block-forwarding" "Docker without sudo: 'yes', from --docker-without-sudo" \
     "Node.js version: '24', from --node-version" "Git email: 'a@b.c', from --git-email"; do

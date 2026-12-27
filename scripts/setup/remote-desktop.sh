@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.2'
+version='1.7.3'
 title='Remote desktop setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs xRDP, so a Linux desktop can be opened with Remote Desktop, and allows it on one network interface only.'
@@ -220,18 +220,22 @@ main() {
     # A separate session avoids clashes with a desktop that is already open on the screen.
     cat > "$work_dir/xsession" <<EOF
 #!/bin/sh
+# Written by remote-desktop.sh from $repo
+# Running it again for this user replaces this file.
 unset DBUS_SESSION_BUS_ADDRESS
 unset XDG_RUNTIME_DIR
 exec $session
 EOF
     # The user controls this folder, so all of this runs as the user. As root, a planted link could lead to any file.
     session_file="$(home_of "$user")/.xsession"
-    if [ -f "$session_file" ] && ! runuser -u "$user" -- cmp -s - "$session_file" <"$work_dir/xsession"; then
+    # Earlier versions wrote the same file without the comment.
+    if [ -f "$session_file" ] && ! runuser -u "$user" -- cmp -s - "$session_file" <"$work_dir/xsession" &&
+        ! sed '/^# /d' "$work_dir/xsession" | runuser -u "$user" -- cmp -s - "$session_file"; then
         backup="$session_file.$(state_stamp).bak"
         run runuser -u "$user" -- cp -p "$session_file" "$backup" </dev/null || fail "Could not save '$session_file' as '$backup' as user '$user'."
         warn "Old '$session_file' saved as '$backup'."
     elif [ -f "$session_file" ]; then
-        debug "'$session_file' has the right text already, so no copy of it is saved."
+        debug "'$session_file' has the right commands already, so no copy of it is saved."
     else
         debug "There is no '$session_file' yet, so no copy is saved."
     fi

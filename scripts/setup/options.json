@@ -615,7 +615,8 @@
       "notes": [
         "The script stops before changing anything if a user has no SSH key, or if a firewall on the system blocks the port. A key with an end date, or one that only runs a command, does not count. With --ssh-allow-password-login, a user with a password needs no key.",
         "It also stops, with the old settings in place, if other SSH settings would keep a user out or let in more users.",
-        "If SSH does not come back on the new port, or if you stop the script before that, it puts the old settings back.",
+        "If SSH does not come back on the new port, or if you stop the script before that, it puts the old settings back, also after a reset.",
+        "If lines in your /etc/ssh/sshd_config can clash with the new settings, the script shows them and asks if it should put the default file back.",
         "If your cloud provider has its own firewall, open the port there first. The script cannot see that one.",
         "Keep your session open and test from a new terminal.",
         "After you change the port, run Firewall and Fail2Ban again if you use them.",
@@ -637,7 +638,7 @@
           "type": "string",
           "valueName": "<userName>",
           "group": "SSH",
-          "description": "A user who may log in. Repeat it for more users.",
+          "description": "A user who may log in. Repeat the option for more users: --user <userName> --user <userName>.",
           "required": true,
           "repeatable": true,
           "example": "alex",
@@ -698,6 +699,14 @@
           "conflicts": [
             "--ssh-block-forwarding"
           ]
+        },
+        {
+          "flag": "--ssh-reset-config",
+          "type": "boolean",
+          "group": "SSH",
+          "description": "Puts the default /etc/ssh/sshd_config of the system back, and saves a dated copy of yours next to it. Not on Fedora and RHEL, as they keep no default file.",
+          "default": false,
+          "warning": "All lines you added to that file are gone, also a Match block or a ListenAddress."
         },
         {
           "flag": "--defaults",

@@ -56,7 +56,7 @@ Creates an Ubuntu container, starts it, and runs the [Linux setup](../README.md)
 
 Add `--defaults` to skip the questions and use the default for everything you leave out. This also happens when there is no terminal. The script then stops if `--user` is missing.
 
-The script also writes a note on the container's Summary page in Proxmox, with its host name as the title, the important details and a command to make another one like it, without a fixed address. While the setup runs, or if it stopped, the note says so.
+The script also writes a note on the container's Summary page in Proxmox, with its host name as the title, the important details and a command to make another one like it, without a fixed address and without a MAC address you chose. While the setup runs, or if it stopped, the note says so.
 
 At the start it reads from GitHub if the newest commit of these scripts passed its tests, and if they failed it asks if you want to go on, or stops when it cannot ask.
 
@@ -79,6 +79,7 @@ The script never changes a container that already exists. If the setup stops hal
 | `--swap <sizeInMb>` | Swap. Use `0` for none. | `1024` MB |
 | `--bridge <bridgeName>` | The network bridge. | `vmbr0`, or else the first one |
 | `--vlan <vlanTag>` | The VLAN tag. | `<none>` |
+| `--mac-address <macAddress>` | The MAC address of the network card, such as `02:00:00:00:00:10`. No other container or VM can have it. | Proxmox makes one |
 | `--ip dhcp` or `--ip <address>[/<bits>]` | The address, such as `192.168.1.50/24`. Without the bits, `/24` is used. | `dhcp` |
 | `--gateway <gatewayAddress>` | The gateway, for a fixed address. Required if no gateway is known for the network and the script cannot ask. | The one that another container or this host uses in the same network |
 | `--dns <dnsAddress>` | The DNS server, such as `1.1.1.1`. | Same as the host |

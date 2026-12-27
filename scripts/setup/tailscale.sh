@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.3'
+version='1.6.4'
 title='Tailscale setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Tailscale, signs in and turns on automatic updates. It can also share networks or act as an exit node.'
@@ -219,7 +219,12 @@ main() {
     if [ -n "$routes" ] || [ "$exit_node" -eq 1 ]; then
         debug "Forwarding before this: IPv4 $(quoted "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)"), IPv6 $(quoted "$(cat /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null)"). '1' is on."
         show_write /etc/sysctl.d/99-tailscale.conf
-        printf 'net.ipv4.ip_forward = 1\nnet.ipv6.conf.all.forwarding = 1\n' > /etc/sysctl.d/99-tailscale.conf
+        cat > /etc/sysctl.d/99-tailscale.conf <<EOF
+# Written by tailscale.sh from $repo
+# Running it again with shared networks or an exit node replaces this file.
+net.ipv4.ip_forward = 1
+net.ipv6.conf.all.forwarding = 1
+EOF
         run sysctl -p /etc/sysctl.d/99-tailscale.conf
         [ -z "$routes" ] || apply "--advertise-routes=$routes" "Shared networks: $routes"
         [ "$exit_node" -eq 0 ] || apply --advertise-exit-node=true "This device is offered as an exit node."

@@ -319,17 +319,28 @@ curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts
 curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh -s -- --ssh-port <sshPort> --user <userName>
 ```
 
+```sh
+# Let two users log in
+curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh -s -- --ssh-port <sshPort> --user <userName> --user <userName>
+```
+
+```sh
+# Put the default SSH settings file of the system back first
+curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh -s -- --ssh-port <sshPort> --user <userName> --ssh-reset-config
+```
+
 Moves SSH to your port, and turns off root logins and password logins, unless you allow them. Only the users you name can log in.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `--ssh-port <sshPort>` | The SSH port. | `<none>`, required |
-| `--user <userName>` | A user who may log in. Repeat it for more users. | `<none>`, required. The list starts with the user who ran `sudo` ticked, and the users of an earlier run |
+| `--user <userName>` | A user who may log in. Repeat the option for more users: `--user <userName> --user <userName>`. | `<none>`, required. The list starts with the user who ran `sudo` ticked, and the users of an earlier run or of a file that is reset |
 | `--ssh-allow-root-login` | Root can log in too, with an SSH key. With `--ssh-allow-password-login`, a password also works. | Off |
 | `--ssh-allow-password-login` | Users can log in with a password too. | Off |
 | `--ssh-max-login-tries <tryCount>` | How many login tries one connection gets, from 1 to 10. Each key your SSH program offers counts as a try, so raise it if you have many keys. | `3` |
 | `--ssh-block-forwarding` | Blocks tunnels, agent forwarding and X11 forwarding. VS Code Remote and ProxyJump through this server need forwarding, so they stop working. | Off |
 | `--ssh-allow-x11-forwarding` | Lets programs on this server show their windows on your own screen. Cannot be used with `--ssh-block-forwarding`. | Off |
+| `--ssh-reset-config` | Puts the default `/etc/ssh/sshd_config` of the system back, and saves a dated copy of yours next to it. Not on Fedora and RHEL, as they keep no default file. | Off. Asked if lines in your file can clash |
 
 > [!CAUTION]
 > With `--ssh-allow-password-login`, anyone who can reach the SSH port can try passwords.
@@ -338,11 +349,13 @@ Root logins and password logins are off by default, also when you run the script
 
 The script stops before changing anything if a user has no SSH key, or if a firewall on the system blocks the port. A key with an end date, or one that only runs a command, does not count. With `--ssh-allow-password-login`, a user with a password needs no key.
 
-It also stops, with the old settings in place, if other SSH settings would keep a user out or let in more users, and names the lines to look at. If SSH does not come back on the new port, or if you stop the script before that, it puts the old settings back.
+It also stops, with the old settings in place, if other SSH settings would keep a user out or let in more users, and names the lines to look at. If SSH does not come back on the new port, or if you stop the script before that, it puts the old settings back, also after a reset.
+
+If you changed `/etc/ssh/sshd_config` by hand, your lines can clash with the new settings. The script then shows them in a table and asks if it should put the default file back. A reset removes all of them, also a `Match` block or a `ListenAddress` that you want to keep. Files of others in `/etc/ssh/sshd_config.d` never change.
 
 After you change the port, run [Firewall](#firewall) and [Fail2Ban](#fail2ban) again if you use them.
 
-The settings are in `/etc/ssh/sshd_config.d/00-harden-ssh.conf`.
+The settings are in `/etc/ssh/sshd_config.d/00-harden-ssh.conf`. A reset is the only thing that changes `/etc/ssh/sshd_config`.
 
 ## Firewall
 

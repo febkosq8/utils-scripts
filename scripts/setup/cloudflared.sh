@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.4'
+version='1.4.5'
 title='Cloudflare Tunnel setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs cloudflared, the Cloudflare Tunnel program. It does not create or start a tunnel.'
@@ -100,8 +100,11 @@ main() {
         run curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg -o "$work_dir/key" || fail "Could not download the Cloudflare signing key."
         run install -D -m 644 "$work_dir/key" /usr/share/keyrings/cloudflare-main.gpg
         show_write /etc/apt/sources.list.d/cloudflared.list
-        echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' \
-            > /etc/apt/sources.list.d/cloudflared.list
+        cat > /etc/apt/sources.list.d/cloudflared.list <<EOF
+# Written by cloudflared.sh from $repo
+# Running it again replaces this file.
+deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main
+EOF
     elif command -v dnf >/dev/null 2>&1; then
         run curl -fsSL https://pkg.cloudflare.com/cloudflared.repo -o "$work_dir/repo" || fail "Could not download the Cloudflare package source."
         run install -m 644 "$work_dir/repo" /etc/yum.repos.d/cloudflared.repo

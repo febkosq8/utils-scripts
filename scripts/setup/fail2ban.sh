@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.2'
+version='1.7.3'
 title='Fail2ban setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Fail2Ban and bans addresses with too many failed SSH logins. By default for one hour, after three in ten minutes.'
@@ -176,7 +176,8 @@ main() {
     log "Fail2Ban will watch SSH on port '$ports'."
     show_write "$config_file"
     cat > "$config_file" <<EOF
-# Written by fail2ban.sh. Running it again replaces this file.
+# Written by fail2ban.sh from $repo
+# Running it again replaces this file.
 [sshd]
 enabled = true
 port = $ports

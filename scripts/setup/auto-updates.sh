@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.8.4'
+version='1.8.5'
 title='Automatic updates setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on daily automatic updates at 03:00, server time. The system restarts 20 minutes after the update, only when an update needs it.'
@@ -79,6 +79,8 @@ set_timer() {
     run mkdir -p "/etc/systemd/system/$1.d"
     show_write "/etc/systemd/system/$1.d/override.conf"
     cat > "/etc/systemd/system/$1.d/override.conf" <<EOF
+# Written by auto-updates.sh from $repo
+# Running it again replaces this file.
 [Timer]
 OnCalendar=
 OnCalendar=*-*-* $2
@@ -122,7 +124,8 @@ updates_apt() {
     # Automatic-Reboot-Time goes to the shutdown command as it is, after the updates are in.
     show_write /etc/apt/apt.conf.d/52auto-updates
     cat > /etc/apt/apt.conf.d/52auto-updates <<EOF
-// Written by auto-updates.sh. Running it again replaces this file.
+// Written by auto-updates.sh from $repo
+// Running it again replaces this file.
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 Unattended-Upgrade::$origins;
@@ -156,8 +159,8 @@ updates_dnf() {
     debug "Timer of dnf-automatic on this system: '$timer'. Restart when needed: $reboot."
 
     dnf_file=/etc/dnf/automatic.conf
-    dnf_first='# Written by auto-updates.sh. Running it again replaces this file.'
-    if [ -f "$dnf_file" ] && [ "$(head -n 1 "$dnf_file")" != "$dnf_first" ]; then
+    # Only the start of the line counts, as earlier versions wrote no address behind it.
+    if [ -f "$dnf_file" ] && ! head -n 1 "$dnf_file" | grep -q '^# Written by auto-updates\.sh'; then
         backup="$dnf_file.$(state_stamp).bak"
         run cp -p "$dnf_file" "$backup"
         warn "Old '$dnf_file' saved as '$backup'."
@@ -169,7 +172,8 @@ updates_dnf() {
     show_write "$dnf_file"
     # The timer already waits a random time. Without random_sleep = 0, dnf 4 adds up to 5 minutes to that.
     {
-        printf '%s\n[commands]\nupgrade_type = default\nrandom_sleep = 0\ndownload_updates = yes\napply_updates = yes\n' "$dnf_first"
+        printf '# Written by auto-updates.sh from %s\n# Running it again replaces this file.\n' "$repo"
+        printf '[commands]\nupgrade_type = default\nrandom_sleep = 0\ndownload_updates = yes\napply_updates = yes\n'
         [ "$reboot" = false ] || printf 'reboot = when-needed\nreboot_command = shutdown -r %s\n' "$reboot_when"
         printf '\n[emitters]\nemit_via = stdio\n'
     } > "$dnf_file"
@@ -187,7 +191,8 @@ updates_pacman() {
     [ "$reboot" = false ] || update="/bin/sh -c 'kernel=/usr/lib/modules/\$\$(uname -r)/kernel; had=0; [ ! -d \"\$\$kernel\" ] || had=1; $update || exit 1; [ \"\$\$had\" = 0 ] || [ -d \"\$\$kernel\" ] || shutdown -r $reboot_when'"
     show_write /etc/systemd/system/auto-updates.service
     cat > /etc/systemd/system/auto-updates.service <<EOF
-# Written by auto-updates.sh. Running it again replaces this file.
+# Written by auto-updates.sh from $repo
+# Running it again replaces this file.
 [Unit]
 Description=Install all updates
 Wants=network-online.target
@@ -199,7 +204,8 @@ ExecStart=$update
 EOF
     show_write /etc/systemd/system/auto-updates.timer
     cat > /etc/systemd/system/auto-updates.timer <<EOF
-# Written by auto-updates.sh. Running it again replaces this file.
+# Written by auto-updates.sh from $repo
+# Running it again replaces this file.
 [Unit]
 Description=Install all updates every day
 

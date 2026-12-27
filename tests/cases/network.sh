@@ -8,7 +8,29 @@
 
 ssh_settings="$test_folder/root/etc/ssh/sshd_config.d/00-harden-ssh.conf"
 main_ssh_settings="$test_folder/root/etc/ssh/sshd_config"
+default_ssh_settings="$test_folder/root/usr/share/openssh/sshd_config"
 fail2ban_settings="$test_folder/root/etc/fail2ban/jail.d/zz-sshd.local"
+
+# As on Debian and Ubuntu: the system keeps a copy of its default SSH settings file.
+keep_default_ssh_settings() {
+    mkdir -p "${default_ssh_settings%/*}"
+    cp "$main_ssh_settings" "$default_ssh_settings"
+}
+
+# Usage: check_row_notes RUN "TEXT" ROWS. ROWS has the line number and the note of every row that the table gets, with a space between
+# them. In the output of a full run a long path can wrap any cell, so look there only for the number and the first word of a setting.
+check_row_notes() {
+    run_function "$1" harden-ssh.sh 'find_default_config; config_rows | cut -f 1,3 | tr "\t" " "'
+    check "$1" "$2" equals "$3" "$(cat "$runs/$1/output")"
+}
+
+# Usage: write_old_ssh_settings LINE... A file that someone changed by hand: LINE comes first, and the Include last.
+write_old_ssh_settings() {
+    printf '%s\n' "$@" 'Banner /etc/issue.net' "HostKey $test_folder/hostkey" 'UsePAM yes' \
+        "Include $test_folder/root/etc/ssh/sshd_config.d/*.conf" > "$main_ssh_settings"
+    chmod 600 "$main_ssh_settings"
+    cp "$main_ssh_settings" "$test_folder/old-main-settings"
+}
 
 # Usage: has_settings FILE LINE... Every LINE is in FILE, exactly like that.
 has_settings() {
@@ -66,6 +88,11 @@ check one-user "a warning that ubuntu, who called sudo, loses the login" \
 check one-user "port 2222 and all 9 login limits are in the SSH settings file" has_settings "$ssh_settings" 'Port 2222' \
     'PermitRootLogin no' 'PermitEmptyPasswords no' 'PubkeyAuthentication yes' 'PasswordAuthentication no' \
     'KbdInteractiveAuthentication no' 'DisableForwarding no' 'X11Forwarding no' 'MaxAuthTries 3' 'AllowUsers me'
+check one-user "the file says where it comes from" \
+    file_has "$ssh_settings" "^# Written by harden-ssh.sh from https://github.com/febkosq8/utils-scripts$"
+check one-user "a comment above the users says how to add one" \
+    equals "# Only these users can log in. For more than one, put a space between the names: AllowUsers <userName> <userName>" \
+    "$(grep -B 1 "^AllowUsers" "$ssh_settings" | head -1)"
 check one-user "the real sshd finds no error in the settings" "$STORE/bin/sshd" -t
 check one-user "the SSH service restarts" called_like "restart ssh.service"
 check one-user "a warning to keep the session open" shows "\[WARN\].*Keep this session open"
@@ -317,15 +344,24 @@ run_script too-many-tries harden-ssh.sh --ssh-port 2222 --user me --ssh-max-logi
 check too-many-tries "exit code 1" has_exit_code 1
 check too-many-tries "an error that names the 11 tries" shows "ERROR.*Not a number of login tries: '11'\."
 check too-many-tries "the settings are as before" cmp "$ssh_settings" "$test_folder/old-settings"
+run_script users-with-space harden-ssh.sh --ssh-port 2222 --user "me ubuntu"
+check users-with-space "two names with a space: an error that says to repeat --user" \
+    shows "ERROR.*not 'me ubuntu'.*repeat it: --user <userName> --user <userName>"
+run_script users-with-comma harden-ssh.sh --ssh-port 2222 --user me,ubuntu
+check users-with-comma "two names with a comma: an error that says to repeat --user" \
+    shows "ERROR.*not 'me,ubuntu'.*repeat it: --user <userName> --user <userName>"
 run_function no-tries harden-ssh.sh 'check_tries 0'
 check no-tries "0 tries are refused too" shows "^Not a number of login tries: '0'\."
 
 #@ harden-ssh
 reset_system
+keep_default_ssh_settings
 
 test_case "ask: harden, bad port and tries asked again"
 answer_script typed harden-ssh.sh $'99999|2222|| \e[B |15|6||y'
 check typed "exit code 0" has_exit_code 0
+check typed "the default SSH settings file gets no table" not shows "^ *Line  *Setting"
+check typed "the state file says that no line can clash" state_file_has "DEBUG.*has no line of its own that can clash"
 check typed "an error for port 99999" shows "ERROR.*Not a valid port: '99999'\."
 check typed "an error for 15 tries" shows "ERROR.*Not a number of login tries: '15'\."
 check typed "the answers are in the SSH settings file" has_settings "$ssh_settings" 'Port 2222' 'AllowUsers me ubuntu' \
@@ -343,8 +379,9 @@ check only-enter "root has no key, so root login stays off" shows "Root login st
 check only-enter "root login is not asked" not shows "Let root log in"
 check only-enter "the only user with a key is not asked" shows "User 'me' may log in, as the only one"
 
-# The user who called sudo has no key, another file sets the port, and an option has the answer about forwarding.
-rm "$ssh_settings"
+# The user who called sudo has no key, another file sets the port, and an option has the answer about forwarding. Without a default
+# file, a reset is not asked.
+rm "$ssh_settings" "$default_ssh_settings"
 echo 'Port 2200' >> "$main_ssh_settings"
 SUDO_USER=ubuntu answer_script known-answers harden-ssh.sh '| |' --ssh-allow-x11-forwarding
 
@@ -372,6 +409,135 @@ answer_script name-with-dot harden-ssh.sh '|||'
 check name-with-dot "exit code 0" has_exit_code 0
 check name-with-dot "it is the only one offered" shows "User 'First.Last' may log in, as the only one"
 check name-with-dot "it may log in" file_has "$ssh_settings" "^AllowUsers First\.Last$"
+
+#@ harden-ssh
+reset_system
+keep_default_ssh_settings
+write_old_ssh_settings 'Port 2200' 'PermitRootLogin yes' 'PasswordAuthentication yes' 'MaxAuthTries 6' \
+    'AllowUsers me@192.0.2.5'
+limit_warning="WARN.*address limit in your AllowUsers line is not kept: 'me@192\.0\.2\.5'"
+
+test_case "old SSH settings file: with no, it stays and the clash is refused"
+answer_script keep-file harden-ssh.sh '|| |||'
+check_ssh_not_changed keep-file
+check keep-file "a line that can clash is in the table" shows "^2  *PermitRootLogin"
+check keep-file "the banner is in the table too" shows "^6  *Banner"
+check keep-file "the Include at the end is in the table" shows "^9  *Include"
+check_row_notes old-file-notes "the notes say what can clash, what is lost, and that the Include is not at the top" \
+    "$(printf '%s Can clash\n' 1 2 3 4 5)"$'\n6 Is lost with a reset\n9 Can clash, not at the top'
+check keep-file "the port of the file stays" shows "SSH stays on port '2200'"
+check keep-file "the error names the line and the option" \
+    shows "ERROR.*line '2' of '$main_ssh_settings'.*--ssh-reset-config"
+check keep-file "the file is as it was" cmp "$main_ssh_settings" "$test_folder/old-main-settings"
+check keep-file "there is no copy" not compgen -G "$main_ssh_settings.*.bak"
+check keep-file "no warning about the address limit" not shows "$limit_warning"
+
+test_case "old SSH settings file: with yes, the default one comes back"
+answer_script reset-file harden-ssh.sh 'y||||||'
+check reset-file "exit code 0" has_exit_code 0
+check reset-file "a warning that the address limit is not kept" shows "$limit_warning"
+check reset-file "the default file is back" cmp "$main_ssh_settings" "$default_ssh_settings"
+check reset-file "it has the mode of the old one" equals 0600 "$(file_mode "$main_ssh_settings")"
+check reset-file "the old one is saved" cmp "$main_ssh_settings".*.bak "$test_folder/old-main-settings"
+check reset-file "only root can read the copy" equals 0600 "$(file_mode "$main_ssh_settings".*.bak)"
+check reset-file "the port of now is the default" shows "SSH port to use. Enter keeps the one it uses now \[2200\]: "
+check reset-file "the old port and user are kept" has_settings "$ssh_settings" 'Port 2200' 'AllowUsers me' 'MaxAuthTries 3'
+check reset-file "the real sshd finds no error in the settings" "$STORE/bin/sshd" -t
+
+#@ harden-ssh
+reset_system
+keep_default_ssh_settings
+printf '%s\n' 'Port 2200' 'ListenAddress 192.0.2.1' "HostKey $test_folder/hostkey" 'Match User me' 'PubkeyAuthentication no' \
+    > "$main_ssh_settings"
+
+test_case "--ssh-reset-config: the default SSH settings file comes back without a question"
+check_row_notes no-include-notes "the notes say that the Match block can clash, the address is lost and the Include is missing" \
+    $'1 Can clash\n2 Is lost with a reset\n4 Can clash\n5 Can clash\n- Can clash, is missing'
+run_script no-option harden-ssh.sh --ssh-port 2222 --user me
+check_ssh_not_changed no-option
+check no-option "the error about the missing Include names the option" shows "ERROR.*does not include.*--ssh-reset-config"
+fake cp 'case $* in *.bak) echo part > "${@: -1}"; exit 1 ;; esac; exec "$STORE/tools/cp" "$@"'
+run_script copy-fails harden-ssh.sh --ssh-port 2222 --user me --ssh-reset-config
+check_ssh_not_changed copy-fails
+check copy-fails "an error that the copy could not be saved" shows "ERROR.*Could not save '$main_ssh_settings'"
+check copy-fails "no part of the copy is left" not compgen -G "$main_ssh_settings.*.bak"
+check copy-fails "sshd_config is as it was" file_has "$main_ssh_settings" "^Port 2200$"
+# The clock stands still, so the name of the copy is known. The cp that fails is still there.
+fake date 'case $* in *_UTC) echo 27-Dec-2026_17-00-00_UTC ;; *) exec "$STORE/tools/date" "$@" ;; esac'
+earlier_copy="$main_ssh_settings.27-Dec-2026_17-00-00_UTC.bak"
+echo mine > "$earlier_copy"
+run_script copy-exists harden-ssh.sh --ssh-port 2222 --user me --ssh-reset-config
+check_ssh_not_changed copy-exists
+check copy-exists "a file that was there before with the name of the copy stays" equals mine "$(cat "$earlier_copy")"
+rm "$earlier_copy" "$test_folder"/bin/{cp,date}
+run_script with-option harden-ssh.sh --ssh-port 2222 --user me --ssh-reset-config
+check with-option "exit code 0" has_exit_code 0
+check with-option "the address is in the table" shows "^2  *ListenAddress"
+check with-option "the Match block is in the table" shows "^4  *Match"
+check with-option "the missing Include is in the table" shows "^<none>  *Include"
+check with-option "the default file is back" cmp "$main_ssh_settings" "$default_ssh_settings"
+check with-option "the new port is set" file_has "$ssh_settings" "^Port 2222$"
+run_script default-already harden-ssh.sh --ssh-port 2222 --user me --ssh-reset-config
+check default-already "exit code 0" has_exit_code 0
+check default-already "a line that it is the default already" shows "is the default file of this system already"
+check default-already "there is still one copy" equals 1 "$(ls "$main_ssh_settings".*.bak | grep -c .)"
+
+#@ harden-ssh
+reset_system
+keep_default_ssh_settings
+run_script first harden-ssh.sh --ssh-port 2222 --user ubuntu
+chmod 640 "$ssh_settings"
+cp "$ssh_settings" "$test_folder/old-settings"
+write_old_ssh_settings 'PermitRootLogin yes' 'AllowUsers ubuntu me@192.0.2.5'
+
+# Usage: check_both_files_back RUN.
+check_both_files_back() {
+    check "$1" "the output says the old settings are back" shows "old settings are back"
+    check "$1" "sshd_config is as it was before" cmp "$main_ssh_settings" "$test_folder/old-main-settings"
+    check "$1" "sshd_config has its old mode" equals 0600 "$(file_mode "$main_ssh_settings")"
+    check "$1" "the file of the script is as it was before" cmp "$ssh_settings" "$test_folder/old-settings"
+    check "$1" "the file of the script has its old mode" equals 0640 "$(file_mode "$ssh_settings")"
+}
+
+test_case "a failure after the reset brings both SSH settings files back"
+touch "$test_folder/flag.ssh-port-closed"
+run_script reset-closed-port harden-ssh.sh --ssh-port 3333 --user me --ssh-reset-config
+check reset-closed-port "exit code 1" has_exit_code 1
+check reset-closed-port "with --user too, a warning names only the entry with an address" \
+    shows "WARN.*address limit in your AllowUsers line is not kept: 'me@192\.0\.2\.5'"
+check reset-closed-port "SSH restarts with the new settings, and again with the old ones" \
+    equals 2 "$(grep -c "restart ssh.service" "$runs/reset-closed-port/calls")"
+check_both_files_back reset-closed-port
+fake sleep 'kill -INT "$PPID"'
+answer_script reset-stopped harden-ssh.sh '|||' --ssh-port 3333 --user me --ssh-reset-config
+check reset-stopped "exit code 130" has_exit_code 130
+check_both_files_back reset-stopped
+echo 'PasswordAuthentication yes' > "$test_folder/root/etc/ssh/sshd_config.d/00-first.conf"
+run_script reset-refused harden-ssh.sh --ssh-port 3333 --user me --ssh-reset-config
+check reset-refused "exit code 1" has_exit_code 1
+check reset-refused "the error names the line of the other file" shows "ERROR.*line '1' of '.*/00-first.conf'"
+check reset-refused "it does not suggest a reset" not shows "ERROR.*--ssh-reset-config"
+check_both_files_back reset-refused
+
+#@ harden-ssh
+reset_system
+write_old_ssh_settings 'MaxAuthTries 6' 'AllowUsers me'
+
+test_case "old SSH settings file on a system without a default one"
+answer_script no-default-file harden-ssh.sh '2222|| |||'
+check_ssh_not_changed no-default-file
+check no-default-file "a line that can clash is in the table" shows "^1  *MaxAuthTries"
+check no-default-file "the banner is in the table too" shows "^3  *Banner"
+check_row_notes no-default-notes "the notes say what can clash and what can stay" \
+    $'1 Can clash\n2 Can clash\n3 Can stay\n4 Can stay\n5 Can stay\n6 Can clash, not at the top'
+check no-default-file "a warning with the lines to remove and the one to move" \
+    shows "WARN.*Remove these lines by hand: '1', '2'\. Move line '6' to the top"
+check no-default-file "a reset is not asked" not shows "back first?"
+check no-default-file "the error does not name the option" not shows "--ssh-reset-config"
+run_script no-default-option harden-ssh.sh --ssh-port 2222 --user me --ssh-reset-config
+check_ssh_not_changed no-default-option
+check no-default-option "an error that the system has no default file" shows "ERROR.*keeps no default '$main_ssh_settings'"
+check no-default-option "the file is as it was" cmp "$main_ssh_settings" "$test_folder/old-main-settings"
 
 #@ harden-ssh firewall ubuntu-container
 # That a run alone shows the warning is in the cases "harden works" and "firewall default".
@@ -867,6 +1033,8 @@ run_script default fail2ban.sh
 check default "exit code 0" has_exit_code 0
 check default "all 8 settings are in the file" has_settings "$fail2ban_settings" 'enabled = true' 'port = 22' 'backend = systemd' \
     'ignoreip = 127.0.0.1/8 ::1 100.64.0.0/10' 'bantime = 1h' 'findtime = 10m' 'maxretry = 3' 'banaction = nftables-multiport'
+check default "the file says where it comes from" \
+    file_has "$fail2ban_settings" "^# Written by fail2ban.sh from https://github.com/febkosq8/utils-scripts$"
 check default "Fail2Ban starts at boot" called "systemctl enable --quiet fail2ban"
 check default "Fail2Ban starts now" called "systemctl restart fail2ban"
 
@@ -950,7 +1118,10 @@ run_script sign-in tailscale.sh --tailscale-routes 10.0.0.0/24,fd00::/64 --tails
 check sign-in "exit code 0" has_exit_code 0
 check sign-in "both routes are set after the sign-in" \
     called_before "tailscale up" "tailscale set --advertise-routes=10.0.0.0/24,fd00::/64"
-check sign-in "the settings file for forwarding is not empty" test -s "$test_folder/root/etc/sysctl.d/99-tailscale.conf"
+check sign-in "the file for forwarding says where it comes from, and turns on both kinds" \
+    has_settings "$test_folder/root/etc/sysctl.d/99-tailscale.conf" \
+    '# Written by tailscale.sh from https://github.com/febkosq8/utils-scripts' \
+    'net.ipv4.ip_forward = 1' 'net.ipv6.conf.all.forwarding = 1'
 check sign-in "the output says to run firewall.sh" shows "Run firewall.sh next"
 
 test_case "tailscale --tailscale-sign-in-later"
@@ -1007,6 +1178,9 @@ test_case "cloudflared"
 mkdir -p "$test_folder/root/usr/share/keyrings" "$test_folder/root/etc/apt/sources.list.d"
 run_script default cloudflared.sh
 check default "exit code 0" has_exit_code 0
+check default "the package source says where it comes from" \
+    file_has "$test_folder/root/etc/apt/sources.list.d/cloudflared.list" \
+    "^# Written by cloudflared.sh from https://github.com/febkosq8/utils-scripts$"
 
 #@ remote-desktop
 # An earlier run opened the port on eth9, and the user has a session file.
@@ -1034,6 +1208,15 @@ check on-eth0 "it starts Xfce" file_has "$session_file" "exec xfce4-session"
 check on-eth0 "it has mode 0755" equals 0755 "$(file_mode "$session_file")"
 check on-eth0 "the old one is kept" equals mine "$(cat "$session_file".*.bak)"
 check on-eth0 "root itself touches neither" not test -s "$test_folder/root-writes"
+check on-eth0 "it says where it comes from" \
+    file_has "$session_file" "^# Written by remote-desktop.sh from https://github.com/febkosq8/utils-scripts$"
+
+test_case "rdp: a session file of an earlier version gets no copy"
+printf '%s\n' '#!/bin/sh' 'unset DBUS_SESSION_BUS_ADDRESS' 'unset XDG_RUNTIME_DIR' 'exec xfce4-session' > "$session_file"
+run_script earlier-version remote-desktop.sh --user me --remote-desktop-session xfce --remote-desktop-interface eth0
+check earlier-version "exit code 0" has_exit_code 0
+check earlier-version "the only copy is the one of before" equals mine "$(cat "$session_file".*.bak)"
+check earlier-version "the file has the comment now" file_has "$session_file" "^# Written by remote-desktop.sh from "
 
 #@ remote-desktop
 use_system arch pacman

@@ -1,5 +1,7 @@
 #!/bin/sh
-# Shows a short system summary at SSH login. login-messages.sh installs this file as /etc/ssh/sshrc.
+# Written by login-messages.sh from https://github.com/febkosq8/utils-scripts
+# Running it again replaces this file.
+# Shows a short system summary at SSH login, as /etc/ssh/sshrc.
 # Run it again at any time with: LOGIN_SUMMARY_FORCE=1 sh /etc/ssh/sshrc
 
 # With this file in place, sshd leaves the X11 key to it, as "man sshd" says. Without this step X11 forwarding fails.

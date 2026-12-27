@@ -710,6 +710,8 @@ check odd-names "exactly the options of this run" equals "<--defaults>
 <--no-git-use-github-ssh>
 <--state-dir> <$test_folder/state <&s>" \
     "$(note_options odd-names | awk 'NR > 1 { printf "%s", (/^<--/ ? "\n" : " ") } { printf "%s", $0 }')"
+check odd-names "without the option, the container gets no MAC address from the script" not called_like "hwaddr="
+check odd-names "without the option, the summary says that Proxmox makes the MAC address" shows "^  MAC address  *Proxmox makes one$"
 
 test_case "container: a key file from Windows"
 check odd-names "the container gets the clean key" cmp "$test_folder/hostkey.pub" "$test_folder/container-keys"
@@ -744,6 +746,7 @@ check_refused() {
 }
 check_refused without-docker "--docker-without-sudo needs Docker" --docker-without-sudo
 check_refused bad-dns-server "Not a valid DNS server: 'abc'" --dns abc
+check_refused group-mac-address "MAC address '03:00:00:00:00:10' is for a group of devices" --mac-address 03:00:00:00:00:10
 check_refused time-and-minutes "cannot be used together" --auto-updates-reboot-at 04:30 --auto-updates-reboot-after 30
 check_refused minutes-and-none "cannot be used together" --auto-updates-reboot-after 30 --auto-updates-no-reboot
 check_refused time-and-none "cannot be used together" --auto-updates-reboot-at 04:30 --auto-updates-no-reboot
@@ -791,3 +794,39 @@ check bad-values "a user name of the system" shows "^The system itself uses the 
 check bad-values "a time zone that is not in the list" shows "Etc/Other"
 check bad-values "the zone of the host is fine without being in the list" not shows "Etc/Host"
 check bad-values "root logins when root gets no key" shows "^With --ssh-allow-root-login, root needs an SSH key"
+
+test_case "container MAC address: refused values"
+run_function mac-values ubuntu-container.sh '
+    for mac_address in 02:00:00:00:00 02:00:00:00:00:0g 020000000010 00-00-00-00-00-00 0b:00:00:00:00:10 0a-00-00-00-00-1f; do
+        echo "$mac_address: $(check_mac_address "$mac_address")"
+    done
+    echo "stored: $(mac_form 0a-00-00-00-00-1f)"'
+check mac-values "five pairs" shows "^02:00:00:00:00: Not a MAC address: '02:00:00:00:00'\. Use six pairs"
+check mac-values "a letter after F" shows "^02:00:00:00:00:0g: Not a MAC address: "
+check mac-values "nothing between the pairs" shows "^020000000010: Not a MAC address: "
+check mac-values "only zeros" shows "^00-00-00-00-00-00: .* has only zeros"
+check mac-values "one for a group of devices" shows "^0b:00:00:00:00:10: .* is for a group of devices"
+check mac-values "small letters with hyphens are fine" shows "^0a-00-00-00-00-1f: $"
+check mac-values "that one becomes the form of Proxmox" shows "^stored: 0A:00:00:00:00:1F$"
+
+test_case "container MAC address: one that another guest has"
+guest_folder=$test_folder/root/etc/pve
+mkdir -p "$guest_folder/lxc" "$guest_folder/nodes/other-host/qemu-server"
+cat > "$guest_folder/lxc/105.conf" <<'EOF'
+hostname: web
+net0: name=eth0,bridge=vmbr0,hwaddr=02:00:00:00:00:21,ip=dhcp
+[snapshot]
+net0: name=eth0,bridge=vmbr0,hwaddr=02:00:00:00:00:22,ip=dhcp
+EOF
+cat > "$guest_folder/nodes/other-host/qemu-server/206.conf" <<'EOF'
+net1: e1000=02:00:00:00:00:2A,bridge=vmbr0
+EOF
+check_refused used-mac-address "MAC address '02:00:00:00:00:21' is already used by container '105' ('web')\." \
+    --mac-address 02:00:00:00:00:21
+run_function used-by ubuntu-container.sh '
+    for mac_address in 02:00:00:00:00:22 02-00-00-00-00-2a; do
+        echo "$mac_address: $(check_mac_address "$mac_address")"
+    done'
+check used-by "one that is only in a snapshot is free" shows "^02:00:00:00:00:22: $"
+check used-by "a VM on another host of the cluster counts, also with small letters and hyphens" \
+    shows "^02-00-00-00-00-2a: .*'02:00:00:00:00:2A' is already used by VM '206' on host 'other-host'\."

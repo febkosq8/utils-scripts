@@ -20,7 +20,7 @@
       "notes": [
         "Run it as root on the Proxmox host.",
         "Before creating anything, it shows every setting and asks you to confirm.",
-        "It writes a note on the container's Summary page in Proxmox, with its host name as the title, the important details and a command to make another one like it, without a fixed address. While the setup runs, or if it stopped, the note says so.",
+        "It writes a note on the container's Summary page in Proxmox, with its host name as the title, the important details and a command to make another one like it, without a fixed address and without a MAC address you chose. While the setup runs, or if it stopped, the note says so.",
         "First you tick the scripts to run. Then each of them that has something to set shows one table of settings. A setting from the command line is not asked again.",
         "At the end it updates every package in the container, and restarts the container if that needs it.",
         "It never changes a container that already exists.",
@@ -210,6 +210,30 @@
           "default": "none",
           "min": 1,
           "max": 4094
+        },
+        {
+          "flag": "--mac-address",
+          "type": "string",
+          "valueName": "<macAddress>",
+          "group": "Container",
+          "section": "Network",
+          "description": "The MAC address of the network card. No other container or VM can have it.",
+          "default": "Proxmox makes one",
+          "example": "02:00:00:00:00:10",
+          "checks": [
+            {
+              "pattern": "^[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}$",
+              "error": "Use six pairs of the digits 0-9 and A-F, with : or - between them."
+            },
+            {
+              "pattern": "^.[^13579BDFbdf]",
+              "error": "This one is for a group of devices. The second digit must be 0, 2, 4, 6, 8, A, C or E."
+            },
+            {
+              "pattern": "[1-9A-Fa-f]",
+              "error": "It cannot be all zeros."
+            }
+          ]
         },
         {
           "flag": "--ip",

@@ -1,15 +1,15 @@
 #!/bin/sh
 # Moves SSH to a chosen port and lets only chosen users log in, by default only with a key. Undoes itself if SSH does not come back.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh -s -- --ssh-port <sshPort> --user <userName> [--user <userName>] [--ssh-allow-root-login] [--ssh-allow-password-login] [--ssh-max-login-tries <tryCount>] [--ssh-block-forwarding | --ssh-allow-x11-forwarding] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh -s -- --ssh-port <sshPort> --user <userName> [--user <userName> ...] [--ssh-allow-root-login] [--ssh-allow-password-login] [--ssh-max-login-tries <tryCount>] [--ssh-block-forwarding | --ssh-allow-x11-forwarding] [--ssh-reset-config] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.0'
+version='1.8.0'
 title='SSH hardening'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Moves SSH to a chosen port and lets only chosen users log in, by default only with a key. Undoes itself if SSH does not come back.'
-usage='harden-ssh.sh --ssh-port <sshPort> --user <userName> [--user <userName>] [--ssh-allow-root-login] [--ssh-allow-password-login] [--ssh-max-login-tries <tryCount>] [--ssh-block-forwarding | --ssh-allow-x11-forwarding] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
+usage='harden-ssh.sh --ssh-port <sshPort> --user <userName> [--user <userName> ...] [--ssh-allow-root-login] [--ssh-allow-password-login] [--ssh-max-login-tries <tryCount>] [--ssh-block-forwarding | --ssh-allow-x11-forwarding] [--ssh-reset-config] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 main_config=/etc/ssh/sshd_config
 config_dir=/etc/ssh/sshd_config.d
@@ -17,6 +17,16 @@ config_dir=/etc/ssh/sshd_config.d
 config_file="$config_dir/00-harden-ssh.conf"
 # sshd reads signs such as * ? ! @ in AllowUsers as a pattern, so a name with one of those is refused. A number could be a user ID.
 name_pattern='^([0-9.][0-9.-]*)?[A-Za-z_][A-Za-z0-9_.$-]*$'
+# A line of $main_config with one of these can clash, in lower case: what this script writes, what check_login looks at, and what can
+# bring in any setting. challengeresponseauthentication is the old name of kbdinteractiveauthentication.
+clash_names="port permitrootlogin permitemptypasswords pubkeyauthentication passwordauthentication kbdinteractiveauthentication \
+challengeresponseauthentication disableforwarding x11forwarding maxauthtries allowusers \
+denyusers allowgroups denygroups authenticationmethods authorizedkeysfile match include"
+# The $main_config that came with this system, see find_default_config. Empty when there is none.
+default_config=
+# 1 when this run puts that one back, see plan_reset. The old one is then saved as $backup.
+reset_config=0
+backup=
 # What to put back when this ends too early, see undo_settings.
 undo=
 
@@ -121,21 +131,145 @@ allow_port_in_selinux() {
     fi
 }
 
-restore() {
-    if [ -s "$work_dir/previous.conf" ]; then
-        debug "Going back to the settings file from before this run."
-        run cp "$work_dir/previous.conf" "$config_file"
-    else
-        debug "There was no settings file before this run, so the new one is removed."
-        run rm -f "$config_file"
-    fi
+# Usage: reads_config_dir FILE. Succeeds when FILE includes the files in $config_dir.
+reads_config_dir() {
+    grep -Eiq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$1"
 }
 
-# Puts back what $undo names: file for the settings file, restart to restart SSH with it too. Sets $undo_text to what came of it.
+# Debian and Ubuntu keep the default file in the first place, and Arch in the second. Fedora and RHEL keep none.
+# One that does not include $config_dir is of no use, as SSH would then ignore the new settings.
+find_default_config() {
+    for file in /usr/share/openssh/sshd_config /usr/share/factory/etc/ssh/sshd_config; do
+        [ -f "$file" ] && reads_config_dir "$file" || continue
+        default_config=$file
+        break
+    done
+    debug "Default '$main_config' of this system: $(quoted "$default_config")."
+}
+
+# Prints a row for each line of $main_config that the default file does not have: the line number, the setting and a note, with tabs
+# between them. The note starts with "Can clash" when the line can get in the way. The Include of $config_dir has a row when it is
+# missing, or when a setting comes before it, as sshd keeps the first value it reads.
+config_rows() {
+    awk -v OFS='\t' -v default_file="${default_config:-/dev/null}" -v clash_names="$clash_names" -v include="Include $config_dir/*.conf" '
+        BEGIN {
+            count = split(clash_names, list, " ")
+            for (i = 1; i <= count; i++) clashes[list[i]] = 1
+            harmless = "Is lost with a reset"
+            # Fedora and RHEL have no default file to compare with, and this line in the one they use.
+            if (default_file == "/dev/null") { harmless = "Can stay"; is_default["authorizedkeysfile .ssh/authorized_keys"] = 1 }
+        }
+        { gsub(/[ \t\r]+/, " "); gsub(/^ | $/, "") }
+        $0 == "" || /^#/ { next }
+        {
+            name = value = $0
+            sub(/[ =].*/, "", name)
+            name = tolower(name)
+            sub(/^[^ =]*[ =]*/, "", value)
+            setting = name " " value
+        }
+        FILENAME == default_file { is_default[setting] = 1; next }
+        { settings++ }
+        index(setting, "include " substr(include, 9)) == 1 {
+            if (!included && settings > 1) print FNR, $0, "Can clash, not at the top"
+            included = 1
+            next
+        }
+        !(setting in is_default) { print FNR, $0, (name in clashes ? "Can clash" : harmless) }
+        END { if (!included) print "-", include, "Can clash, is missing" }' "${default_config:-/dev/null}" "$main_config"
+}
+
+# Usage: show_config_rows ROWS. Shows the rows of config_rows as a table.
+show_config_rows() {
+    if [ -n "$default_config" ]; then
+        log "These lines of '$main_config' are not in the default file of this system:"
+    else
+        log "These lines of '$main_config' are your own settings, or can clash with the ones of this script:"
+    fi
+    table_rows 'Line|Setting|Note' "$1"
+    list_head=$table_head tick_entries=$table_body tick_side=0
+    tick_look
+    gap
+    table_fit 0 | sed "s/^#\(.*\)/$color_bold$color_magenta\1$color_off/; s/^[=+]//"
+    line_before='' file_gap=''
+    gap
+}
+
+# Usage: reset_hint LINE_NUMBER. Prints a sentence about --ssh-reset-config when a reset takes this line of $main_config away, or the
+# reason that it counts. Also for - as the number, when the Include is missing.
+reset_hint() {
+    [ -n "$default_config" ] || return 0
+    config_rows | awk -F '\t' -v line_number="$1" '
+        $3 ~ /^Can clash/ && ($1 == line_number || $3 ~ /not at the top/) { found = 1 }
+        END { exit !found }' || return 0
+    printf " Or run this again with --ssh-reset-config, which puts the default '%s' of this system back and saves a copy of yours." "$main_config"
+}
+
+# Looks for lines of $main_config that can clash, and sets $reset_config to 1 when the default file must come back. It changes nothing.
+plan_reset() {
+    rows=$(config_rows)
+    clash_rows=$(printf '%s\n' "$rows" | awk -F '\t' '$3 ~ /^Can clash/')
+    if [ "$reset_given" -eq 1 ]; then
+        if cmp -s "$default_config" "$main_config"; then
+            log "'$main_config' is the default file of this system already, so there is nothing to reset."
+            return 0
+        fi
+    elif [ -z "$clash_rows" ]; then
+        debug "'$main_config' has no line of its own that can clash."
+        return 0
+    elif ! can_ask; then
+        debug "Lines of '$main_config' that can clash: $(quoted "$clash_rows"). They stay, as this run asks nothing and has no --ssh-reset-config."
+        return 0
+    fi
+    [ -z "$rows" ] || show_config_rows "$rows"
+    if [ -z "$default_config" ]; then
+        by_hand=$(printf '%s\n' "$clash_rows" | awk -F '\t' '
+            $3 ~ /not at the top/ { move = " Move line \047" $1 "\047 to the top of the file."; next }
+            { lines = lines (lines == "" ? "" : ", ") "\047" $1 "\047" }
+            END { print (lines == "" ? "" : " Remove these lines by hand: " lines ".") move }')
+        warn "This system keeps no default '$main_config', so this script cannot put it back. If it stops because of the lines above, change them and run it again.$by_hand"
+        return 0
+    fi
+    # The name is in the question, so it is made here.
+    backup="$main_config.$(state_stamp).bak"
+    if [ "$reset_given" -eq 1 ]; then
+        reset_config=1
+        from_flag "Put the default '$main_config' back" --ssh-reset-config yes
+    else
+        ask_yes "Put the default '$main_config' of this system back first? All lines above are then gone, and your file is saved as '$backup'" n
+        reset_config=$answer
+    fi
+    [ "$reset_config" -eq 1 ] || return 0
+    address_limits=$(allow_entries_in "$main_config" | awk '/@/')
+    [ -z "$address_limits" ] ||
+        warn "The address limit in your AllowUsers line is not kept: $(quoted "$address_limits"). Users who may log in can then do so from every address."
+}
+
+# Puts back both files, also when one of them fails. With -p they get their old owner and mode too.
+restore() {
+    restore_failed=0
+    if [ "$reset_config" -eq 1 ]; then
+        debug "Going back to the '$main_config' from before this run."
+        run cp -p "$work_dir/previous-main.conf" "$main_config" || restore_failed=1
+    fi
+    if [ -s "$work_dir/previous.conf" ]; then
+        debug "Going back to the settings file from before this run."
+        run cp -p "$work_dir/previous.conf" "$config_file" || restore_failed=1
+    else
+        debug "There was no settings file before this run, so the new one is removed."
+        run rm -f "$config_file" || restore_failed=1
+    fi
+    return "$restore_failed"
+}
+
+# Puts back what $undo names: file for the settings files, restart to restart SSH with them too. Sets $undo_text to what came of it.
 # A signal can stop this halfway. $undo is empty only at the end, so on_exit then does it again.
 undo_settings() {
     undo_text="The old settings are back."
-    restore || undo_text="The old settings could not be put back. Look at '$config_file'."
+    restore || {
+        undo_text="The old settings could not be put back. Look at '$config_file'."
+        [ "$reset_config" -eq 0 ] || undo_text="$undo_text Look at '$main_config' too. Your old one is saved as '$backup'."
+    }
     [ "$undo" != restart ] || restart_ssh || undo_text="$undo_text SSH did not restart. Look at: systemctl status $service"
     undo=
 }
@@ -175,13 +309,15 @@ setting_list() {
 # Usage: refuse_setting NAME TEXT. Stops because of the setting NAME, and says where other files have it.
 refuse_setting() {
     places=
+    hint=
     for file in "$main_config" "$config_dir"/*.conf; do
         [ -f "$file" ] && [ "$file" != "$config_file" ] || continue
         for line_number in $(awk -v name="$1" '{ sub(/^[ \t]+/, ""); split($0, word, /[ \t=]+/) } tolower(word[1]) == name { print NR }' "$file"); do
             places="$places${places:+, }line '$line_number' of '$file'"
+            [ "$file" != "$main_config" ] || [ -n "$hint" ] || hint=$(reset_hint "$line_number")
         done
     done
-    undo_fail "$2${places:+ Look at $places.}"
+    undo_fail "$2${places:+ Look at $places.}$hint"
 }
 
 # Usage: check_wanted LINE... Stops if sshd would not use one of these settings.
@@ -205,13 +341,23 @@ matches() (
     exit 1
 )
 
+# Usage: allow_entries_in FILE. Lists what is in its AllowUsers lines. An entry such as name@address lets the user in from there only.
+allow_entries_in() {
+    awk '
+        { sub(/#.*/, ""); gsub(/"/, ""); sub(/^[ \t]+/, ""); count = split($0, word, /[ \t=]+/) }
+        tolower(word[1]) == "allowusers" { for (i = 2; i <= count; i++) if (word[i] != "") print word[i] }' "$1"
+}
+
+# Usage: allow_users_in FILE. The same with only the user names.
+allow_users_in() {
+    allow_entries_in "$1" | sed 's/@.*//; /^$/d'
+}
+
 # Lists the users in the AllowUsers lines of other settings files. A line in a Match block of someone else replaces our list for them,
 # and "sshd -T" does not show that for the users we ask about.
 other_allow_users() {
     for file in "$main_config" "$config_dir"/*.conf; do
-        [ ! -f "$file" ] || [ "$file" = "$config_file" ] || awk '
-            { sub(/#.*/, ""); gsub(/"/, ""); sub(/^[ \t]+/, ""); count = split($0, word, /[ \t=]+/) }
-            tolower(word[1]) == "allowusers" { for (i = 2; i <= count; i++) { sub(/@.*/, "", word[i]); if (word[i] != "") print word[i] } }' "$file"
+        [ ! -f "$file" ] || [ "$file" = "$config_file" ] || allow_users_in "$file"
     done
 }
 
@@ -307,7 +453,7 @@ has_password() {
 # Usage: check_users NAMES. Stops here if someone would be locked out.
 check_users() {
     set -f
-    [ -n "$1" ] || echo "Choose at least one user who may log in. The option is --user <userName>."
+    [ -n "$1" ] || echo "Choose at least one user who may log in. The option is --user <userName>. Repeat it for more users."
     for user in $1; do
         if ! printf '%s\n' "$user" | LC_ALL=C grep -Eq "$name_pattern"; then
             printf "Not a valid user name: '%s'\n" "$user"
@@ -334,9 +480,9 @@ ssh_setting() {
     printf '%s\n' "$ssh_now" | awk -v name="$1" '$1 == name { value = $2 } END { print (value == "" ? "unknown" : value) }'
 }
 
-# Lists the ports that other SSH settings files set.
+# Lists the ports that other SSH settings files set. $main_file is the default file when that comes back.
 other_ports() {
-    for file in "$main_config" "$config_dir"/*.conf; do
+    for file in "$main_file" "$config_dir"/*.conf; do
         [ ! -f "$file" ] || [ "$file" = "$config_file" ] || awk 'tolower($1) == "port" { print $2 }' "$file"
     done | sort -u
 }
@@ -352,15 +498,21 @@ main() {
     max_tries=
     block_forwarding=
     allow_x11=
+    reset_given=0
     while [ $# -gt 0 ]; do
         case $1 in
             --ssh-port) [ $# -ge 2 ] || fail "--ssh-port needs a value."; port=$2; shift 2 ;;
-            --user) [ $# -ge 2 ] || fail "--user needs a value."; users="$users $2"; shift 2 ;;
+            --user)
+                [ $# -ge 2 ] || fail "--user needs a value."
+                case $2 in *[\ ,]*) fail "--user takes one name, not '$2'. For more users, repeat it: --user <userName> --user <userName>" ;; esac
+                users="$users $2"
+                shift 2 ;;
             --ssh-allow-root-login) allow_root=1; shift ;;
             --ssh-allow-password-login) allow_password=1; shift ;;
             --ssh-max-login-tries) [ $# -ge 2 ] || fail "--ssh-max-login-tries needs a value."; max_tries=$2; shift 2 ;;
             --ssh-block-forwarding) block_forwarding=1; shift ;;
             --ssh-allow-x11-forwarding) allow_x11=1; shift ;;
+            --ssh-reset-config) reset_given=1; shift ;;
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
@@ -375,10 +527,14 @@ main() {
         machine_sshd
         if [ "$machine_ok" -eq 1 ]; then
             machine_check "does '$main_config' read '$config_dir'"
-            if grep -Eiq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$main_config"; then
+            find_default_config
+            not_included="'$main_config' does not include '$config_dir/*.conf', so the new settings would be ignored."
+            if reads_config_dir "$main_config"; then
                 machine_passed "'$main_config' includes '$config_dir/*.conf'."
+            elif [ -n "$default_config" ] && { [ "$reset_given" -eq 1 ] || can_ask; }; then
+                machine_passed "'$main_config' does not include '$config_dir/*.conf', but the default file of this system does."
             else
-                machine_failed "'$main_config' does not include '$config_dir/*.conf', so the new settings would be ignored."
+                machine_failed "$not_included$(reset_hint -)"
             fi
         fi
         machine_check "can the SSH port change under SELinux"
@@ -392,6 +548,8 @@ main() {
     fi
     machine_end
 
+    [ "$reset_given" -eq 0 ] || [ -n "$default_config" ] ||
+        fail "--ssh-reset-config cannot be used here, as this system keeps no default '$main_config'. Nothing was changed. Remove the lines that clash by hand."
     check_given check_port "$port"
     check_given check_users "${users# }"
     check_given check_tries "$max_tries"
@@ -405,10 +563,14 @@ main() {
     # Root and password logins start at no in the questions, also when they are on. So this line says what is on now.
     ssh_line="SSH now: port '${port_before:-unknown}', root login '$(ssh_setting permitrootlogin)', password login '$(ssh_setting passwordauthentication)'."
     if can_ask; then log "$ssh_line"; else debug "$ssh_line"; fi
+    plan_reset
+    main_file=$main_config
+    [ "$reset_config" -eq 0 ] || main_file=$default_config
+    reads_config_dir "$main_file" || fail "$not_included$(reset_hint -)"
     if [ -z "$port" ]; then
         # This script refuses any other port than the one that another settings file sets.
         ports_set=$(other_ports)
-        debug "Ports that '$main_config' and other files in '$config_dir' set: $(quoted "$ports_set")."
+        debug "Ports that '$main_file' and other files in '$config_dir' set: $(quoted "$ports_set")."
         port=$(only_one "$ports_set")
         if [ -n "$port" ]; then
             check check_port "$port"
@@ -458,9 +620,10 @@ main() {
             [ -n "$can_log_in" ] || fail "No user has $with yet. Run create-user.sh first."
             # The user who runs this is the one most likely to need it. The users of an earlier run stay ticked.
             users_now=$(sed -n 's/^AllowUsers //p' "$config_file" 2>/dev/null || :)
+            [ "$reset_config" -eq 0 ] || users_now="$users_now $(allow_users_in "$main_config" | paste -sd ' ' -)"
             ticked="${SUDO_USER:-} $users_now"
             debug "Users with $with, without root: $(quoted "$can_log_in")."
-            debug "These start ticked, if they are in that list: the one who called sudo, $(quoted "${SUDO_USER:-}"), and the ones an earlier run let in, $(quoted "$users_now")."
+            debug "These start ticked, if they are in that list: the one who called sudo, $(quoted "${SUDO_USER:-}"), and the ones that an earlier run or a file that is reset let in, $(quoted "$users_now")."
         fi
         answer=$(only_one "$can_log_in")
         # Never lock out the user who runs this without a question. Root has a question of its own.
@@ -534,28 +697,49 @@ main() {
 
     # Port adds up across files, so a second Port line would keep another port open.
     write_port=1
-    for file in "$main_config" "$config_dir"/*.conf; do
+    for file in "$main_file" "$config_dir"/*.conf; do
         [ -f "$file" ] && [ "$file" != "$config_file" ] || continue
         for other_port in $(awk 'tolower($1) == "port" { print $2 }' "$file"); do
-            [ "$other_port" = "$port" ] || fail "'$file' already sets port '$other_port'. Remove that line and run this again."
+            [ "$other_port" = "$port" ] || {
+                hint=
+                [ "$file" != "$main_config" ] || hint=$(reset_hint "$(awk 'tolower($1) == "port" { print NR; exit }' "$file")")
+                fail "'$file' already sets port '$other_port'. Remove that line and run this again.$hint"
+            }
             write_port=0
             debug "'$file' sets port '$port' already, so the new file has no Port line."
         done
     done
     debug "SSH service: $service. Write Port line: $write_port."
 
+    # With -p, only those who could read the file can read the copy.
+    if [ "$reset_config" -eq 1 ]; then
+        # So the file that is removed after a failed copy is always one that this run made.
+        if [ -e "$backup" ] || [ -L "$backup" ]; then fail "'$backup' is there already, so nothing was changed. Run this again."; fi
+        run cp -p "$main_config" "$backup" || {
+            # A part of the file would look like a good copy.
+            run rm -f "$backup" || :
+            fail "Could not save '$main_config' as '$backup', so nothing was changed."
+        }
+        warn "Old '$main_config' saved as '$backup'."
+    fi
+
     allow_port_in_selinux
 
     work_dir=$(mktemp -d)
     trap 'on_exit "$?"' 0
     if [ -f "$config_file" ]; then
-        cp "$config_file" "$work_dir/previous.conf"
+        cp -p "$config_file" "$work_dir/previous.conf"
         debug "The old '$config_file' is kept until SSH is back on port '$port'."
+    fi
+    if [ "$reset_config" -eq 1 ]; then
+        cp -p "$main_config" "$work_dir/previous-main.conf"
+        debug "The old '$main_config' is kept until then too."
     fi
 
     log "Writing '$config_file'."
     {
-        printf '# Written by harden-ssh.sh. Running it again replaces this file.\n'
+        printf '# Written by harden-ssh.sh from %s\n' "$repo"
+        printf '# Running it again replaces this file.\n'
         [ "$write_port" -eq 0 ] || printf 'Port %s\n' "$port"
         printf 'PermitRootLogin %s\n' "$root_login"
         printf 'PermitEmptyPasswords no\n'
@@ -565,12 +749,18 @@ main() {
         printf 'DisableForwarding %s\n' "$disable_forwarding"
         printf 'X11Forwarding %s\n' "$x11_forwarding"
         printf 'MaxAuthTries %s\n' "$max_tries"
+        printf '# Only these users can log in. For more than one, put a space between the names: AllowUsers <userName> <userName>\n'
         printf 'AllowUsers%s\n' "$users"
     } > "$work_dir/new.conf"
     # Without this, a pipe that closes, as with "| tee", would end the script at once and skip on_exit.
     trap '' PIPE
     undo='file'
     run install -m 644 "$work_dir/new.conf" "$config_file"
+    if [ "$reset_config" -eq 1 ]; then
+        log "Putting the default '$main_config' of this system back."
+        # Without -p, the file keeps its owner and mode.
+        run cp "$default_config" "$main_config"
+    fi
 
     show_read sshd -t
     sshd -t || undo_fail "SSH did not accept the settings."

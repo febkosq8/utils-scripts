@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.9.0'
+version='1.9.1'
 title='User setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates a sudo user and gives it SSH keys. An existing user is kept and updated.'
@@ -527,11 +527,13 @@ main() {
     done
 
     # The admin group has a different name on each Linux system, so give the user a rule of their own.
-    if [ "$passwordless" -eq 1 ]; then
-        printf '%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "$user" > "$work_dir/sudoers"
-    else
-        printf '%s ALL=(ALL:ALL) ALL\n' "$user" > "$work_dir/sudoers"
-    fi
+    sudo_tag=
+    [ "$passwordless" -eq 0 ] || sudo_tag='NOPASSWD: '
+    cat > "$work_dir/sudoers" <<EOF
+# Written by create-user.sh from $repo
+# Running it again for this user replaces this file.
+$user ALL=(ALL:ALL) ${sudo_tag}ALL
+EOF
     show_read visudo -cf "$work_dir/sudoers"
     visudo -cf "$work_dir/sudoers" >/dev/null || fail "The sudo rule is not valid. Nothing was changed for sudo."
     run install -m 440 -o root -g root "$work_dir/sudoers" "/etc/sudoers.d/90-$user"

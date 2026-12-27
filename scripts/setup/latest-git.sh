@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.3'
+version='1.5.4'
 title='Latest Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs the newest Git from a source that the system trusts, such as the Git team'\''s own one for Ubuntu.'
@@ -93,6 +93,8 @@ git_debian() {
         log "Adding Debian's own package source '$backports'."
         show_write "$backports_file"
         cat > "$backports_file" <<EOF
+# Written by latest-git.sh from $repo
+# Running it again leaves this file as it is.
 Types: deb
 URIs: http://deb.debian.org/debian
 Suites: $backports

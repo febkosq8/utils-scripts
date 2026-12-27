@@ -101,6 +101,7 @@ check_container_options() {
                 --add-user-public-ssh-keys) ;;  # A new container has no user with keys.
                 --node-skip-global-packages) ;;  # A new container has no global packages.
                 --git-gpg-signing-key) ;;  # A new container has no GPG key. --git-add-private-gpg-key brings one.
+                --ssh-reset-config) ;;  # A new container has the default SSH settings file.
                 --full-name) ;;  # It takes the Git name.
                 --default-zsh) ;;  # --zsh does it.
                 --tailscale-sign-in-later) ;;  # The to-do script does the sign-in.
@@ -335,6 +336,8 @@ run_script first create-user.sh --user new --add-user-public-ssh-keys ubuntu --a
 check first "exit code 0" has_exit_code 0
 check first "2 keys in the key file" equals 2 "$(grep -c . "$new_user_keys")"
 check first "a sudo rule without a password" file_has "$sudo_rule" "NOPASSWD: ALL"
+check first "the sudo rule says where it comes from" \
+    file_has "$sudo_rule" "^# Written by create-user.sh from https://github.com/febkosq8/utils-scripts$"
 check first "the key step runs as the new user" called_like "runuser -u new"
 check first "without --full-name, the name of the account stays" not called_like "^usermod -c"
 
@@ -554,6 +557,10 @@ run_script first login-messages.sh
 check first "exit code 0" has_exit_code 0
 check first "the old sshrc has a backup" equals old "$(cat "$ssh_folder"/sshrc.*.bak)"
 check first "SSH shows the login banner" grep -rq "^Banner .*login-banner.txt$" "$ssh_folder/sshd_config.d"
+for file_name in sshrc sshd_config.d/10-login-messages.conf; do
+    check first "$file_name says where it comes from" \
+        file_has "$ssh_folder/$file_name" "^# Written by login-messages.sh from https://github.com/febkosq8/utils-scripts$"
+done
 
 test_case "again: no second backup"
 run_script again login-messages.sh
@@ -687,7 +694,11 @@ stamp-apt-daily.timer" "$(grep -A5 "^systemctl stop" "$runs/default/calls")"
 for timer_name in $timers; do
     check default "$timer_name catches up after a missed time" \
         file_has "$systemd_folder/$timer_name.d/override.conf" "^Persistent=true$"
+    check default "the file for $timer_name says where it comes from" file_has "$systemd_folder/$timer_name.d/override.conf" \
+        "^# Written by auto-updates.sh from https://github.com/febkosq8/utils-scripts$"
 done
+check default "the apt settings say where they come from" \
+    file_has "$apt_update_settings" "^// Written by auto-updates.sh from https://github.com/febkosq8/utils-scripts$"
 check default "the updates run at 03:00" file_has "$systemd_folder/apt-daily-upgrade.timer.d/override.conf" "03:00"
 check default "it restarts when an update needs it" file_has "$apt_update_settings" 'Automatic-Reboot "true"'
 check default "it restarts 20 minutes after the update" file_has "$apt_update_settings" 'Automatic-Reboot-Time "+20"'
@@ -794,6 +805,14 @@ check other-minutes "the updates run at 03:00" \
 check other-minutes "the timer is on" called "systemctl enable --quiet dnf5-automatic.timer"
 check other-minutes "the timer has a stamp" test -f "$test_folder/root/var/lib/systemd/timers/stamp-dnf5-automatic.timer"
 
+test_case "updates on Fedora: settings of an earlier version get no copy"
+echo '# Written by auto-updates.sh. Running it again replaces this file.' > "$dnf_settings"
+run_script earlier-version auto-updates.sh
+check earlier-version "exit code 0" has_exit_code 0
+check earlier-version "the only copy is the one of before" equals mine "$(cat "$dnf_settings".*.bak)"
+check earlier-version "the file says where it comes from" \
+    file_has "$dnf_settings" "^# Written by auto-updates.sh from https://github.com/febkosq8/utils-scripts$"
+
 #@ auto-updates
 use_system arch pacman
 arch_service="$test_folder/root/etc/systemd/system/auto-updates.service"
@@ -814,6 +833,10 @@ check clock-time "a time: it restarts at 03:45" \
 check clock-time "1 warning about steps by hand" shows_times 1 "WARN.*step by hand"
 check clock-time "the updates run at 03:00" file_has "$arch_timer" "03:00"
 check clock-time "the timer catches up after a missed time" file_has "$arch_timer" "^Persistent=true$"
+for settings_file in "$arch_service" "$arch_timer"; do
+    check clock-time "${settings_file##*/} says where it comes from" \
+        file_has "$settings_file" "^# Written by auto-updates.sh from https://github.com/febkosq8/utils-scripts$"
+done
 check clock-time "the timer is on" called "systemctl enable --quiet auto-updates.timer"
 check clock-time "the timer has a stamp" test -f "$test_folder/root/var/lib/systemd/timers/stamp-auto-updates.timer"
 
@@ -856,6 +879,8 @@ touch "$test_folder/flag.backports"
 run_script in-backports latest-git.sh
 check in-backports "exit code 0" has_exit_code 0
 check in-backports "the backports source is there" file_has "$backports_source" "^Suites: trixie-backports$"
+check in-backports "the source says where it comes from" \
+    file_has "$backports_source" "^# Written by latest-git.sh from https://github.com/febkosq8/utils-scripts$"
 check in-backports "Git comes from the backports" called_like "^apt-get .*install -y -t trixie-backports git$"
 
 use_debian

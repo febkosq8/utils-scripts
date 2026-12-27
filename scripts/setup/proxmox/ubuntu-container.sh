@@ -6,14 +6,15 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.18.0'
+version='1.19.0'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
 usage='ubuntu-container.sh --user <userName> [--id <containerId>] [--hostname <hostName>] [--ubuntu <ubuntuVersion>]
   [--template-storage <templateStorageName>] [--storage <diskStorageName>]
   [--disk <sizeInGb>] [--cores <coreCount>] [--memory <sizeInMb>] [--swap <sizeInMb>]
-  [--bridge <bridgeName>] [--vlan <vlanTag>] [--ip dhcp|<address>[/<bits>]] [--gateway <gatewayAddress>]
+  [--bridge <bridgeName>] [--vlan <vlanTag>] [--mac-address <macAddress>]
+  [--ip dhcp|<address>[/<bits>]] [--gateway <gatewayAddress>]
   [--dns <dnsAddress>] [--privileged] [--start-on-boot|--no-start-on-boot]
   [--github-user <githubNameOrUrl>] [--add-file-public-ssh-keys <pathToPublicKeys>] [--add-github-user-public-ssh-keys]
   [--add-url-public-ssh-keys <urlToPublicKeys>] [--add-febkosq8-public-ssh-keys]
@@ -204,6 +205,65 @@ check_vlan() {
     elif ! in_range "$1" 1 4094; then
         printf "Not a VLAN tag: '%s'. Use a number from 1 to 4094.\n" "$1"
     fi
+}
+
+# Usage: mac_form ADDRESS. Prints a MAC address the way Proxmox stores it, in capitals and with : between the pairs.
+mac_form() {
+    printf '%s\n' "$1" | tr 'a-f-' 'A-F:'
+}
+
+# Usage: mac_owner ADDRESS. Prints which container or VM of this host or its cluster has this MAC address, or nothing. ADDRESS is in the
+# form of mac_form.
+mac_owner() {
+    mac_wanted=$1
+    set --
+    # This host is also one of the nodes. It goes first, as its guests need no host name.
+    for value in /etc/pve/lxc/*.conf /etc/pve/qemu-server/*.conf /etc/pve/nodes/*/lxc/*.conf /etc/pve/nodes/*/qemu-server/*.conf; do
+        [ ! -r "$value" ] || set -- "$@" "$value"
+    done
+    [ $# -gt 0 ] || return 0
+    # A container has hwaddr=ADDRESS, and a VM has the model of its card in front, such as virtio=ADDRESS.
+    awk -v wanted="$mac_wanted" '
+        function clean(text) { gsub(/[^A-Za-z0-9:._-]/, "", text); return text }
+        FNR == 1 { section = 0; name = "" }
+        # Snapshots and pending changes follow the first [section].
+        /^\[/ { section = 1 }
+        section { next }
+        /^(host)?name: / { name = clean($2) }
+        /^net[0-9]+: / {
+            count = split($2, part, ",")
+            for (i = 1; i <= count; i++) {
+                sub(/^[^=]*=/, "", part[i])
+                if (toupper(part[i]) != wanted) continue
+                depth = split(FILENAME, folder, "/")
+                sub(/\.conf$/, "", folder[depth])
+                printf "%s \047%s\047", (folder[depth - 1] == "lxc" ? "container" : "VM"), folder[depth]
+                if (name != "") printf " (\047%s\047)", name
+                if (folder[depth - 3] == "nodes") printf " on host \047%s\047", folder[depth - 2]
+                print ""
+                exit
+            }
+        }
+    ' "$@" 2>/dev/null || :
+}
+
+check_mac_address() {
+    if [ -z "$1" ]; then
+        echo 'Give a MAC address, such as 02:00:00:00:00:10. For one that Proxmox makes, press $ to go back and answer no.'
+        return 0
+    elif ! printf '%s\n' "$1" | grep -Eq '^[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}$'; then
+        printf "Not a MAC address: '%s'. Use six pairs of the digits 0-9 and A-F, with : or - between them, such as 02:00:00:00:00:10.\n" "$1"
+        return 0
+    fi
+    mac_checked=$(mac_form "$1")
+    case $mac_checked in
+        00:00:00:00:00:00) printf "MAC address '%s' has only zeros, so no device can use it. Use one such as 02:00:00:00:00:10.\n" "$1" ;;
+        ?[13579BDF]*) printf "MAC address '%s' is for a group of devices, not for one. Its second digit must be 0, 2, 4, 6, 8, A, C or E.\n" "$1" ;;
+        *)
+            mac_user=$(mac_owner "$mac_checked")
+            [ -z "$mac_user" ] || printf "MAC address '%s' is already used by %s. Two devices with the same one break each other's network. Choose another.\n" \
+                "$mac_checked" "$mac_user" ;;
+    esac
 }
 
 check_ip() {
@@ -1097,6 +1157,21 @@ Other	-	-	-	-"
     fi
 }
 
+# Asks if the container gets a MAC address of the user's choice, and which one. $answer is empty when Proxmox makes it.
+ask_mac_address() {
+    answer=
+    can_ask || { debug "Proxmox makes the MAC address, as nobody can be asked. Only --mac-address sets one then."; return 0; }
+    ask_yes "Set your own MAC address for the container? With no, Proxmox makes one" n
+    if [ "$answer" -eq 0 ]; then
+        answer=
+        [ -n "$back" ] || log "MAC address of the container: Proxmox makes one"
+        return 0
+    fi
+    ask "MAC address, such as 02:00:00:00:00:10" '' check_mac_address
+    answer=$(mac_form "$answer")
+    [ -n "$back" ] || log "MAC address of the container: $answer"
+}
+
 # Usage: git_github_user USER. Prints the GitHub user in the Git settings of USER of this host, or nothing.
 git_github_user() {
     command -v git >/dev/null 2>&1 || return 0
@@ -1854,14 +1929,15 @@ wrap_up() {
     fi
 }
 
-# Prints the README's command with every setting this run used, except the ID, a random host name and a fixed address.
+# Prints the README's command with every setting this run used, except the ID, a random host name, a fixed address and a
+# chosen MAC address.
 rerun_command() {
     # --defaults answers no to what is off here. What is on by default has a --no- option for that.
     set -- --defaults --user "$user"
     [ "$hostname" = "$default_hostname" ] || set -- "$@" --hostname "$hostname"
     set -- "$@" --ubuntu "$ubuntu" --template-storage "$template_storage" --storage "$storage" --disk "$disk" \
         --cores "$cores" --memory "$memory" --swap "$swap" --bridge "$bridge" ${vlan:+--vlan "$vlan"}
-    # Two containers cannot share a fixed address, so the note says to add one.
+    # Two containers cannot share a fixed address or a MAC address, so the note says to add one.
     [ "$ip" != dhcp ] || set -- "$@" --ip dhcp
     set -- "$@" ${dns:+--dns "$dns"}
     [ "$privileged" -eq 0 ] || set -- "$@" --privileged
@@ -2068,6 +2144,8 @@ note_text() {
     {
         [ "$ip" = dhcp ] ||
             printf 'This container has a fixed address. Add <code>--ip</code> with a free one and <code>--gateway</code>, or the new one uses DHCP.\n\n'
+        [ -z "$mac_address" ] ||
+            printf 'This container has a MAC address of your choice. Add <code>--mac-address</code> with another one, or Proxmox makes one for the new container.\n\n'
         [ -z "$gpg_id" ] || [ -n "$gpg_file" ] ||
             printf 'The GPG key came from a keyring on this host, so the command leaves it out. Add <code>--git-add-private-gpg-key</code> with a key file.\n\n'
         # shellcheck disable=SC2016 # The backticks are Markdown.
@@ -2477,7 +2555,7 @@ main() {
     start_masked "$@"
     defaults=0 ignore_tests=0
     id='' hostname='' ubuntu='' template_storage='' storage='' disk='' cores='' memory='' swap=''
-    bridge='' vlan='' ip='' gateway='' privileged='' onboot=''
+    bridge='' vlan='' mac_address='' ip='' gateway='' privileged='' onboot=''
     user='' key_file='' file_keys='' github_user='' add_github=0 github='' github_keys='' url_from='' url='' url_keys='' add_febkosq8_ssh_keys='' private_keys='' passwordless='' timezone='' ssh_port='' allow_root='' allow_password='' skip=''
     tailscale='' docker='' node='' pnpm='' pm2='' cloudflared='' vscode_tunnel='' zsh='' git='' git_name='' git_email='' profile_name='' profile_email='' github_email=''
     dns='' docker_no_sudo='' node_version='' github_ssh='' gpg_file='' gpg_id='' gpg_name='' gpg_dir='' gpg_stop='' gpg_copied='' user_default=''
@@ -2486,7 +2564,7 @@ main() {
     routes='' exit_node='' accept_routes='' reboot_at='' reboot_after='' no_reboot='' never_ban_host='' never_ban_host_on=1 turned_off=''
     while [ $# -gt 0 ]; do
         case $1 in
-            --id|--hostname|--ubuntu|--template-storage|--storage|--disk|--cores|--memory|--swap|--bridge|--vlan|--ip|--gateway|--dns|--github-user|--add-file-public-ssh-keys|--add-url-public-ssh-keys|--add-private-ssh-key|--user|--timezone|--ssh-port|--skip|--ssh-max-login-tries|--firewall-allow-ports|--firewall-interface|--fail2ban-never-ban|--fail2ban-ban-after-failed-logins|--fail2ban-ban-duration|--tailscale-routes|--auto-updates-reboot-at|--auto-updates-reboot-after|--node-version|--git-name|--git-email|--git-add-private-gpg-key)
+            --id|--hostname|--ubuntu|--template-storage|--storage|--disk|--cores|--memory|--swap|--bridge|--vlan|--mac-address|--ip|--gateway|--dns|--github-user|--add-file-public-ssh-keys|--add-url-public-ssh-keys|--add-private-ssh-key|--user|--timezone|--ssh-port|--skip|--ssh-max-login-tries|--firewall-allow-ports|--firewall-interface|--fail2ban-never-ban|--fail2ban-ban-after-failed-logins|--fail2ban-ban-duration|--tailscale-routes|--auto-updates-reboot-at|--auto-updates-reboot-after|--node-version|--git-name|--git-email|--git-add-private-gpg-key)
                 [ $# -ge 2 ] || fail "$1 needs a value."
                 case $1 in
                     --id) id=$2 ;;
@@ -2500,6 +2578,7 @@ main() {
                     --swap) swap=$2 ;;
                     --bridge) bridge=$2 ;;
                     --vlan) vlan=$2 ;;
+                    --mac-address) mac_address=$2 ;;
                     --ip) ip=$2 ;;
                     --gateway) gateway=$2 ;;
                     --add-file-public-ssh-keys) key_file=$2 ;;
@@ -2676,6 +2755,8 @@ main() {
     check_given check_swap "$swap"
     check_given check_bridge "$bridge"
     check_given check_vlan "$vlan"
+    check_given check_mac_address "$mac_address"
+    mac_address=$(mac_form "$mac_address")
     check_given check_ip "$ip"
     ip_with_bits "$ip"; ip=$answer
     check_given check_gateway "$gateway"
@@ -2724,7 +2805,7 @@ main() {
     back_hook=gpg_drop
     # After going back, the questions start again with these as they are now, so that nothing of a dropped answer stays. Every
     # variable that ask_questions changes and that has a value before it must be here.
-    back_run ask_questions 'id hostname ubuntu template_storage storage disk cores memory swap bridge vlan ip gateway privileged onboot
+    back_run ask_questions 'id hostname ubuntu template_storage storage disk cores memory swap bridge vlan mac_address ip gateway privileged onboot
         github_user profile_name profile_email github_email user_default user skip git tailscale docker node cloudflared vscode_tunnel
         key_file github github_keys url url_keys add_febkosq8_ssh_keys private_keys gpg_file gpg_id gpg_name passwordless timezone
         never_ban_host never_ban_host_on never_ban ssh_port allow_root allow_password max_tries block_forwarding allow_x11
@@ -2784,6 +2865,8 @@ ask_questions() {
         choose_table "Network bridge that connects the container" "$value" "$table_body" "$table_head"; bridge=$answer
     }
     given "VLAN" --vlan "$vlan" || { ask_vlan; vlan=$answer; }
+    given "MAC address" --mac-address "$mac_address" || { ask_mac_address; mac_address=$answer; }
+    [ -z "$mac_address" ] || debug "MAC address '$mac_address' is in the form that Proxmox stores. No other container or VM in '/etc/pve' has it."
     given "IP address" --ip "$ip" || { ask_with=ip_line; ask "IP address, such as 192.168.1.50, or dhcp" dhcp check_ip; ask_with='' ip=$answer; }
     if [ "$ip" = dhcp ]; then
         debug "No gateway is needed, as DHCP gives one."
@@ -2993,7 +3076,7 @@ ask_questions() {
         debug "The container gets 'keyctl', as Docker needs it in one that is not privileged."
     fi
     debug "Newest template of Ubuntu '$ubuntu': '$template'."
-    net="name=eth0,bridge=$bridge,ip=$ip${gateway:+,gw=$gateway}${vlan:+,tag=$vlan}"
+    net="name=eth0,bridge=$bridge,ip=$ip${gateway:+,gw=$gateway}${vlan:+,tag=$vlan}${mac_address:+,hwaddr=$mac_address}"
     net_shown="$bridge${vlan:+, VLAN $vlan}, $ip${gateway:+, gateway $gateway}"
     cores_s=s
     [ "$cores" -gt 1 ] || cores_s=
@@ -3015,7 +3098,8 @@ ask_questions() {
     gap
     printf '  %-16s %s\n' 'Container ID' "$id" 'Host name' "$hostname" 'Template' "$template_storage:vztmpl/$template" \
         'Disk' "$storage, ${disk} GB" 'CPU and memory' "$cores core$cores_s, $memory MB, swap $swap MB" \
-        'Network' "$net_shown" 'Privileged' "$( [ "$privileged" -eq 1 ] && echo yes || echo no)" \
+        'Network' "$net_shown" 'MAC address' "${mac_address:-Proxmox makes one}" \
+        'Privileged' "$( [ "$privileged" -eq 1 ] && echo yes || echo no)" \
         'Start on boot' "$( [ "$onboot" -eq 1 ] && echo yes || echo no)" 'User' "$user" \
         'Public SSH keys' "$(key_sources source_text)" 'Private SSH keys' "$private_shown" 'Git' "${git_as:-not set up}" \
         'Sudo password' "$( [ "$passwordless" -eq 1 ] && echo 'not needed' || echo needed)" \
@@ -3087,6 +3171,7 @@ create_container() {
     (umask 022 && run "$@") || fail "Proxmox did not create the container."
     todo_path
     unfinished=1 state_left=
+    debug "MAC address of the container in its config: $(quoted "$(sed -n '/^\[/q; s/^net0: .*hwaddr=\([^,]*\).*/\1/p' "/etc/pve/lxc/$id.conf" 2>/dev/null)")."
     stage_step 'container start'
     # An old to-do script is for a container that had this ID before.
     if [ -e "$todo_file" ]; then show_command rm -f "$todo_file"; else debug "There is no old to-do script '$todo_file'."; fi

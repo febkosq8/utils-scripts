@@ -11,7 +11,8 @@
 
 # An answer to every question about the container itself, for a run on a terminal that is about other questions.
 container_options="--id 100 --hostname a --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512
-    --swap 0 --bridge vmbr0 --vlan 1 --ip dhcp --privileged --start-on-boot --passwordless-sudo --timezone Europe/London"
+    --swap 0 --bridge vmbr0 --vlan 1 --mac-address 02:00:00:00:00:10 --ip dhcp --privileged --start-on-boot --passwordless-sudo
+    --timezone Europe/London"
 # Leaves out the steps that have settings, except auto-updates.
 skip_options="--skip shell-profile --skip firewall --skip fail2ban --skip harden-ssh"
 
