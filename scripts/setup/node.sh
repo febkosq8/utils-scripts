@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.2'
+version='1.6.3'
 title='Node.js setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs nvm and Node.js for the current user, and pnpm or PM2 when asked. A marked block in .bashrc and .zshrc loads them.'
@@ -159,7 +159,8 @@ find_packages() {
         esac
         if [ ! -L "$folder" ] &&
             printf '%s %s\n' "$name" "$found_version" | grep -Eq '^(@[A-Za-z0-9~_][A-Za-z0-9._~-]*/)?[A-Za-z0-9~_][A-Za-z0-9._~-]* [0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$' &&
-            same_as_registry "$name" "$found_version" "$folder"; then
+            # The install script of pnpm replaces some of its files, so they never match. It is safe to fetch by name.
+            { [ "$name" = pnpm ] || same_as_registry "$name" "$found_version" "$folder"; }; then
             packages="$packages$name$tab$found_version
 "
         else
@@ -215,10 +216,16 @@ bring_packages() {
     while IFS=$tab read -r name found_version; do
         case $name:$pnpm:$pm2 in pnpm:1:*|pm2:*:1) debug "'$name' was installed in a step of its own already."; continue ;; esac
         log "Installing the newest '$name'. It was version '$found_version'."
-        if run_in_path "$node_bin" npm install -g "$name@latest"; then
+        if run_in_path "$node_bin" npm install -g "$name@latest" 2>"$work_dir/npm-messages"; then
+            cat "$work_dir/npm-messages"
             log_version "$name"
             [ "$name" != pm2 ] || pm2_brought=1
+            # npm 12 and newer block install scripts, and then name the packages to allow. It can be one that this package uses.
+            blocked=$(sed -n 's/.*npm install -g --allow-scripts=\([A-Za-z0-9@/._~,-]*\).*/\1/p' "$work_dir/npm-messages" | head -n 1)
+            [ -z "$blocked" ] ||
+                warn "'$name' may not work fully, as npm blocked an install script. If you trust it, run: npm install -g --allow-scripts='$blocked' '$name@latest'"
         else
+            cat "$work_dir/npm-messages"
             warn "Could not install '$name'. Add it again yourself."
         fi
     done <<EOF
@@ -305,16 +312,14 @@ main() {
     ! systemctl is-enabled --quiet "pm2-$(id -un)" 2>/dev/null || pm2_boot=1
     if [ "$pm2_boot" -eq 1 ]; then debug "PM2 starts at boot already."; else debug "PM2 does not start at boot now."; fi
     pnpm_given=$pnpm pm2_given=$pm2
-    # A package that comes along needs no question of its own.
-    if can_ask && [ "$bring" -eq 1 ]; then
-        if [ -z "$pnpm" ] && brings pnpm; then
-            pnpm=1
-            log "pnpm is one of your global packages, so it is updated too."
-        fi
-        if [ -z "$pm2" ] && [ "$pm2_boot" -eq 1 ] && brings pm2; then
-            pm2=1
-            log "PM2 is one of your global packages and starts at boot, so it is updated too."
-        fi
+    # A package that comes along needs no question of its own. pnpm always takes its own step, as that allows its install script.
+    if [ "$bring" -eq 1 ] && [ -z "$pnpm" ] && brings pnpm; then
+        pnpm=1
+        log "pnpm is one of your global packages, so it is updated too."
+    fi
+    if can_ask && [ "$bring" -eq 1 ] && [ -z "$pm2" ] && [ "$pm2_boot" -eq 1 ] && brings pm2; then
+        pm2=1
+        log "PM2 is one of your global packages and starts at boot, so it is updated too."
     fi
     if [ -n "$pnpm_given" ]; then
         from_flag "Install pnpm" --pnpm yes
@@ -361,11 +366,16 @@ main() {
     if [ "$pnpm" -eq 1 ]; then
         log "Installing the newest pnpm."
         # npm installs it beside node. The pnpm installer would add its own lines to your shell files.
-        run_in_path "$node_bin" npm install -g pnpm@latest
+        # npm 12 and newer block install scripts. The one of pnpm puts its native program in place, so only that one is allowed.
+        run_in_path "$node_bin" npm install -g --allow-scripts=pnpm pnpm@latest
         log_version pnpm
         # In an empty folder, as a project can ask for another pnpm.
-        (cd "$work_dir" && PATH="$node_bin:$PATH" pnpm --version) >/dev/null 2>&1 </dev/null ||
+        if ! (cd "$work_dir" && PATH="$node_bin:$PATH" pnpm --version) >/dev/null 2>&1 </dev/null; then
             warn "pnpm does not run with this Node.js version. Run this again with a newer Node.js version."
+        elif grep -Iq . "${node_bin%/*}/lib/node_modules/pnpm/pnpm" 2>/dev/null; then
+            # A text file there is the stand-in that starts pnpm with Node.js. The native program is a binary file.
+            warn "pnpm works, but still runs through Node.js, which is slower. To finish it, run: npm install -g --allow-scripts=pnpm pnpm@latest"
+        fi
     fi
 
     if [ "$pm2" -eq 1 ]; then

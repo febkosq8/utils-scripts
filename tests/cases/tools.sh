@@ -60,7 +60,9 @@ fake_node_packages() {
         case $1 in
             ls) cat "$TEST_FOLDER/list" ;;
             pack) tar -czf p.tgz -C "$TEST_FOLDER/root/registry/${2%@*}" package ;;
-            install) [ "$3" != bad@latest ] ;;
+            install)
+                [ "$3" != @me/tool@latest ] || echo "npm warn Run \`npm install -g --allow-scripts=helper\` to allow" >&2
+                [ "$3" != bad@latest ] ;;
         esac'
     fake pnpm 'echo "pnpm $*" >> "$TEST_FOLDER/calls"; [ "$1" != ls ] || echo /x/node_modules/y'
     fake_folder=$test_folder/bin
@@ -268,13 +270,15 @@ reset_system
 fake_node_packages
 echo mine > "$home_folder/.bashrc"
 : > "$home_folder/.zshrc"
+mkdir -p "$test_folder/lib/node_modules/pnpm"
+printf 'native\0program\n' > "$test_folder/lib/node_modules/pnpm/pnpm"
 test_case "node: newest npm, pnpm and PM2, in order"
 run_script with-extras node.sh --defaults --node-version 24 --pnpm --pm2
 check with-extras "exit code 0" has_exit_code 0
 check with-extras "Node.js, npm, pnpm, PM2 and then the other packages are installed in that order" \
     equals "nvm install 24
 nvm install-latest-npm
-npm install -g pnpm@latest
+npm install -g --allow-scripts=pnpm pnpm@latest
 npm install -g pm2@latest
 npm install -g good@latest
 npm install -g @me/tool@latest
@@ -287,6 +291,10 @@ pm2
 good
 @me/tool" "$(sed -n "s/.*\[SUCCESS\].* \(.*\) is now version 'v24\.0\.0'\.$/\1/p" "$runs/with-extras/output" | tr -d "'")"
 check with-extras "no warning about npm" not shows "Could not update npm"
+check with-extras "no warning about pnpm, as its native program is there" not shows "runs through Node\.js"
+check with-extras "a blocked install script gives one warning" shows_times 1 "WARN.*npm blocked an install script"
+check with-extras "it has the command to finish that package" \
+    shows "'@me/tool' may not work.*: npm install -g --allow-scripts='helper' '@me/tool@latest'$"
 check with-extras "libatomic is not installed" not called_like libatomic
 cp "$home_folder/.bashrc" "$test_folder/bashrc-after-first"
 
@@ -344,6 +352,21 @@ check rerun "exit code 0" has_exit_code 0
 check rerun "Enter keeps the Node.js version of the earlier run" called "nvm install 22"
 check rerun "PM2 comes along, so it is told and not asked" shows "PM2 is one of your global packages"
 check rerun "PM2 is installed once" equals 1 "$(count_calls rerun "npm install -g pm2@latest")"
+
+#@ node
+reset_system
+fake_node_packages
+echo "$installed/pnpm:pnpm@1.0.0" > "$test_folder/list"
+mkdir -p "$test_folder/lib/node_modules/pnpm"
+echo 'exec node pnpm.mjs' > "$test_folder/lib/node_modules/pnpm/pnpm"
+test_case "node: pnpm comes along, but still runs through Node.js"
+run_script through-node node.sh --defaults
+check through-node "exit code 0" has_exit_code 0
+check through-node "pnpm is not compared with the registry" not called_like "^npm pack"
+check through-node "only pnpm is installed, once, and only its script is allowed" \
+    equals "npm install -g --allow-scripts=pnpm pnpm@latest" "$(grep "^npm install" "$runs/through-node/calls")"
+check through-node "a warning has the command to finish it" \
+    shows "WARN.*still runs through Node\.js.*: npm install -g --allow-scripts=pnpm pnpm@latest$"
 
 #@ git
 reset_system

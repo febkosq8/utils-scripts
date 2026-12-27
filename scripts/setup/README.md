@@ -504,7 +504,7 @@ Installs nvm and the newest long-term version of Node.js for your user. A marked
 Each Node.js version has its own global npm packages. So the script shows the ones you have now, and installs their newest versions in the new Node.js version. Global packages of pnpm are updated too. Old Node.js versions stay. If PM2 starts at boot, it is set to use the new version, and the script shows how to move your running apps.
 
 > [!WARNING]
-> Only packages whose files match the npm registry come along. Linked packages and those from git or a file are named, so you can add them again yourself.
+> Only pnpm and packages whose files match the npm registry come along. Linked packages and those from git or a file are named, so you can add them again yourself.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
