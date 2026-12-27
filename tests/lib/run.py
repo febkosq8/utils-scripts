@@ -54,7 +54,7 @@ TITLES = {
 STEPS = {
     "base": "common questions keys base-system create-user login-messages login-summary shell-profile auto-updates quiet-messages latest-git",
     "network": "harden-ssh add-keys firewall fail2ban tailscale cloudflared remote-desktop",
-    "tools": "gpg git node docker vscode",
+    "tools": "gpg git node docker vscode-tunnel",
     "proxmox": "ubuntu-container",
 }
 STEPS = {step: names.split() for step, names in STEPS.items()}

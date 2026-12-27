@@ -294,6 +294,44 @@ check second-time "the script is gone" test ! -e "$todo_script"
 rm "$todo_starter"
 
 #@ ubuntu-container
+# The sign-in for the VS Code Tunnel is all that is left.
+reset_system
+use_proxmox
+run_script tunnel-setup ubuntu-container.sh --defaults $required_options --vscode-tunnel
+make_todo_starter /dev/null
+cp -p "$todo_script" "$test_folder/tunnel-to-do"
+session_folder=$test_folder/root/run/user/1000
+as_user="pct exec 100 -- runuser -u me -- env HOME=/home/me XDG_RUNTIME_DIR=$session_folder"
+as_user="$as_user DBUS_SESSION_BUS_ADDRESS=unix:path=$session_folder/bus VSCODE_CLI_USE_FILE_KEYCHAIN=1"
+tunnel_sign_in="$as_user /home/me/.local/bin/code tunnel user login"
+tunnel_start="$as_user /home/me/.local/bin/code tunnel service install --name $(cat "$test_folder/flag.hostname")"
+
+test_case "container to-do script: a VS Code Tunnel that does not start"
+touch "$test_folder/flag.no-tunnel"
+run_script tunnel-failed to-do-100.sh
+check tunnel-setup "the list has the tunnel" shows "Sign you in with GitHub or Microsoft for the VS Code Tunnel, and start it"
+check tunnel-setup "the setup itself does not sign in" not called_like "code tunnel"
+check tunnel-failed "exit code 1" has_exit_code 1
+check tunnel-failed "as the user, the start comes after the sign-in" called_before "$tunnel_sign_in" "$tunnel_start"
+check tunnel-failed "it says what is left" shows "^Still left: VS Code Tunnel sign-in$"
+
+test_case "container to-do script: the VS Code Tunnel, the second time"
+rm "$test_folder/flag.no-tunnel"
+run_script tunnel-second-time to-do-100.sh
+check tunnel-second-time "exit code 0" has_exit_code 0
+check tunnel-second-time "no second sign-in" not called "$tunnel_sign_in"
+check tunnel-second-time "the tunnel starts" called "$tunnel_start"
+check tunnel-second-time "the script is gone" test ! -e "$todo_script"
+
+test_case "container to-do script: the VS Code Tunnel already runs"
+cp -p "$test_folder/tunnel-to-do" "$todo_script"
+run_script tunnel-runs to-do-100.sh
+check tunnel-runs "exit code 0" has_exit_code 0
+check tunnel-runs "it says so" shows "The tunnel already runs\.$"
+check tunnel-runs "it does not start again" not called "$tunnel_start"
+rm "$todo_starter"
+
+#@ ubuntu-container
 # Two steps are skipped, and the restart after the update fails. Nothing is left for a to-do script.
 reset_system
 use_proxmox
@@ -515,7 +553,7 @@ all_options="--defaults --user me --ignore-failed-tests --dns 1.1.1.1
     --fail2ban-never-ban 10.0.0.0/8 --fail2ban-never-ban fd00::1 --fail2ban-ban-after-failed-logins 5 --fail2ban-ban-duration 7d
     --tailscale --tailscale-routes 192.0.2.0/24 --tailscale-exit-node --tailscale-accept-routes
     --auto-updates-reboot-at 04:30 --docker --docker-without-sudo --pnpm --pm2 --node-version lts/* --cloudflared --zsh
-    --git-name A --git-email a@b.c --git-use-github-ssh"
+    --vscode-tunnel --git-name A --git-email a@b.c --git-use-github-ssh"
 set -f
 run_script everything ubuntu-container.sh $all_options --add-url-public-ssh-keys https://keys.example/k
 set +f
@@ -548,7 +586,7 @@ done
 note_options everything > "$runs/everything/note-options"
 for option in --dns --firewall-allow-ports --firewall-interface --firewall-forward-tailscale --fail2ban-never-ban \
     --fail2ban-ban-after-failed-logins --fail2ban-ban-duration --ssh-max-login-tries --ssh-allow-x11-forwarding --tailscale-routes \
-    --auto-updates-reboot-at --docker-without-sudo --node-version --git-use-github-ssh; do
+    --auto-updates-reboot-at --docker-without-sudo --node-version --vscode-tunnel --git-use-github-ssh; do
     check everything "the command in the note has $option" grep -qxF -e "<$option>" "$runs/everything/note-options"
 done
 
@@ -567,7 +605,7 @@ set +f
 test_case "note: fits with everything on"
 linked_script='/blob/main/scripts/setup/[a-z0-9-]*\.sh">[a-z0-9-]*\.sh</a></td><td>@[0-9.]*</td>'
 check everything "at most the 8192 characters of Proxmox" note_fits
-check everything "a link for each of the 15 scripts" equals 15 "$(grep -c "$linked_script" "$runs/everything/note")"
+check everything "a link for each of the 16 scripts" equals 16 "$(grep -c "$linked_script" "$runs/everything/note")"
 check long-address "a long address: exit code 0" has_exit_code 0
 check long-address "a long address: at most 8192 characters too" note_fits
 check long-address "a long address: no links" not file_has "$runs/long-address/note" "$linked_script"
@@ -712,8 +750,8 @@ check_refused time-and-none "cannot be used together" --auto-updates-reboot-at 0
 
 # Every setting of an option is empty, but for the ones that a line sets.
 run_function without-script ubuntu-container.sh '
-    picks_offered= skip= git=0 tailscale=0 docker=0 node=0 cloudflared=0 zsh= docker_no_sudo= github_ssh= node_version=
-    ssh_port= allow_root= allow_password= max_tries= block_forwarding= allow_x11= open_ports= interfaces= forward=
+    picks_offered= skip= git=0 tailscale=0 docker=0 node=0 cloudflared=0 vscode_tunnel=0 zsh= docker_no_sudo= github_ssh=
+    node_version= ssh_port= allow_root= allow_password= max_tries= block_forwarding= allow_x11= open_ports= interfaces= forward=
     never_ban= ban_after= ban_time= routes= exit_node= accept_routes= reboot_at= reboot_after= no_reboot=
     (node_version=24; check_picks "")
     (github_ssh=1; check_picks "")

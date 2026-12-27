@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.17.1'
+version='1.18.0'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
@@ -26,7 +26,7 @@ usage='ubuntu-container.sh --user <userName> [--id <containerId>] [--hostname <h
   [--auto-updates-reboot-at <hour>:<minute>|--auto-updates-reboot-after <minuteCount>|--auto-updates-no-reboot]
   [--tailscale] [--tailscale-routes <networkRange>,<networkRange>] [--tailscale-exit-node] [--tailscale-accept-routes]
   [--docker] [--docker-without-sudo|--no-docker-without-sudo] [--node] [--node-version <nodeVersion>] [--pnpm|--no-pnpm] [--pm2]
-  [--cloudflared] [--zsh|--no-zsh]
+  [--cloudflared] [--vscode-tunnel] [--zsh|--no-zsh]
   [--git|--no-git] [--git-name <gitName>] [--git-email <gitEmail>] [--git-add-private-gpg-key <pathToPrivateGpgKey>]
   [--git-use-github-ssh|--no-git-use-github-ssh] [--ignore-failed-tests] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
   --ip uses /24 when the bits are left out.
@@ -265,6 +265,7 @@ set_picks() {
             docker) docker=$pick ;;
             node) node=$pick ;;
             cloudflared) cloudflared=$pick ;;
+            vscode-tunnel) vscode_tunnel=$pick ;;
             *) [ "$pick" -eq 1 ] || skip="$skip $step" ;;
         esac
     done
@@ -1909,6 +1910,7 @@ EOF
     case $node$pnpm in 11) set -- "$@" --pnpm ;; 10) set -- "$@" --no-pnpm ;; esac
     [ "$pm2" -eq 0 ] || set -- "$@" --pm2
     [ "$cloudflared" -eq 0 ] || set -- "$@" --cloudflared
+    [ "$vscode_tunnel" -eq 0 ] || set -- "$@" --vscode-tunnel
     if [ "$zsh" -eq 1 ]; then set -- "$@" --zsh; elif ! skipped shell-profile; then set -- "$@" --no-zsh; fi
     if [ "$git" -eq 1 ]; then set -- "$@" --git --git-name "$git_name" --git-email "$git_email"; else set -- "$@" --no-git; fi
     case $gpg_file in
@@ -2158,6 +2160,9 @@ state_dir_wanted=$(shell_quote "$state_given_dir")
 tailscale_routes=$(shell_quote "$routes")
 tailscale_exit_node=${exit_node:-0}
 tailscale_accept_routes=${accept_routes:-0}
+tunnel_as=$(shell_quote "$tunnel_as")
+tunnel_code=$(shell_quote "$user_home/.local/bin/code")
+tunnel_name=$(shell_quote "$tunnel_name")
 
 # For the part from common.sh.
 state_script=to-do-$id
@@ -2202,6 +2207,7 @@ on_terminal() {
 item_text() {
     case $1 in
         tailscale) echo 'Tailscale sign-in' ;;
+        vscode-tunnel) echo 'VS Code Tunnel sign-in' ;;
         password:*) echo "Password of '${1#password:}'" ;;
     esac
 }
@@ -2224,6 +2230,29 @@ do_tailscale() {
     [ "$tailscale_exit_node" -eq 0 ] || run pct exec "$id" -- tailscale set --advertise-exit-node=true </dev/null || return 1
     [ -z "$tailscale_routes" ] && [ "$tailscale_exit_node" -eq 0 ] || approve=1
     run pct exec "$id" -- tailscale set --auto-update=true </dev/null || warn "Automatic updates are not available here. Continuing."
+}
+
+# The same two commands as in vscode-tunnel.sh. That script has the program and the systemd session ready.
+do_vscode_tunnel() {
+    # shellcheck disable=SC2086 # It is several words.
+    set -- pct exec "$id" -- $tunnel_as
+    show_read "$@" systemctl --user is-active --quiet code-tunnel.service
+    if "$@" systemctl --user is-active --quiet code-tunnel.service </dev/null 2>/dev/null; then
+        log "The tunnel already runs."
+    else
+        show_read "$@" "$tunnel_code" tunnel user show
+        if "$@" "$tunnel_code" tunnel user show </dev/null >/dev/null 2>&1; then
+            log "Already signed in."
+        else
+            show_command "$@" "$tunnel_code" tunnel user login
+            ask_user "Do this now: sign in for the VS Code Tunnel" "Choose Microsoft or GitHub below. Then open the link in your browser and type the code. After that, this goes on by itself."
+            on_terminal "$@" "$tunnel_code" tunnel user login || return 1
+        fi
+        show_command "$@" "$tunnel_code" tunnel service install --name "$tunnel_name"
+        ask_user "Do this now: read Microsoft's licence" "Microsoft may ask below if you accept it. The tunnel starts only if you do."
+        on_terminal "$@" "$tunnel_code" tunnel service install --name "$tunnel_name" || return 1
+    fi
+    log "Open the container in VS Code or a browser at: https://vscode.dev/tunnel/$tunnel_name"
 }
 
 # Usage: do_password USER.
@@ -2274,6 +2303,7 @@ for item in $items; do
     log "Connecting to container '$id' ('$hostname')."
     case $item in
         tailscale) do_tailscale ;;
+        vscode-tunnel) do_vscode_tunnel ;;
         password:*) do_password "${item#password:}" ;;
     esac || item_code=1
     log "Back on $this_host."
@@ -2321,6 +2351,12 @@ todo_fill() {
     # The ranges have no character that a shell would change.
     [ "$tailscale" -eq 0 ] || todo_add tailscale "Sign you in to Tailscale. You get a link to open$approve" \
         "pct exec $id -- sh -c 'tailscale up && tailscale set --accept-dns=true${accept_routes:+ --accept-routes=true}${routes:+ --advertise-routes=$routes}${exit_node:+ --advertise-exit-node=true} && tailscale set --auto-update=true'"
+    # Everything is given here, as pct passes on what root of this host has. The name is made as in vscode-tunnel.sh.
+    tunnel_as="runuser -u $user -- env HOME=$user_home XDG_RUNTIME_DIR=/run/user/$user_id"
+    tunnel_as="$tunnel_as DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$user_id/bus VSCODE_CLI_USE_FILE_KEYCHAIN=1"
+    tunnel_name=$(printf '%.20s' "$hostname" | tr '[:upper:]' '[:lower:]')
+    [ "$vscode_tunnel" -eq 0 ] || todo_add vscode-tunnel "Sign you in with GitHub or Microsoft for the VS Code Tunnel, and start it. You get a link to open" \
+        "pct exec $id -- $tunnel_as sh -c '~/.local/bin/code tunnel user login && ~/.local/bin/code tunnel service install --name $tunnel_name'"
     needs=
     [ "$passwordless" -eq 1 ] || needs=sudo
     [ "$allow_password" -eq 0 ] || needs="${needs:+$needs and }password logins"
@@ -2443,7 +2479,7 @@ main() {
     id='' hostname='' ubuntu='' template_storage='' storage='' disk='' cores='' memory='' swap=''
     bridge='' vlan='' ip='' gateway='' privileged='' onboot=''
     user='' key_file='' file_keys='' github_user='' add_github=0 github='' github_keys='' url_from='' url='' url_keys='' add_febkosq8_ssh_keys='' private_keys='' passwordless='' timezone='' ssh_port='' allow_root='' allow_password='' skip=''
-    tailscale='' docker='' node='' pnpm='' pm2='' cloudflared='' zsh='' git='' git_name='' git_email='' profile_name='' profile_email='' github_email=''
+    tailscale='' docker='' node='' pnpm='' pm2='' cloudflared='' vscode_tunnel='' zsh='' git='' git_name='' git_email='' profile_name='' profile_email='' github_email=''
     dns='' docker_no_sudo='' node_version='' github_ssh='' gpg_file='' gpg_id='' gpg_name='' gpg_dir='' gpg_stop='' gpg_copied='' user_default=''
     git_flag='' node_flag=''
     max_tries='' block_forwarding='' allow_x11='' open_ports='' interfaces='' forward='' ban_after='' ban_time='' never_ban=''
@@ -2514,6 +2550,7 @@ main() {
             --pnpm) pnpm=1 node=1 node_flag=${node_flag:-$1}; shift ;;
             --pm2) pm2=1 node=1 node_flag=${node_flag:-$1}; shift ;;
             --cloudflared) cloudflared=1; shift ;;
+            --vscode-tunnel) vscode_tunnel=1; shift ;;
             --git) git=1 git_flag=${git_flag:-$1}; shift ;;
             --zsh) zsh=1; shift ;;
             --no-passwordless-sudo|--no-docker-without-sudo|--no-pnpm|--no-zsh|--no-git|--no-git-use-github-ssh) turned_off="$turned_off $1"; shift ;;
@@ -2688,7 +2725,7 @@ main() {
     # After going back, the questions start again with these as they are now, so that nothing of a dropped answer stays. Every
     # variable that ask_questions changes and that has a value before it must be here.
     back_run ask_questions 'id hostname ubuntu template_storage storage disk cores memory swap bridge vlan ip gateway privileged onboot
-        github_user profile_name profile_email github_email user_default user skip git tailscale docker node cloudflared
+        github_user profile_name profile_email github_email user_default user skip git tailscale docker node cloudflared vscode_tunnel
         key_file github github_keys url url_keys add_febkosq8_ssh_keys private_keys gpg_file gpg_id gpg_name passwordless timezone
         never_ban_host never_ban_host_on never_ban ssh_port allow_root allow_password max_tries block_forwarding allow_x11
         open_ports interfaces forward ban_after ban_time routes exit_node accept_routes docker_no_sudo node_version pnpm pm2
@@ -2785,7 +2822,7 @@ ask_questions() {
     given "User" --user "$user" || { ask "User to create inside the container" "$user_default" check_new_user; user=$answer; }
     [ -z "$back" ] || return 0
     git_given=$git picks_offered='' picks_on='' entries=''
-    for step in $skippable git tailscale docker node cloudflared; do
+    for step in $skippable git tailscale docker node cloudflared vscode-tunnel; do
         pick=1 pick_given='' pick_flag="--$step"
         case $step in
             # A text has up to 55 characters, to fit 80 columns.
@@ -2802,6 +2839,7 @@ ask_questions() {
             docker) text="Runs apps in boxes of their own, easy to add and remove"; pick_given=$docker pick=0 ;;
             node) text="Runs JavaScript apps, such as many websites and bots"; pick_given=$node pick_flag=$node_flag pick=0 ;;
             cloudflared) text="Puts an app online without an open port. Set up later"; pick_given=$cloudflared pick=0 ;;
+            vscode-tunnel) text="VS Code Tunnel: opens it from anywhere. Sign in later"; pick_given=$vscode_tunnel pick=0 ;;
         esac
         if skipped "$step"; then
             from_flag "Script $step" --skip no
@@ -2824,7 +2862,7 @@ ask_questions() {
         debug "No list of scripts, as options settled each one."
         check check_picks ''
     fi
-    debug "Scripts that do not run: $(quoted "${skip# }"). Git '${git:-0}', Tailscale '${tailscale:-0}', Docker '${docker:-0}', Node.js '${node:-0}', Cloudflared '${cloudflared:-0}', with 1 for one that runs."
+    debug "Scripts that do not run: $(quoted "${skip# }"). Git '${git:-0}', Tailscale '${tailscale:-0}', Docker '${docker:-0}', Node.js '${node:-0}', Cloudflared '${cloudflared:-0}', VS Code Tunnel '${vscode_tunnel:-0}', with 1 for one that runs."
 
     # In the order of the list below.
     [ -z "$key_file" ] || from_flag "Public SSH keys from a file" --add-file-public-ssh-keys "$key_file"
@@ -2969,6 +3007,7 @@ ask_questions() {
     [ "$pnpm" -eq 0 ] || extras="$extras pnpm"
     [ "$pm2" -eq 0 ] || extras="$extras pm2"
     [ "$cloudflared" -eq 0 ] || extras="$extras cloudflared"
+    [ "$vscode_tunnel" -eq 0 ] || extras="$extras vscode-tunnel"
     git_as="${git_name:+$git_name <$git_email>}"
     gpg_shown="$gpg_id, $gpg_name"
     [ "$gpg_name" != - ] || gpg_shown="$gpg_id, $none_text"
@@ -3129,9 +3168,10 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
     fi
     root_step create-user.sh "$@"
     cleanup
-    user_home=$(in_container getent passwd "$user" | cut -d: -f6)
+    user_home=$(in_container getent passwd "$user" | cut -d: -f3,6)
+    user_id=${user_home%%:*} user_home=${user_home#*:}
     [ -n "$user_home" ] || fail "Could not find the home folder of '$user'."
-    debug "Home folder of '$user' in the container: '$user_home'."
+    debug "Home folder of '$user' in the container: '$user_home'. User ID: '$user_id'."
     if [ "$git" -eq 1 ]; then
         root_step latest-git.sh
         set -- --defaults --git-name "$git_name" --git-email "$git_email"
@@ -3174,7 +3214,7 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
         root_step fail2ban.sh "$@"
     fi
 
-    stage_start Tools $((docker + node + cloudflared + $(count_kept shell-profile)))
+    stage_start Tools $((docker + node + cloudflared + vscode_tunnel + $(count_kept shell-profile)))
     if ! skipped shell-profile; then
         if [ "$zsh" -eq 1 ]; then user_step shell-profile.sh --defaults --default-zsh; else user_step shell-profile.sh --defaults; fi
     fi
@@ -3190,6 +3230,7 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
         user_step node.sh "$@"
     fi
     [ "$cloudflared" -eq 0 ] || root_step cloudflared.sh
+    [ "$vscode_tunnel" -eq 0 ] || user_step vscode-tunnel.sh --vscode-tunnel-sign-in-later
 
     # What only the user can do is left for the to-do script, so the run never waits for it.
     todo_made=0 restart_failed=0 update_failed=0

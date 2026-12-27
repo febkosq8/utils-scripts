@@ -55,6 +55,14 @@ case $address in
             printf 403
         fi
         ;;
+    https://update.code.visualstudio.com/*)
+        # Microsoft's answer about the newest program for VS Code Tunnels, and then the program itself.
+        echo "$address" >> "$TEST_FOLDER/calls"
+        cat "$TEST_FOLDER/flag.tunnel-release" > "$output_file"
+        ;;
+    https://vscode.example/*)
+        cat "$TEST_FOLDER/flag.tunnel-archive" > "$output_file"
+        ;;
     https://keys.example/*)
         echo "$address" >> "$TEST_FOLDER/calls"
         cat "$TEST_FOLDER/web" > "$output_file"

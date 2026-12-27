@@ -1015,7 +1015,7 @@ answer_script all-given ubuntu-container.sh "|||n" $required_options $container_
     --passwordless-sudo --timezone Europe/London --skip shell-profile --skip firewall \
     --skip fail2ban --skip auto-updates --ssh-port 22 --ssh-max-login-tries 3 --ssh-block-forwarding --ssh-allow-root-login \
     --ssh-allow-password-login --docker --docker-without-sudo --node --node-version 24 --pnpm --pm2 --cloudflared \
-    --git-name a --git-email a@b.c --git-use-github-ssh
+    --vscode-tunnel --git-name a --git-email a@b.c --git-use-github-ssh
 check all-given "exit code 1 after the answer no" has_exit_code 1
 check all-given "a warning says that you stopped it, where, and that nothing was created" \
     shows "\[WARN\] \[core\] You stopped this after .*, in stage 2 of 7 (Questions)\. Nothing was created\."

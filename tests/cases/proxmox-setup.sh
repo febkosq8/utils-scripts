@@ -28,7 +28,7 @@ run_shows_nowhere() {
 #@ ubuntu-container
 reset_system
 use_proxmox
-run_script extras ubuntu-container.sh --defaults $required_options --docker --tailscale --pnpm --zsh --cloudflared \
+run_script extras ubuntu-container.sh --defaults $required_options --docker --tailscale --pnpm --zsh --cloudflared --vscode-tunnel \
     --git-name 'José Ünal' --git-email a@b.c --add-febkosq8-public-ssh-keys --passwordless-sudo --skip firewall --skip fail2ban
 keys_address=github.com/febkosq8/utils-scripts/blob/main/scripts/ssh/ssh-keys.pub
 keys_link="<a href=\"https://$keys_address\">$keys_address</a>"
@@ -42,6 +42,7 @@ check extras "Tailscale leaves the sign-in for later" called_like "tailscale.sh 
 check extras "Node.js comes with pnpm" called_like "node.sh --defaults --pnpm$"
 check extras "zsh becomes the shell" called_like "shell-profile.sh --defaults --default-zsh"
 check extras "Cloudflared is installed" called_like cloudflared.sh
+check extras "VS Code Tunnel leaves the sign-in for later" called_like "vscode-tunnel.sh --vscode-tunnel-sign-in-later$"
 check extras "the newest Git comes right before the Git settings" \
     equals $'setup/latest-git.sh\nsetup/git.sh' "$steps_from_latest_git"
 check extras "the user gets the keys of Febkosq8 and sudo without a password" \

@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.8.3'
+version='1.8.4'
 title='Automatic updates setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on daily automatic updates at 03:00, server time. The system restarts 20 minutes after the update, only when an update needs it.'
@@ -315,7 +315,7 @@ main() {
         warn "The system does not restart by itself. Some updates only work after a restart."
     fi
     ! command -v apt-get >/dev/null 2>&1 ||
-        warn "Packages from added sources, such as Docker or VS Code, do not update by themselves. For those, run: sudo apt update && sudo apt upgrade"
+        warn "Packages from added sources, such as Docker or Cloudflared, do not update by themselves. For those, run: sudo apt update && sudo apt upgrade"
 }
 
 main "$@"

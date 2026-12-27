@@ -22,7 +22,7 @@ Every setting has an option. The script checks each answer at once, and asks aga
 > - To set options, type them at the end of the command, right after `-s --`.
 > - Replace the parts in `< >`, with the brackets, by your own values. Only `<none>` is no such part: it shows that there is no value.
 
-Add `--defaults` to skip the questions and use the default for everything you leave out. This also happens when there is no terminal, such as in automation. The script then stops if a required option is missing. A wrong option always stops it. Cloudflared, VS Code, Login messages, Latest Git and Quiet messages ask nothing, so they do not take `--defaults`.
+Add `--defaults` to skip the questions and use the default for everything you leave out. This also happens when there is no terminal, such as in automation. The script then stops if a required option is missing. A wrong option always stops it. Cloudflared, VS Code Tunnel, Login messages, Latest Git and Quiet messages have no questions of their own, so they do not take `--defaults`.
 
 Before it asks or changes anything, a script checks the machine and shows each check. If one fails, it stops there.
 
@@ -76,7 +76,7 @@ Unless you give `--no-state-file`, each run writes a state file with everything 
 | 11 | [Node.js](#nodejs) | nvm, Node.js, pnpm, PM2 | your user |
 | 12 | [Cloudflared](#cloudflared) | Cloudflare Tunnel program | root |
 | 13 | [Login messages](#login-messages) | Warning banner and system summary | root |
-| 14 | [VS Code](#vs-code) | Code editor | root |
+| 14 | [VS Code Tunnel](#vs-code-tunnel) | Opens this computer in VS Code or a browser from anywhere | your user |
 | 15 | [Remote desktop](#remote-desktop) | Open the desktop from another computer | root |
 | 16 | [Quiet messages](#quiet-messages) | Hides the welcome text and package news | root |
 | 17 | [Automatic updates](#automatic-updates) | Installs updates every day | root |
@@ -547,24 +547,36 @@ curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts
 
 Shows a [warning banner](./login-banner.txt) before login, and a [summary](./login-summary.sh) of the system and its recent alerts after login. If `/etc/ssh/sshrc` already has other content, a dated copy is kept next to it. If a user may not read a log, the summary says so for that log.
 
-## VS Code
+## VS Code Tunnel
 
-**Run** - asks nothing.
+**Interactive mode** - asks you to sign in.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode.sh | sudo sh -s --
+curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode-tunnel.sh | sh -s --
 ```
 
 **Examples with CLI flags**
 
 ```sh
 # Show more detail while it runs
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode.sh | sudo sh -s -- --verbose
+curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode-tunnel.sh | sh -s -- --verbose
 ```
 
-Installs VS Code from Microsoft's package source on `apt` and `dnf` systems. On Arch it installs `code` from Arch's own packages, which is the open source build without Microsoft's own parts.
+```sh
+# Install it now and sign in later
+curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode-tunnel.sh | sh -s -- --vscode-tunnel-sign-in-later
+```
 
-On `apt` and `dnf` systems, to open this computer from a browser, run `code tunnel` as your own user.
+Sets up a [VS Code Tunnel](https://code.visualstudio.com/docs/remote/tunnels), so you can open this computer in VS Code or a browser from anywhere. It installs only Microsoft's small program for tunnels, not the editor, as `~/.local/bin/code`. The download must match Microsoft's SHA-256 checksum. A VS Code that is already installed stays as it is.
+
+You sign in with GitHub or Microsoft, and answer Microsoft's licence question yourself. The tunnel then runs as a service of your user and starts with the computer, also when you are not logged in. Its name is the host name, up to 20 characters. If the tunnel already runs, the script changes nothing. Without a terminal, it only installs the program and shows the commands for the rest.
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--vscode-tunnel-sign-in-later` | Only installs the program. Shows the commands that sign in and start the tunnel later. | Off |
+
+> [!WARNING]
+> Whoever gets into your GitHub or Microsoft account can open this computer as your user through the tunnel.
 
 ## Remote Desktop
 
@@ -671,6 +683,6 @@ It never restarts when no update needs it. Each system uses its own way:
 | `dnf` | `dnf-automatic` | `/etc/dnf/automatic.conf`. The script keeps a dated copy of your old one |
 | `pacman` | A service of this script, `auto-updates` | `/etc/systemd/system/auto-updates.service` |
 
-On `apt` systems, only the system's own packages update by themselves. Packages from added sources, such as Docker, VS Code or the Git team's Git, do not. For those, run `sudo apt update && sudo apt upgrade` now and then.
+On `apt` systems, only the system's own packages update by themselves. Packages from added sources, such as Docker, Cloudflared or the Git team's Git, do not. For those, run `sudo apt update && sudo apt upgrade` now and then.
 
 On Arch, updates sometimes need a step by hand, so read the [Arch news](https://archlinux.org/news/) now and then. There, only a new kernel leads to a restart.

@@ -104,6 +104,7 @@ check_container_options() {
                 --full-name) ;;  # It takes the Git name.
                 --default-zsh) ;;  # --zsh does it.
                 --tailscale-sign-in-later) ;;  # The to-do script does the sign-in.
+                --vscode-tunnel-sign-in-later) ;;  # The to-do script does the sign-in.
                 *) missing_options="$missing_options $option" ;;
             esac
         done
@@ -1147,12 +1148,12 @@ check_help $first_scripts
 check_no_state_file $first_scripts
 check_container_options $first_scripts
 
-#@ latest-git login-messages node quiet-messages remote-desktop shell-profile tailscale ubuntu-container vscode
-last_scripts="latest-git login-messages node quiet-messages remote-desktop shell-profile tailscale ubuntu-container vscode"
+#@ latest-git login-messages node quiet-messages remote-desktop shell-profile tailscale ubuntu-container vscode-tunnel
+last_scripts="latest-git login-messages node quiet-messages remote-desktop shell-profile tailscale ubuntu-container vscode-tunnel"
 check_help $last_scripts
 check_no_state_file $last_scripts
-# Without remote-desktop and vscode: a container has no desktop.
-check_container_options latest-git login-messages node quiet-messages shell-profile tailscale
+# Without remote-desktop: a container has no desktop.
+check_container_options latest-git login-messages node quiet-messages shell-profile tailscale vscode-tunnel
 
 #@ create-user
 # The account keeps what usermod sets. The old name has a room and a phone number behind it.

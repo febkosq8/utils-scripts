@@ -42,6 +42,14 @@ shift 3
 [ "$1" != env ] || shift 8
 case $1 in FEBKOSQ8_COLOR=*) shift ;; esac
 
+# The VS Code Tunnel of the to-do script, as the user.
+case $* in
+    *" is-active --quiet code-tunnel.service") [ -f "$TEST_FOLDER/flag.tunnel-runs" ]; exit ;;
+    *"/code tunnel user show") [ -f "$TEST_FOLDER/flag.tunnel-signed-in" ]; exit ;;
+    *"/code tunnel user login") : > "$TEST_FOLDER/flag.tunnel-signed-in"; exit ;;
+    *"/code tunnel service install "*) [ ! -f "$TEST_FOLDER/flag.no-tunnel" ] && : > "$TEST_FOLDER/flag.tunnel-runs"; exit ;;
+esac
+
 case $1 in
     tailscale)
         case $2 in

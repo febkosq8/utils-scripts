@@ -98,7 +98,7 @@ Each run writes a state file on the host, and each step writes its own inside th
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `--verbose` | Shows more detail on screen, such as when each check starts and ends, here and in every step. The state files always have it. | Off |
-| `--state-dir <pathToStateFolder>` | Writes the state files to `<pathToStateFolder>`, on the host and inside the container. Shell profile, Git and Node.js run as the new user, so they always use that user's `~/.local/state/febkosq8-utils-scripts` instead. | `~/.local/state/febkosq8-utils-scripts` |
+| `--state-dir <pathToStateFolder>` | Writes the state files to `<pathToStateFolder>`, on the host and inside the container. Shell profile, Git, Node.js and VS Code Tunnel run as the new user, so they always use that user's `~/.local/state/febkosq8-utils-scripts` instead. | `~/.local/state/febkosq8-utils-scripts` |
 | `--no-state-file` | Leaves no state files or other logs, on the host or inside the container. If a run fails, there is then nothing to look at afterwards. Cannot be used with `--state-dir`. | Off |
 
 ### Setup options
@@ -145,6 +145,7 @@ Each run writes a state file on the host, and each step writes its own inside th
 | `--no-pnpm` | Installs Node.js without pnpm. | Off |
 | `--pm2` | Also installs PM2 and starts it at boot. Includes `--node`. | Off |
 | `--cloudflared` | Installs Cloudflared. | Off |
+| `--vscode-tunnel` | Installs Microsoft's program for a VS Code Tunnel, so the user can open the container in VS Code or a browser from anywhere. You sign in [at the end](#what-is-left-to-do). | Off |
 | `--zsh` | Installs zsh and makes it the user's default shell. Needs the `shell-profile` step. | On, unless you skip that step |
 | `--no-zsh` | Keeps Bash as the user's shell. | Off |
 | `--git` | Installs the newest Git from the Git team, and sets it up for the user. Needs a name and email. | On with `--github-user`, `--git-name`, `--git-email` or `--git-add-private-gpg-key`, or else off |
@@ -196,11 +197,12 @@ The steps run in this order. Each one is the normal setup script. The ones that 
 | 10 | [Docker](../README.md#docker) | With `--docker` | |
 | 11 | [Node.js](../README.md#nodejs) | With `--node` | |
 | 12 | [Cloudflared](../README.md#cloudflared) | With `--cloudflared` | |
-| 13 | [Login messages](../README.md#login-messages) | Unless skipped | |
-| 14 | [Quiet messages](../README.md#quiet-messages) | Unless skipped | |
-| 15 | [Automatic updates](../README.md#automatic-updates) | Unless skipped | Late, so its `apt` runs do not get in the way |
-| 16 | Full update, as `aup` does it | Always | After all scripts, so everything they installed is up to date |
-| 17 | Wrap-up: removes temporary files from the container, restarts it, and writes the script for [what is left to do](#what-is-left-to-do) | Always. The restart and the script only when needed | Last, as only the full update shows if a restart is needed |
+| 13 | [VS Code Tunnel](../README.md#vs-code-tunnel) | With `--vscode-tunnel` | Needs the user. You sign in at the end |
+| 14 | [Login messages](../README.md#login-messages) | Unless skipped | |
+| 15 | [Quiet messages](../README.md#quiet-messages) | Unless skipped | |
+| 16 | [Automatic updates](../README.md#automatic-updates) | Unless skipped | Late, so its `apt` runs do not get in the way |
+| 17 | Full update, as `aup` does it | Always | After all scripts, so everything they installed is up to date |
+| 18 | Wrap-up: removes temporary files from the container, restarts it, and writes the script for [what is left to do](#what-is-left-to-do) | Always. The restart and the script only when needed | Last, as only the full update shows if a restart is needed |
 
 After the restart, the setup waits up to 2 minutes until the network works again. If the restart does not work, the setup still finishes, and the end shows the command to run for it.
 
@@ -211,7 +213,7 @@ Harden SSH turns off root logins and password logins, unless you use `--ssh-allo
 
 For `--ssh-allow-root-login`, it must be one of the first three, as root does not get Febkosq8's keys.
 
-Git, Shell profile and Node.js run as the user and may call `sudo`. So with `--no-passwordless-sudo`, the user may still use `sudo` without a password while one of them runs. That rule is removed right after each one, even when it fails.
+Git, Shell profile, Node.js and VS Code Tunnel run as the user and may call `sudo`. So with `--no-passwordless-sudo`, the user may still use `sudo` without a password while one of them runs. That rule is removed right after each one, even when it fails.
 
 To open a shell in the container from the host, run `pct enter <containerId>`.
 
@@ -220,6 +222,7 @@ To open a shell in the container from the host, run `pct enter <containerId>`.
 After you confirm, the script never waits for you. What is left comes at the end, in a colored block with one line to copy and run on the host. That line does these, one after the other, and leaves out what is not needed:
 
 - Sign in to Tailscale, with `--tailscale`. Shared networks and an exit node also need your approval in its admin console.
+- Sign in with GitHub or Microsoft for the VS Code Tunnel, and start it, with `--vscode-tunnel`. This runs as the container's user, never as root. You answer Microsoft's licence question yourself. The tunnel has the host name of the container, up to 20 characters, and starts again after a restart.
 - Choose the user's password, with `--no-passwordless-sudo` or `--ssh-allow-password-login`.
 - Choose root's password, with `--ssh-allow-root-login` and `--ssh-allow-password-login`.
 
@@ -227,3 +230,6 @@ After you confirm, the script never waits for you. What is left comes at the end
 > That line runs a small script, `to-do-<containerId>.sh`, in root's `~/.local/state/febkosq8-utils-scripts`. You can run it later or again: it does only what is left, and removes itself when all is done. It holds no password, key or sign-in link. It shows each command before it runs, and keeps a state file like the other scripts, without what you type and without the sign-in link.
 
 It is in your `--state-dir` instead if only root can change that folder. With `--no-state-file` there is no such script, and the list shows plain commands.
+
+> [!WARNING]
+> Whoever gets into the user's GitHub or Microsoft account can open this container through the VS Code Tunnel.

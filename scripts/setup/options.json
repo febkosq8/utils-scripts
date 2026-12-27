@@ -1264,22 +1264,31 @@
       ]
     },
     {
-      "id": "vs-code",
-      "name": "VS Code",
-      "description": "Installs VS Code from Microsoft's package source, or its open source build on Arch.",
-      "path": "scripts/setup/vscode.sh",
-      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode.sh",
+      "id": "vs-code-tunnel",
+      "name": "VS Code Tunnel",
+      "description": "Sets up a VS Code Tunnel, so you can open this computer in VS Code or a browser from anywhere. It installs only Microsoft's small program for tunnels, not the editor.",
+      "path": "scripts/setup/vscode-tunnel.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode-tunnel.sh",
       "platforms": [
         "Linux"
       ],
-      "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode.sh | sudo sh -s --",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode.sh | sudo sh -s -- {args}",
+      "runAs": "user",
+      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode-tunnel.sh | sh -s --",
+      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode-tunnel.sh | sh -s -- {args}",
       "notes": [
-        "This script takes no options.",
-        "To open this computer from a browser on an apt or dnf system, run code tunnel as your own user."
+        "Run it as your own user, without sudo.",
+        "You sign in with GitHub or Microsoft, and answer Microsoft's licence question yourself.",
+        "Whoever gets into your GitHub or Microsoft account can open this computer as your user through the tunnel.",
+        "The name of the tunnel is the host name, up to 20 characters. If the tunnel already runs, the script changes nothing."
       ],
       "options": [
+        {
+          "flag": "--vscode-tunnel-sign-in-later",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Only installs the program. Shows the commands that sign in and start the tunnel later.",
+          "default": false
+        },
         {
           "flag": "--verbose",
           "type": "boolean",
@@ -1465,7 +1474,7 @@
         "The system restarts by itself 20 minutes after the update has finished, only when an update needs it. All apps then stop for a short time. To stop a planned restart, run sudo shutdown -c.",
         "An update that runs in the day, such as after the system was off at night, also restarts the system in the day. With --auto-updates-reboot-at, it waits for the next time you gave.",
         "The settings are in /etc/apt/apt.conf.d/52auto-updates, /etc/dnf/automatic.conf or /etc/systemd/system/auto-updates.service.",
-        "On apt systems, packages from added sources, such as Docker or VS Code, do not update by themselves.",
+        "On apt systems, packages from added sources, such as Docker or Cloudflared, do not update by themselves.",
         "On Arch, updates sometimes need a step by hand, so read the Arch news now and then. There, only a new kernel leads to a restart."
       ],
       "options": [

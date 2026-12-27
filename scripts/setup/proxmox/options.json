@@ -1009,6 +1009,15 @@
           "default": false
         },
         {
+          "flag": "--vscode-tunnel",
+          "type": "boolean",
+          "group": "Extras",
+          "section": "More tools",
+          "description": "Installs Microsoft's program for a VS Code Tunnel, so the user can open the container in VS Code or a browser from anywhere. You sign in at the end, with the to-do script.",
+          "warning": "Whoever gets into the user's GitHub or Microsoft account can open this container through the tunnel.",
+          "default": false
+        },
+        {
           "flag": "--zsh",
           "type": "boolean",
           "group": "Extras",

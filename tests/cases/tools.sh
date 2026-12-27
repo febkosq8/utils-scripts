@@ -248,22 +248,73 @@ run_script with-user docker.sh --user me
 check with-user "exit code 0" has_exit_code 0
 check with-user "the user me joins the docker group" called "usermod -aG docker me"
 
-#@ vscode
+#@ vscode-tunnel
+# A normal user with a D-Bus session, whose tunnel does not run yet.
 reset_system
-mkdir -p "$test_folder/root/usr/share/keyrings" "$test_folder/root/etc/apt/sources.list.d"
-test_case "vscode"
-run_script ubuntu vscode.sh
-check ubuntu "exit code 0" has_exit_code 0
-check ubuntu "the package source names its signing key" \
-    file_has "$test_folder/root/etc/apt/sources.list.d/vscode.sources" "Signed-By"
+fake id 'case "$*" in -u) echo 1000 ;; -un) echo me ;; esac'
+fake uname 'case $* in -n) echo proxmox.example ;; -m) echo x86_64 ;; esac'
+fake dpkg ':'
+fake systemctl '
+    echo "systemctl $*" >> "$TEST_FOLDER/calls"
+    case $* in *" is-active "*) [ -f "$TEST_FOLDER/flag.tunnel-runs" ] ;; esac'
+mkdir -p "$test_folder/root/run/user/1000"
+touch "$test_folder/root/run/user/1000/bus"
 
-#@ vscode
-use_system arch pacman
-test_case "vscode on Arch"
-run_script arch vscode.sh
-check arch "exit code 0" has_exit_code 0
-check arch "the package of Arch is installed" called "pacman -S --needed --noconfirm code"
-check arch "the output says it is the open source build" shows "open source build"
+# The program in Microsoft's archive. It writes down its calls, and is signed in after a login.
+mkdir -p "$test_folder/tunnel-program"
+printf '%s\n' '#!/bin/sh' \
+    'echo "code $*" >> "$TEST_FOLDER/calls"' \
+    'case $* in' \
+    '    --version) echo "code 1.2.3" ;;' \
+    '    "tunnel user show") [ -f "$TEST_FOLDER/flag.tunnel-signed-in" ] ;;' \
+    '    "tunnel user login") touch "$TEST_FOLDER/flag.tunnel-signed-in" ;;' \
+    'esac' > "$test_folder/tunnel-program/code"
+tar -czf "$test_folder/flag.tunnel-archive" -C "$test_folder/tunnel-program" code
+archive_checksum=$(sha256sum "$test_folder/flag.tunnel-archive" | cut -d ' ' -f 1)
+wrong_checksum=$(printf '%064d' 0)
+installed_program=$home_folder/.local/bin/code
+
+# Usage: write_tunnel_release CHECKSUM. Microsoft's answer about the newest program.
+write_tunnel_release() {
+    printf '{"url":"https://vscode.example/code.tar.gz","productVersion":"1.2.3","sha256hash":"%s"}' "$1" \
+        > "$test_folder/flag.tunnel-release"
+}
+
+test_case "vscode-tunnel: a wrong checksum"
+write_tunnel_release "$wrong_checksum"
+run_script wrong-checksum vscode-tunnel.sh
+check wrong-checksum "exit code 1" has_exit_code 1
+check wrong-checksum "an error about the checksum" shows "ERROR.*does not match Microsoft's SHA-256 checksum"
+check wrong-checksum "nothing is installed" not test -e "$installed_program"
+
+test_case "vscode-tunnel: sign in later"
+write_tunnel_release "$archive_checksum"
+answer_script later vscode-tunnel.sh '' --vscode-tunnel-sign-in-later
+check later "exit code 0" has_exit_code 0
+check later "the program for this processor" \
+    called "https://update.code.visualstudio.com/api/update/cli-alpine-x64/stable/latest"
+check later "the program is installed for the user" test -x "$installed_program"
+check later "the user's services start with the computer" called "sudo loginctl enable-linger me"
+check later "no sign-in" not called "code tunnel user login"
+check later "no service" not called_like "code tunnel service install"
+check later "the output has the command to sign in" shows "$installed_program tunnel user login"
+check later "the output has the command for the service" shows "$installed_program tunnel service install --name proxmox"
+
+test_case "vscode-tunnel: sign in now"
+answer_script now vscode-tunnel.sh ''
+check now "exit code 0" has_exit_code 0
+check now "the service comes after the sign-in, with the host name" \
+    called_before "code tunnel user login" "code tunnel service install --name proxmox"
+check now "the licence is never accepted for the user" not called_like "accept-server-license-terms"
+check now "the output has the address of the tunnel" shows "https://vscode.dev/tunnel/proxmox$"
+
+test_case "vscode-tunnel: already running"
+touch "$test_folder/flag.tunnel-runs"
+answer_script running vscode-tunnel.sh ''
+check running "exit code 0" has_exit_code 0
+check running "the output says so" shows "The tunnel of 'me' already runs, so nothing was changed\.$"
+check running "nothing is downloaded" not called_like "update.code.visualstudio.com"
+check running "the program is not called" not called_like "^code "
 
 #@ node
 reset_system
