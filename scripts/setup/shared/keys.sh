@@ -2,7 +2,7 @@
 # Reads SSH keys and names from GitHub, the web and this machine. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.11.0
+# Version: 1.12.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Usage: github_name VALUE. Prints the account name in a name or github.com address, or nothing if it is neither.
@@ -152,10 +152,158 @@ check_url() {
     esac
 }
 
+# Usage: gpg_as USER COMMAND... Runs a command as USER of this machine, with the home folder and the keyring of USER. Only root can do that
+# for someone else, so without root USER is the one who runs this script.
+gpg_as() {
+    gpg_owner=$1
+    shift
+    set -- env -u GNUPGHOME HOME="$(home_of "$gpg_owner")" "$@"
+    if [ "$gpg_owner" = root ] || [ "$(id -u)" -ne 0 ]; then "$@"; else runuser -u "$gpg_owner" -- "$@"; fi
+}
+
+# Usage: git_github_user USER. Prints the GitHub user in the Git settings of USER of this machine, or nothing.
+git_github_user() {
+    command -v git >/dev/null 2>&1 || return 0
+    (
+        cd /
+        gpg_as "$1" git config --global --get github.user ||
+            gpg_as "$1" git config --global --get user.email | sed -nE 's/^[0-9]+\+([A-Za-z0-9-]+)@users\.noreply\.github\.com$/\1/p'
+    ) 2>/dev/null </dev/null | head -n 1
+}
+
+# Usage: ssh_github COMMAND FILE. Gives COMMAND, such as show_read or exec, the command that asks GitHub whose private SSH key FILE is.
+# ssh tries only this key, as a config file could name others. It asks nothing, leaves nothing in known_hosts, and uses no agent, as
+# that can have the keys of another machine. With no shared connection, nothing stays open.
+# shortcut: ssh gives a % in the file name a meaning of its own, so such a key gets no answer. Give ssh a link to it if someone has one.
+ssh_github() {
+    "$1" timeout 10 ssh -F none -i "$2" -o IdentitiesOnly=yes -T -n -a -x -S none -o BatchMode=yes -o ConnectTimeout=5 \
+        -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null -o IdentityAgent=none -o LogLevel=ERROR git@github.com
+}
+
+# Usage: github_keys_ask PATHS. Asks GitHub about each private SSH key of PATHS, one per line, up to 10 at the same time, as GitHub can
+# refuse more. Prints the path, the GitHub user or nothing, and the result of each, with tabs between them. It needs a shell of its own.
+github_keys_ask() {
+    reply_dir=$(mktemp -d)
+    reply_pids=
+    # shellcheck disable=SC2086 # One word for each process.
+    trap 'kill $reply_pids 2>/dev/null || :; rm -rf "$reply_dir"' 0
+    trap_signals
+    reply_no=0
+    while IFS= read -r key_path; do
+        reply_no=$((reply_no + 1))
+        # With exec, the kill above reaches timeout, which passes it on to ssh. The pipes to the state file must not stay open there.
+        ssh_github exec "$key_path" >"$reply_dir/$reply_no" 2>&1 </dev/null 3>&- 4>&- &
+        reply_pids="$reply_pids $!"
+        [ "$((reply_no % 10))" -ne 0 ] || { wait; reply_pids=; }
+    done <<EOF
+$1
+EOF
+    # GitHub gives no shell, so ssh always fails here. The answer is in its text.
+    wait
+    reply_pids='' reply_no=0
+    while IFS= read -r key_path; do
+        reply_no=$((reply_no + 1))
+        reply=$(cat "$reply_dir/$reply_no")
+        # The name of a deploy key has a slash in it, so it does not count.
+        reply_user=$(github_name "$(printf '%s\n' "$reply" | sed -n 's/^Hi \([A-Za-z0-9-]*\)! .*/\1/p' | head -n 1)")
+        case $reply_user:$reply in
+            :*'Hi '*/*'!'*) reply='a deploy key of a repository' ;;
+            :*'UNPROTECTED PRIVATE KEY'*) reply='not used by ssh because other users can read the file' ;;
+            :*'Permission denied'*) reply='not known to GitHub' ;;
+            :*) reply='no answer from GitHub' ;;
+            *) reply="GitHub user '$reply_user'" ;;
+        esac
+        printf '%s\t%s\t%s\n' "$key_path" "$reply_user" "$reply"
+    done <<EOF
+$1
+EOF
+}
+
+# Asks GitHub whose private SSH keys are on this machine, for the same keys that ask_private_keys lists. Sets $github_found to the first
+# GitHub user, or to nothing. $github_rows gets a row for each GitHub user, with a tab and the key files, and $github_none a line that
+# says why there is none.
+ssh_github_user() {
+    github_found='' github_rows='' github_none='' github_said='' github_ask=''
+    command -v ssh >/dev/null 2>&1 || { debug "There is no ssh on $this_machine, so GitHub is not asked whose SSH keys are there."; return 0; }
+    private_keys_find_once
+    if [ -z "$keys_found" ]; then
+        debug "There is no private SSH key on $this_machine, so GitHub is not asked."
+        return 0
+    fi
+    while IFS= read -r key_path; do
+        case $key_path in
+            *'has a passphrase')
+                github_said="$github_said${key_path%%"$back_tab"*}$back_tab${back_tab}not asked because of its passphrase$back_nl" ;;
+            *) github_ask="$github_ask${github_ask:+$back_nl}${key_path%%"$back_tab"*}" ;;
+        esac
+    done <<EOF
+$keys_found
+EOF
+    if [ -n "$github_ask" ]; then
+        debug "Asking GitHub which account each private SSH key on $this_machine belongs to, up to 10 at the same time."
+        while IFS= read -r key_path; do ssh_github show_read "$key_path"; done <<EOF
+$github_ask
+EOF
+        busy_start 'Asking GitHub whose SSH keys these are...'
+        github_said=$github_said$(github_keys_ask "$github_ask")
+        busy_stop
+    fi
+    github_said=${github_said%"$back_nl"}
+    while IFS= read -r key_path; do
+        debug "SSH key '${key_path%%"$back_tab"*}': ${key_path##*"$back_tab"}."
+    done <<EOF
+$github_said
+EOF
+    github_rows=$(printf '%s\n' "$github_said" | awk -F '\t' '
+        $2 == "" { next }
+        !($2 in files) { user[++n] = $2; files[$2] = $1; next }
+        { files[$2] = files[$2] ", " $1 }
+        END { for (i = 1; i <= n; i++) print user[i] "\t" files[user[i]] }')
+    github_found=${github_rows%%"$back_tab"*}
+    [ -n "$github_found" ] ||
+        github_none="GitHub gave no user name for the private SSH keys on $this_machine: $(printf '%s\n' "$github_said" | awk -F '\t' '
+            !($3 in count) { why[++n] = $3 }
+            { count[$3]++ }
+            END { for (i = 1; i <= n; i++) printf "%s\047%d\047 %s", (i > 1 ? ", " : ""), count[why[i]], why[i] }')."
+}
+
+# Looks for a GitHub user name on this machine, as a default that the user can change. The SSH keys come first, then the Git settings of
+# root and of each login user, where the first name counts. Without root it only reads the settings of the user who runs this. Sets
+# $github_found to the name, or to nothing, and $github_found_text to where it is from. $github_rows stays only when there are several to
+# pick from. It never reads a token, and goes on without GitHub when there is no network.
+find_github_user() {
+    ssh_github_user
+    case $github_rows in
+        *"$back_nl"*)
+            github_found_text="Found '$(printf '%s\n' "$github_rows" | wc -l | tr -d ' ')' GitHub users, as GitHub knows several SSH keys on $this_machine."
+            return 0 ;;
+        ?*)
+            github_files=$(printf '%s\n' "${github_rows#*"$back_tab"}" | sed "s/, /', '/g")
+            github_found_text="Found GitHub user '$github_found', as GitHub knows an SSH key on $this_machine: '$github_files'."
+            github_rows=
+            return 0 ;;
+    esac
+    github_owners=$(id -un)
+    [ "$(id -u)" -ne 0 ] || github_owners="root $(login_users | grep -vx root)"
+    for github_owner in $github_owners; do
+        github_found=$(github_name "$(git_github_user "$github_owner")")
+        github_found_text="Found GitHub user '$github_found' in the Git settings of user '$github_owner' on $this_machine."
+        debug "Next place, the Git settings of user '$github_owner': found $(quoted "$github_found")."
+        [ -z "$github_found" ] || return 0
+    done
+}
+
+# Says where the default of find_github_user is from, and why no SSH key gave one.
+github_found_show() {
+    [ -z "$github_none" ] || log "$github_none"
+    [ -z "$github_found" ] || log "$github_found_text"
+}
+
 # Usage: github_fetch NAME_OR_ADDRESS. Reads the public SSH keys of an account.
-# The keys go into $github_keys and the name into $github. If it fails, both stay empty and $problem says why.
+# The keys go into $github_keys, the same ones for key_table into $github_notes and the name into $github. If it fails, all stay empty and
+# $problem says why.
 github_fetch() {
-    github='' github_keys=''
+    github='' github_keys='' github_notes=''
     find_problem check_github "$1"
     [ -n "$1" ] && [ -z "$problem" ] || return 0
     name=$(github_name "$1")
@@ -163,36 +311,160 @@ github_fetch() {
     [ "$curl_rc:$code" != 0:404 ] || problem="GitHub has no account called '$name'."
     [ -n "$fetched" ] || return 0
     keys_show
-    github=$name github_keys=$fetched
+    github=$name github_keys=$fetched github_notes=$fetched_notes
 }
 
-# Usage: url_fetch ADDRESS. The same for a text file on the web, with $url_keys and $url. Redirects must stay on https.
+# Usage: url_fetch ADDRESS. The same for a text file on the web, with $url_keys, $url_notes and $url. Redirects must stay on https.
 url_fetch() {
-    url='' url_keys=''
+    url='' url_keys='' url_notes=''
     find_problem check_url "$1"
     [ -n "$1" ] && [ -z "$problem" ] || return 0
     keys_fetch_once "$1" "$1" -L --max-redirs 5 --proto-redir '=https'
     [ -n "$fetched" ] || return 0
     keys_show
-    url=$1 url_keys=$fetched
+    url=$1 url_keys=$fetched url_notes=$fetched_notes
 }
 
 # The same as keys_fetch, but a script with a way back reads each address only once.
 keys_fetch_once() {
-    once 'fetched fetched_count fetch_prints fetch_bad fetch_site fetch_name code curl_rc problem' keys_fetch "$@"
+    once 'fetched fetched_notes fetched_count fetch_bad fetch_site fetch_name code curl_rc problem' keys_fetch "$@"
 }
 
-# Prints the fingerprints of the keys that keys_fetch read.
+# Says how many keys keys_fetch read. The keys themselves are in the table of key_table, with those of the other sources.
 keys_show() {
     [ -z "$say_off" ] || return 0
     [ "$fetch_bad" -eq 0 ] || warn "Left out '$fetch_bad' lines from '$fetch_site' that are not plain SSH keys."
-    log "SSH keys from '$fetch_name'. Whoever holds one of them can log in:"
-    printf '%s' "$fetch_prints"
+    log "SSH keys found at '$fetch_name': '$fetched_count'."
+}
+
+# awk functions for a line of authorized_keys. key_parse(LINE) returns 1 when LINE has a key, and sets key_type, key_data, key_note and
+# key_options, which is what stands in front of the key, such as from="10.0.0.1". A quoted value there can have spaces, or text that looks
+# like a key. short_key(DATA) leaves out the middle of a key. The keys of one type all start the same, so the end tells them apart.
+# Only plain characters count, as in the table, so run it with LC_ALL=C.
+key_awk='
+    function key_parse(line,    at, sign, in_quotes) {
+        gsub(/\t/, " ", line)
+        gsub(/[^ -~]/, "", line)
+        sub(/^ +/, "", line)
+        key_options = ""
+        if (line == "" || line ~ /^#/) return 0
+        if (line !~ /^(ssh-|ecdsa-|sk-)/) {
+            for (at = 1; at <= length(line); at++) {
+                sign = substr(line, at, 1)
+                if (sign == "\\" && substr(line, at + 1, 1) == "\"") at++
+                else if (sign == "\"") in_quotes = !in_quotes
+                else if (sign == " " && !in_quotes) break
+            }
+            key_options = substr(line, 1, at - 1)
+            line = substr(line, at)
+            sub(/^ +/, "", line)
+        }
+        if (line !~ /^(ssh-|ecdsa-|sk-)[^ ]+ +[^ ]/) return 0
+        key_type = key_data = key_note = line
+        sub(/ .*/, "", key_type)
+        sub(/^[^ ]+ +/, "", key_data)
+        sub(/ .*/, "", key_data)
+        sub(/^[^ ]+ +[^ ]+ */, "", key_note)
+        return 1
+    }
+    function short_key(data) { return length(data) > 33 ? substr(data, 1, 15) "..." substr(data, length(data) - 14) : data }'
+
+# Usage: key_table ROWS. Makes the table of public SSH keys that every script shows, for key_table_show. ROWS has a line for each key: the
+# source, a tab and the line as in authorized_keys. Other lines are left out, and a key that comes again too. The table goes into
+# $key_table_text and the number of its rows into $key_table_count. It fits 80 columns.
+# Most of it is text from someone else, so only plain characters stay. A key with options in front has a * at its type, as the comment is
+# free text and could claim anything.
+# With a number of columns as a second argument, the text is for key_tick and fits those. A line then has these parts, with a tab between them: a name for the key without spaces,
+# the key without its comment, the row of the table and the source. The name comes from the key, so it stays the same in another table.
+key_table() {
+    key_table_text=$(printf '%s\n' "$1" | LC_ALL=C tr -cd '\n\t\40-\176' |
+        LC_ALL=C awk -v none="$none_text" -v head="$color_bold$color_magenta" -v off="$color_off" -v ticks="${2:+1}" -v columns="${2:-80}" "$key_awk"'
+        function fit(text, wide) { return length(text) > wide ? substr(text, 1, wide - 3) "..." : text }
+        function put(row,    text) {
+            text = sprintf("%-" type_width "s  %-" key_width "s  %-" note_width "s  %s", type[row], key[row], fit(note[row], note_width), fit(source[row], source_width))
+            sub(/ +$/, "", text)
+            if (ticks) print name[row] "\t" line[row] "\t" text "\t" source[row]
+            else print "  " (row ? text : head text off)
+        }
+        function widest(cells,    row, wide) { for (row = 0; row <= count; row++) if (length(cells[row]) > wide) wide = length(cells[row]); return wide }
+        BEGIN { type[0] = "Type"; key[0] = "Public key"; note[0] = "Comment"; source[0] = "Source" }
+        {
+            at = index($0, "\t")
+            if (!at || !key_parse(substr($0, at + 1)) || seen[key_options, key_type, key_data]++) next
+            source[++count] = substr($0, 1, at - 1)
+            line[count] = (key_options == "" ? "" : key_options " ") key_type " " key_data
+            name[count] = length(key_data) > 20 ? substr(key_data, length(key_data) - 19) : key_data
+            gsub(/[^A-Za-z0-9+\/=]/, "_", name[count])
+            # The same key can also be there with options.
+            while (name[count] in named) name[count] = name[count] "-"
+            named[name[count]] = 1
+            sub(/@openssh\.com$/, "", key_type)
+            sub(/-sha2-/, "-", key_type)
+            type[count] = fit(key_type, 17) (key_options == "" ? "" : "*")
+            if (key_options != "") starred = 1
+            key[count] = short_key(key_data)
+            note[count] = key_note == "" ? none : key_note
+        }
+        END {
+            type_width = widest(type); key_width = widest(key); note_width = widest(note); source_width = widest(source)
+            # 2 in front of the row, or 9 with a box, and 2 between the columns. A comment keeps 8 when the source is long.
+            room = (ticks ? columns - 9 : 80 - 2) - 6 - type_width - key_width
+            if (source_width + note_width > room) {
+                least = note_width < 8 ? note_width : 8
+                if (source_width > room - least) source_width = room - least
+                note_width = room - source_width
+            }
+            for (row = 0; row <= count; row++) put(row)
+            if (starred && !ticks) print "  * This line starts with options, such as from= or command=."
+            print count + 0
+        }')
+    key_table_count=${key_table_text##*"$back_nl"}
+    key_table_text=${key_table_text%"$back_nl"*}
+}
+
+# Usage: key_rows SOURCE KEYS. Prints KEYS, one per line, as rows for key_table.
+key_rows() {
+    [ -z "$2" ] || printf '%s\n' "$2" | while IFS= read -r key_row; do printf '%s\t%s\n' "$1" "$key_row"; done
+}
+
+key_table_show() {
+    [ -z "$say_off" ] || return 0
+    printf '%s\n' "$key_table_text"
+    line_before='' file_gap=''
+}
+
+# Usage: keys_without KEYS [rows]. Prints what it reads, without the lines that have one of KEYS. Both have lines as in authorized_keys, and
+# with rows it reads rows for key_table. A key with other options in front of it is another key. The comment does not count.
+keys_without() {
+    { printf '%s\n' "$1" | LC_ALL=C sed 's/^/-/'; LC_ALL=C sed 's/^/+/'; } | LC_ALL=C awk -v rows="${2-}" "$key_awk"'
+        {
+            text = substr($0, 2)
+            is_key = key_parse(rows != "" && /^[+]/ ? substr(text, index(text, "\t") + 1) : text)
+        }
+        /^-/ { if (is_key) out[key_options, key_type, key_data] = 1; next }
+        !is_key || !((key_options, key_type, key_data) in out) { print text }'
+}
+
+# Usage: key_tick TITLE ROWS OFF CHECK. Shows the keys of ROWS, as for key_table, as a list where each one can be ticked. OFF has the keys
+# that start without a tick, as lines of authorized_keys. CHECK is as for tick, and can find the rows in $key_table_text. The keys without
+# a tick in the end go into $key_off, as such lines.
+key_tick() {
+    # A wide terminal shows more of the comments. On one below 80 columns, tick wraps the cells.
+    tick_look
+    key_table "$2" "$((tick_width > 80 ? tick_width : 80))"
+    key_table_rows=$(printf '%s\n' "$key_table_text" | tail -n +2)
+    ! printf '%s\n' "$key_table_rows" | cut -f 2 | grep -Eqv '^(ssh-|ecdsa-|sk-)' ||
+        log "A type with a * is of a line that starts with options, such as from= or command=."
+    tick "$1" "$(printf '%s\n' "$key_table_rows" | cut -f 1,2 | keys_without "$3" rows | cut -f 1 | paste -sd ' ' -)" \
+        "$(printf '%s\n' "$key_table_rows" | cut -f 3)" "$4" "$(printf '%s\n' "$key_table_text" | head -n 1 | cut -f 3)" \
+        "$(printf '%s\n' "$key_table_rows" | cut -f 1)"
+    [ -z "$back" ] || return 0
+    key_off=$(printf '%s\n' "$key_table_rows" | awk -F '\t' -v on=" $answer " '!index(on, " " $1 " ") { print $2 }')
 }
 
 # Usage: keys_fetch ADDRESS NAME [CURL_OPTION...]. Downloads public SSH keys, for keys_show.
-# NAME is shown to the user, and becomes the comment of each key. The keys go into $fetched and their number into
-# $fetched_count. If it fails, $fetched stays empty and $problem says why.
+# NAME is shown to the user, and becomes the comment of each key. The keys go into $fetched, their number into $fetched_count, and the keys
+# with the comment they came with into $fetched_notes. If it fails, $fetched stays empty and $problem says why.
 keys_fetch() {
     fetched='' code='' curl_rc=0
     fetch_url=$1 fetch_name=$2
@@ -278,7 +550,7 @@ keys_read() {
     fi
     : >"$fetch_dir/keys"
     fetch_bad=0
-    fetch_prints=
+    fetched_notes=
     while read -r type key comment || [ -n "$type" ]; do
         case $type in
             ''|'#'*) continue ;;
@@ -286,14 +558,14 @@ keys_read() {
             *) key= ;;
         esac
         case $key in ''|*[!A-Za-z0-9+/=]*) fetch_bad=$((fetch_bad + 1)); continue ;; esac
+        fetch_note="$type $key $comment"
         [ -n "${1-}" ] && [ -n "$comment" ] || comment=$fetch_name
         printf '%s %s %s\n' "$type" "$key" "$comment" >"$fetch_dir/key"
-        if ! print=$(ssh-keygen -l -f "$fetch_dir/key" 2>/dev/null </dev/null); then
+        if ! ssh-keygen -l -f "$fetch_dir/key" >/dev/null 2>&1 </dev/null; then
             fetch_bad=$((fetch_bad + 1))
         elif ! grep -Fq -e "$type $key " "$fetch_dir/keys"; then
             cat "$fetch_dir/key" >>"$fetch_dir/keys"
-            fetch_prints="$fetch_prints$(printf '%s\n' "$print" | awk '{ printf "  %-22s %s", type, $2 }' type="$type")
-"
+            fetched_notes="$fetched_notes${fetched_notes:+$back_nl}$fetch_note"
         fi
     done <"$fetch_dir/lines"
     if [ ! -s "$fetch_dir/keys" ]; then
@@ -306,36 +578,34 @@ keys_read() {
     debug "Different SSH keys that can be used: '$fetched_count'. Lines left out: '$fetch_bad'."
 }
 
-# Usage: ask_keys FETCH QUESTION CHECK [DEFAULT]. FETCH is github_fetch or url_fetch. Asks until the keys are read and agreed to.
-# An empty answer adds none. With a DEFAULT, Enter takes that instead, but only the first time.
+# Usage: ask_keys FETCH QUESTION CHECK [DEFAULT]. FETCH is github_fetch or url_fetch. Asks until the keys are read. The caller then shows
+# them with key_table, or key_tick once for all sources. An empty answer adds none. With a DEFAULT, Enter takes that instead,
+# but only the first time.
 ask_keys() {
     keys_default=${4-}
     while :; do
-        # Without a value, this forgets the keys that were read but not agreed to.
+        # Without a value, this forgets the keys of an answer before this one.
         "$1" ''
         back_mark=$back_done
         if [ -n "$keys_default" ]; then ask "$2" "$keys_default" "$3"; else ask "$2. Leave empty for none" '' "$3"; fi
         keys_default=
         [ -n "$answer" ] || return 0
         "$1" "$answer"
-        if [ -n "$problem" ]; then
-            error "$problem"
-            back_done=$back_mark
-            continue
-        fi
-        ask_keys_add
-        [ "$answer" -eq 0 ] || return 0
+        [ -n "$problem" ] || return 0
+        error "$problem"
+        back_done=$back_mark
     done
 }
 
-# Asks if the keys that were just read should be added.
-ask_keys_add() {
-    ask_show=keys_show
-    if [ "$fetched_count" -eq 1 ]; then
-        ask_yes "Add this SSH key from '$fetch_name'?" n
-    else
-        ask_yes "Add these '$fetched_count' SSH keys from '$fetch_name'?" n
+# Usage: ask_github_keys [ACCOUNT]. Asks for the GitHub account whose keys can log in. The default is ACCOUNT, or else the one that belongs
+# to this machine. ubuntu-container.sh can have looked that up already, for the Git import.
+ask_github_keys() {
+    [ -z "$back" ] || return 0
+    if [ -z "${1-}" ] && [ -z "${github_found+set}" ]; then
+        find_github_user
+        github_found_show
     fi
+    ask_keys github_fetch "GitHub name or address" check_github "${1:-$github_found}"
 }
 
 # Checks the name of a user to create or update. docker.sh and remote-desktop.sh have a check_user with other rules.
@@ -522,15 +792,9 @@ private_keys_find() {
             rm -rf "$key_dir/new"
             mkdir "$key_dir/new"
             [ -z "$(private_key_read "$key_path" "$key_dir/new")" ] || continue
-            # The comment is text from someone else, so only plain characters stay. A key loses its middle, so
-            # that it fits next to its comment in 80 columns. All ED25519 keys start the same, so the end tells them apart.
-            key_text=$(LC_ALL=C tr -cd '\n\40-\176' <"$key_dir/new/pub" | awk 'NR == 1 {
-                key = $2
-                if (length(key) > 40) key = substr(key, 1, 20) "..." substr(key, length(key) - 15)
-                note = $0
-                sub(/^[^ ]+ +[^ ]+ */, "", note)
-                print $1, key, substr(note, 1, 60)
-            }')
+            # The comment is text from someone else, so only plain characters stay. The key is short as in key_table.
+            key_text=$(LC_ALL=C tr -cd '\n\40-\176' <"$key_dir/new/pub" | awk "$key_awk"'
+                NR == 1 && key_parse($0) { print key_type, short_key(key_data), substr(key_note, 1, 60) }')
             [ -n "$key_text" ] || key_text=$(cat "$key_dir/new/print")
             [ -n "$key_text" ] || key_text=$(cat "$key_dir/new/name")
             key_note=

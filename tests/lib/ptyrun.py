@@ -28,8 +28,8 @@ if pid == 0:
         grep -vxFe "$settings_before" <<< "$settings_after" | sed "s/^/TTY CHANGED, after: /"
         exit $exit_code'''
     os.execvp("bash", ["bash", "-c", run_and_compare, script, *opts])
-# What ubuntu-container.sh writes for its status line: the line itself, the start and the end.
-status = re.compile(rb"\x1b7\x1b\[\d+;1H\x1b\[2K(?:[^\x1b]|\x1b\[[\d;]*m)*\x1b8|\x1bD\x1b7\x1b\[1;\d+r\x1b8\x1b\[A|\x1b7\x1b\[r\x1b8\x1b\[J")
+# What questions.sh writes for the status line: the line itself, the start, and the end or a repair.
+status = re.compile(rb"\x1b7\x1b\[\d+;1H\x1b\[2K(?:[^\x1b]|\x1b\[[\d;]*m)*\x1b8|\x1bD\x1b7\x1b\[1;\d+r\x1b8\x1b\[A|\x1b7\x1b\[r\x1b8(?:\x1b\[J)?")
 # What busy_start in questions.sh draws, and how it clears that.
 busy = re.compile(rb"\r\x1b\[K(?:(?:\x1b\[\d+m)?[|/\\-](?:\x1b\[0m)? [^\r\n\x1b]*)?")
 def clean(text):

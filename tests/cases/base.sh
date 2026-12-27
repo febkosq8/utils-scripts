@@ -109,6 +109,7 @@ check_container_options() {
                 --git-gpg-signing-key) ;;  # A new container has no GPG key. --git-add-private-gpg-key brings one.
                 --ssh-reset-config) ;;  # A new container has the default SSH settings file.
                 --full-name) ;;  # It takes the Git name.
+                --only-public-ssh-keys) ;;  # The list of keys to tick does it.
                 --default-zsh) ;;  # --zsh does it.
                 --tailscale-sign-in-later) ;;  # The to-do script does the sign-in.
                 --vscode-tunnel-sign-in-later) ;;  # The to-do script does the sign-in.
@@ -159,7 +160,8 @@ add_keys_from() {
             keys_file=$HOME/.ssh/authorized_keys
             work_dir=$(mktemp -d)
             trap "rm -rf \"\$work_dir\"" 0
-            keys_block '"$source_name"' "$(cat "$TEST_FOLDER/keys")" "$keys_file"'
+            keys_block '"$source_name"' "$(cat "$TEST_FOLDER/keys")" "$keys_file"
+            drop_doubles "$keys_file"'
     fi
     check "$run_name" "$source_name with key $*: exit code 0" has_exit_code 0
 }
@@ -171,7 +173,7 @@ check_shared_key() {
     echo "$own_line" > "$authorized_keys"
     add_keys_from added "$1" 1 2
     add_keys_from added-by-other "$2" 1 2 3
-    check added-by-other "key 1 is in both blocks" equals 2 "$(count_lines "$authorized_keys" "$(key_text key-1)")"
+    check added-by-other "key 1 is in the file once" equals 1 "$(count_lines "$authorized_keys" "$(key_text key-1)")"
     add_keys_from dropped "$1" 4
     check dropped "key 1 is still there" file_has "$authorized_keys" "$(key_text key-1)"
     check dropped "key 3 is still there" file_has "$authorized_keys" "$(key_text key-3)"
@@ -1320,17 +1322,132 @@ reset_system
 make_key web-key
 cp "$test_folder/web-key.pub" "$test_folder/web"
 source_rows=$' \e[B\e[B '
-test_case "ask: create user, one user to copy from, and no is the default"
-answer_script rows create-user.sh "$source_rows|http://keys.example/k|https://keys.example/k||||" --user me
+cp "$authorized_keys" "$test_folder/keys-before"
+untick_new_keys=$'\e[B \e[B '
+test_case "ask: create user, one user to copy from, and both new keys unticked"
+answer_script rows create-user.sh "$source_rows|http://keys.example/k|https://keys.example/k|$untick_new_keys||" --user me
 check rows "exit code 0" has_exit_code 0
 check rows "it says that me has keys already" shows "User 'me' has SSH keys already"
 check rows "the row names the only other user with a key" shows "\[ \] user  *Lets in whoever logs in as 'ubuntu'"
 check rows "it does not ask which user" shows "Copy the SSH keys of: ubuntu. There is no other choice"
-check rows "the key of that user is added" file_has "$authorized_keys" AAAAother
+check rows "the key of that user starts ticked" shows "\[x\] ssh-rsa  *AAAAother  *x  *User ubuntu$"
 check rows "an error for the http address" shows "ERROR.*must start with https"
-check rows "a question before the key of the address is added" shows "Add this SSH key from 'https://keys.example/k'? (y/N)"
-check rows "with only Enter that key is not added" not file_has "$authorized_keys" "$(key_text web-key)"
+check rows "no key goes, so there is no question about that" not shows "Remove th"
+check rows "it says that nothing changes" shows_times 1 "The SSH keys of 'me' stay as they are"
+check rows "the key file stays as it is" cmp "$test_folder/keys-before" "$authorized_keys"
 check rows "with only Enter a user without sudo gets none" not test -e "$test_folder/root/etc/sudoers.d/90-me"
+
+#@ create-user keys
+# me has a line with a limit, and a GitHub block with a key that is still on GitHub and one that is not. The web page has the first one too,
+# and one with a comment that tries to change the terminal.
+reset_system
+make_key kept-key
+make_key dropped-key
+make_key web-key ed25519 $'at \e[31mwork'
+make_key limited-key
+limited_line="from=\"192.0.2.1\" $(plain_key limited-key)"
+{
+    echo "$limited_line"
+    echo "# <--Febkosq8 GitHub keys - start-->"
+    echo "$(plain_key kept-key) github.com/octocat"
+    echo "$(plain_key dropped-key) github.com/octocat"
+    echo "# <--Febkosq8 GitHub keys - end-->"
+} > "$authorized_keys"
+plain_key kept-key > "$test_folder/github"
+cat "$test_folder/kept-key.pub" "$test_folder/web-key.pub" > "$test_folder/web"
+expected_keys="$limited_line
+# <--Febkosq8 URL keys - start-->
+$(plain_key kept-key) https://keys.example/k
+$(plain_key web-key) https://keys.example/k
+# <--Febkosq8 URL keys - end-->"
+# Usage: short_key NAME. The key as the table shows it.
+short_key() {
+    local key_data
+    key_data=$(key_text "$1")
+    echo "${key_data:0:15}...${key_data: -15}"
+}
+
+test_case "ask: create user, one list of all SSH keys to tick"
+# Up goes to the last row, the key that is no longer on GitHub. The first answer about removing it is no.
+untick_last=$'\e[A '
+PTY_COLUMNS=80 answer_script table create-user.sh $'\e[B\e[B ||https://keys.example/k|'"$untick_last|n|$untick_last|y|" --user me
+check table "exit code 0" has_exit_code 0
+check table "a source that is in the file starts ticked" shows "\[x\] github  *All keys of a GitHub profile"
+check table "its account is the default" shows "GitHub name or address \[octocat\]: "
+check table "one line about the key that GitHub no longer has" shows_times 1 "SSH keys that their source no longer has: '1'"
+check table "all rows start ticked and fit 80 columns, and the limited one has a mark" \
+    equals "        Type          Public key                         Comment   Source
+  > [x] ssh-ed25519*  $(short_key limited-key)  <none>    In file
+    [x] ssh-ed25519   $(short_key kept-key)  mine      keys.example
+    [x] ssh-ed25519   $(short_key web-key)  at [3...  keys.example
+    [x] ssh-ed25519   $(short_key dropped-key)  <none>    Gone: GitHub" \
+    "$(grep -m 1 -A5 "==> SSH keys that can log in as 'me'" "$runs/table/output" | tail -n +2 | sed "s/$escape\[[0-9;?]*[a-zA-Z]//g")"
+check table "a line explains the mark" shows "A type with a \* is of a line that starts with options"
+check table "the key that would go is shown" shows "^  ssh-ed25519  $(short_key dropped-key)  <none>   GitHub$"
+check table "no goes back to the list, so the question comes twice" shows_times 2 "Remove this SSH key of 'me'? .*(y/N)"
+check table "the ticked keys are written" equals "$expected_keys" "$(cat "$authorized_keys")"
+
+test_case "ask: create user, a rerun with only Enter"
+answer_script rerun create-user.sh '||||' --user me
+check rerun "exit code 0" has_exit_code 0
+check rerun "the web address is the default" shows "\[https://keys.example/k\]: "
+check rerun "one line says that nothing changes" shows_times 1 "The SSH keys of 'me' stay as they are"
+check rerun "nothing goes, so there is no question about that" not shows "Remove th"
+check rerun "the key file is the same" equals "$expected_keys" "$(cat "$authorized_keys")"
+
+test_case "ask: create user, a limited line and a key of a source unticked"
+answer_script unticked create-user.sh "|| $untick_last|y|" --user me
+check unticked "exit code 0" has_exit_code 0
+check unticked "one question for both" shows_times 1 "Remove these '2' SSH keys of 'me'? .*(y/N)"
+check unticked "one key can still log in, so there is no warning" not shows "locked out"
+one_key="# <--Febkosq8 URL keys - start-->
+$(plain_key kept-key) https://keys.example/k
+# <--Febkosq8 URL keys - end-->"
+check unticked "only the other key is left" equals "$one_key" "$(cat "$authorized_keys")"
+
+test_case "ask: create user, a rerun keeps an unticked key out, and no key at all gives a warning"
+# As in a file of an older version, both blocks have a key that is no longer at either source.
+{
+    echo "# <--Febkosq8 URL keys - start-->"
+    echo "$(plain_key kept-key) https://keys.example/k"
+    echo "$(plain_key dropped-key) https://keys.example/k"
+    echo "# <--Febkosq8 URL keys - end-->"
+    echo "# <--Febkosq8 GitHub keys - start-->"
+    echo "$(plain_key dropped-key) github.com/octocat"
+    echo "# <--Febkosq8 GitHub keys - end-->"
+} > "$authorized_keys"
+answer_script kept-out create-user.sh '|||c|n||' --user me
+check kept-out "exit code 0" has_exit_code 0
+check kept-out "one line about the key without a tick" shows_times 1 "SSH keys that start without a tick: '1'"
+check kept-out "it has no tick" shows "    \[ \] ssh-ed25519  $(short_key web-key)  "
+check kept-out "a warning before the last key goes" shows_times 1 "WARN.*'me' may be locked out"
+check kept-out "after a no and Enter, the key of the address stays" equals "$one_key" "$(head -3 "$authorized_keys")"
+check kept-out "the key that both sources dropped stays once, as its first line" \
+    equals "$(plain_key dropped-key) https://keys.example/k" "$(tail -n +4 "$authorized_keys")"
+
+#@ create-user
+# usermod runs after the keys were shown, and here it adds a key to the file. That file is behind a link.
+reset_system
+make_key late-key
+make_key github-key
+cp "$test_folder/github-key.pub" "$test_folder/github"
+linked_file=$test_folder/root/home/me/linked-keys
+mv "$authorized_keys" "$linked_file"
+ln -s "$linked_file" "$authorized_keys"
+fake usermod '
+    [ -f "$TEST_FOLDER/flag.late-key" ] || cat "$TEST_FOLDER/late-key.pub" >> "$TEST_FOLDER/root/home/me/linked-keys"
+    touch "$TEST_FOLDER/flag.late-key"'
+test_case "create user: SSH keys that change during the run are shown again and stay"
+run_script changed create-user.sh --user me --github-user octocat --add-github-user-public-ssh-keys
+check changed "exit code 0" has_exit_code 0
+check changed "one warning" shows_times 1 "WARN.*The SSH keys of 'me' changed in the meantime"
+check changed "the table comes again" shows_times 2 "SSH keys that 'me' has after this"
+check changed "the new key stays, and the chosen one is added" equals "$public_key
+$(cat "$test_folder/late-key.pub")
+# <--Febkosq8 GitHub keys - start-->
+$(plain_key github-key) github.com/octocat
+# <--Febkosq8 GitHub keys - end-->" "$(cat "$linked_file")"
+check changed "the link stays a link" test -L "$authorized_keys"
 
 #@ shell-profile
 reset_system
@@ -1439,7 +1556,9 @@ check first "exit code 0" has_exit_code 0
 check first "your own lines, and a block with the 1 new key" equals "$expected_keys" "$(cat "$new_user_keys")"
 check first "mode 0600" equals 0600 "$(file_mode "$new_user_keys")"
 check first "it says that 2 lines are left out" shows "Left out '2' lines"
-check first "the fingerprint of the key is shown" shows "$(ssh-keygen -lf "$test_folder/github-key.pub" | cut -d" " -f2)"
+github_key=$(key_text github-key)
+check first "the start and the end of the key are shown" shows "  ${github_key:0:15}\.\.\.${github_key: -15}  <none> .* GitHub$"
+check first "with options there is no question" not shows "Use these"
 run_script again create-user.sh --user new --github-user github.com/some-name.keys --add-github-user-public-ssh-keys
 check again "a rerun: exit code 0" has_exit_code 0
 check again "a rerun: the same file" equals "$expected_keys" "$(cat "$new_user_keys")"
@@ -1475,7 +1594,7 @@ run_script windows-file create-user.sh --user new --add-url-public-ssh-keys "$ke
 check windows-file "a Windows file: exit code 0" has_exit_code 0
 check windows-file "a Windows file: its key is added once" equals 1 "$(count_lines "$new_user_keys" "$(key_text first-key)")"
 
-# The key in the address block is now on GitHub too, so it stands in both blocks. The address also has a new one.
+# The key in the address block is now on GitHub too, and stays where it is. The address also has a new one.
 both_sources="--github-user some-name --add-github-user-public-ssh-keys --add-url-public-ssh-keys $key_address"
 cp "$test_folder/first-key.pub" "$test_folder/github"
 cat "$test_folder/first-key.pub" "$test_folder/hostkey.pub" "$test_folder/second-key.pub" > "$test_folder/web"
@@ -1483,14 +1602,12 @@ expected_keys="$public_key
 # <--Febkosq8 URL keys - start-->
 $(plain_key first-key) $key_address
 $(plain_key second-key) $key_address
-# <--Febkosq8 URL keys - end-->
-# <--Febkosq8 GitHub keys - start-->
-$(plain_key first-key) github.com/some-name
-# <--Febkosq8 GitHub keys - end-->"
+# <--Febkosq8 URL keys - end-->"
 run_script both create-user.sh --user new $both_sources
 check both "GitHub too: exit code 0" has_exit_code 0
-check both "GitHub too: each new key is in the block of its source, and your own only once" \
+check both "GitHub too: each key is there once, and there is no empty GitHub block" \
     equals "$expected_keys" "$(cat "$new_user_keys")"
+check both "GitHub too: one line about the 2 keys that are left out" shows_times 1 "INFO.*Left out '2' SSH keys"
 run_script again create-user.sh --user new $both_sources
 check again "a rerun: exit code 0" has_exit_code 0
 check again "a rerun: the same file" equals "$expected_keys" "$(cat "$new_user_keys")"
@@ -1534,22 +1651,134 @@ check bad-files "a private key" shows "^second-key: <> There is a private key in
 check bad-files "no such file" shows "^missing: <> .* does not exist"
 
 test_case "keys of a GitHub account: Enter takes the default only the first time"
-echo "$public_key" > "$test_folder/github"
-answer_function default-name create-user.sh '|n|' '
-    ask_keys github_fetch "GitHub name or address" check_github octocat
-    echo "Account: <$github>"'
+echo '<html>junk</html>' > "$test_folder/github"
+make_key root/home/me/.ssh/id_ed25519
+fake timeout 'shift; exec "$@"'
+fake ssh 'cat "$TEST_FOLDER/reply" >&2; exit 255'
+echo "Hi octocat! You've successfully authenticated, but GitHub does not provide shell access." > "$test_folder/reply"
+answer_function default-name create-user.sh '||' 'ask_github_keys; echo "Account: <$github>"'
 check default-name "exit code 0" has_exit_code 0
-check default-name "the first question has the default" shows "GitHub name or address \[octocat\]"
-check default-name "its keys are offered" shows "Add this SSH key from 'github.com/octocat'?"
-check default-name "after a no, an empty answer means none" shows "GitHub name or address\. Leave empty for none"
+check default-name "the account that GitHub knows the SSH key of is the default" shows "GitHub name or address \[octocat\]"
+check default-name "after an error, an empty answer means none" shows "GitHub name or address\. Leave empty for none"
 check default-name "no account is chosen" shows "^Account: <>$"
+echo "ssh: connect to host github.com port 22: Network is unreachable" > "$test_folder/reply"
+answer_function no-network create-user.sh '' 'ask_github_keys; echo "Account: <$github>"'
+check no-network "without a network: exit code 0" has_exit_code 0
+check no-network "without a network: one line says so, and there is no default" \
+    shows "GitHub gave no user name .*: '1' no answer from GitHub\."
+check no-network "without a network: Enter takes none" shows "^Account: <>$"
 
 #@ create-user add-keys
 make_source_keys
 check_shared_key GitHub URL
-check_shared_key URL GitHub
 check_shared_key URL Repository
 check_shared_key Repository URL
+
+#@ create-user add-keys
+# Full runs with all sources, so add-keys.sh really runs here.
+reset_system
+make_source_keys
+give_sudo_with_password
+from_github="--github-user octocat --add-github-user-public-ssh-keys"
+from_address="--add-url-public-ssh-keys https://keys.example/k"
+
+# Usage: list_keys SOURCE_FILE KEY_NUMBER... SOURCE_FILE is keys for this repository, github or web.
+list_keys() {
+    local source_file=$1 key_number
+    shift
+    for key_number in "$@"; do echo "$(plain_key "key-$key_number") listed"; done > "$test_folder/$source_file"
+}
+
+# Usage: repository_block KEY_NUMBER... The block of add-keys.sh, without the time.
+repository_block() {
+    local marker_address=https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/ssh-keys.pub key_number
+    echo "# <-- BEGIN $# keys from $marker_address -->"
+    for key_number in "$@"; do echo "$(plain_key "key-$key_number") listed"; done
+    echo "# <-- END keys from $marker_address | "
+}
+
+# Usage: web_block TITLE COMMENT KEY_NUMBER...
+web_block() {
+    local title=$1 comment=$2 key_number
+    shift 2
+    echo "# <--Febkosq8 $title keys - start-->"
+    for key_number in "$@"; do echo "$(plain_key "key-$key_number") $comment"; done
+    echo "# <--Febkosq8 $title keys - end-->"
+}
+
+test_case "Febkosq8's keys and GitHub in one run: each key once"
+list_keys keys 1 2
+list_keys github 1 2 3
+: > "$authorized_keys"
+run_script fresh create-user.sh --user me --add-febkosq8-public-ssh-keys $from_github
+check fresh "exit code 0" has_exit_code 0
+check fresh "GitHub has only the key that the other block lacks" \
+    equals "$(repository_block 1 2; web_block GitHub github.com/octocat 3)" "$(keys_without_time)"
+check fresh "one line about the 2 keys that are left out" shows_times 1 "INFO.*Left out '2' SSH keys"
+list_keys listed 1 3 4
+: > "$authorized_keys"
+run_script only-listed create-user.sh --user me --add-febkosq8-public-ssh-keys $from_github --only-public-ssh-keys "$test_folder/listed"
+check only-listed "with a list, only the keys in it come from the sources" \
+    equals "$(repository_block 1; web_block GitHub github.com/octocat 3)" "$(keys_without_time)"
+check only-listed "a warning about the key that no source has" shows "WARN.*that no chosen source has: '1'"
+
+test_case "a rerun takes out the doubles of an older version"
+list_keys github 1 2
+own_key="$(plain_key key-4) own"
+{
+    repository_block 1 2 | sed '$s/$/Last sync: 25-Dec-2026 17:05:04 UTC -->/'
+    echo "$own_key"
+    web_block GitHub github.com/octocat 1 2
+} > "$authorized_keys"
+run_script cleaned create-user.sh --user me --add-febkosq8-public-ssh-keys $from_github
+check cleaned "exit code 0" has_exit_code 0
+check cleaned "only the first block and your own line are left" equals "$(repository_block 1 2; echo "$own_key")" "$(keys_without_time)"
+
+test_case "a key that one chosen source drops stays when another has it"
+list_keys keys 1
+list_keys web 2 3
+list_keys github 2 3
+: > "$authorized_keys"
+run_script all-sources create-user.sh --user me --add-febkosq8-public-ssh-keys $from_address $from_github
+check all-sources "the address comes before GitHub" \
+    equals "$(repository_block 1; web_block URL https://keys.example/k 2 3)" "$(keys_without_time)"
+list_keys keys 4
+list_keys web 3
+list_keys github 1 2
+run_script all-dropped create-user.sh --user me --add-febkosq8-public-ssh-keys $from_address $from_github
+check all-dropped "exit code 0" has_exit_code 0
+for key_number in 1 2 3 4; do
+    check all-dropped "key $key_number is there once" equals 1 "$(count_lines "$authorized_keys" "$(key_text "key-$key_number")")"
+done
+check all-dropped "no warning about removed keys" not shows "WARN.*loses"
+
+test_case "a key that the only chosen source drops goes, with a warning"
+list_keys web 4
+run_script one-source create-user.sh --user me $from_address
+check one-source "exit code 0" has_exit_code 0
+check one-source "key 3 is gone" equals 0 "$(count_lines "$authorized_keys" "$(key_text key-3)")"
+check one-source "a warning about the 1 key" shows "WARN.*SSH keys that 'me' loses.*: '1'\."
+
+test_case "a copied key that a block has is there once"
+list_keys web 1 2
+: > "$authorized_keys"
+run_script before-copy create-user.sh --user me $from_address
+echo "$(plain_key key-1) copied" > "$test_folder/root/home/ubuntu/.ssh/authorized_keys"
+run_script copied create-user.sh --user me --add-user-public-ssh-keys ubuntu
+check copied "it is your own line now, and the block keeps the other" \
+    equals "$(web_block URL https://keys.example/k 2; echo "$(plain_key key-1) copied")" "$(cat "$authorized_keys")"
+
+test_case "add-keys: takes its keys out of the GitHub block"
+list_keys keys 1 2
+{ echo "$own_line"; web_block GitHub github.com/octocat 1 2 3; } > "$authorized_keys"
+run_script some-moved add-keys.sh
+check some-moved "exit code 0" has_exit_code 0
+check some-moved "each key once, and the one next to your limited line stays a login" \
+    equals "$(echo "$own_line"; web_block GitHub github.com/octocat 3; echo; repository_block 1 2)" "$(keys_without_time)"
+check some-moved "one line about the 2 keys" shows_times 1 "INFO.*Keys taken out of the GitHub and URL blocks.*: 2\."
+web_block GitHub github.com/octocat 1 2 > "$authorized_keys"
+run_script all-moved add-keys.sh
+check all-moved "a block without keys goes away" equals "$(repository_block 1 2)" "$(keys_without_time)"
 
 #@ create-user add-keys
 make_source_keys
@@ -1721,7 +1950,7 @@ make_key root/home/me/.ssh/two ed25519 two
 make_key ec-key ecdsa
 echo text > "$test_folder/not-a-key"
 key_of_one=$(key_text root/home/me/.ssh/one)
-short_key_of_one="${key_of_one:0:20}\.\.\.${key_of_one:52}"
+short_key_of_one="${key_of_one:0:15}\.\.\.${key_of_one: -15}"
 cp "$ssh_folder/two.pub" "$ssh_folder/one.pub"
 echo "from=\"10.0.0.1\" $(cat "$root_ssh_folder/own.pub")" > "$root_ssh_folder/authorized_keys"
 grep -hv -e ----- "$root_ssh_folder/own" "$root_ssh_folder/work" "$ssh_folder/one" "$ssh_folder/two" "$test_folder/ec-key" \
@@ -1753,7 +1982,7 @@ check arrow-keys "root's login key starts unticked" shows "> \[ \] key1 "
 # The list goes 8 lines up: the header, four keys, one for the file and two of help.
 check arrow-keys "the list is redrawn in full" shows "$escape\[8A$escape\[8M        Key   File  *Public key$"
 check arrow-keys "a key is shown with its own public key, not the one of its .pub file" shows "\[ \] key3 .*$short_key_of_one"
-check arrow-keys "a comment cannot change the terminal" shows "\[ \] key2 .*  ssh-rsa AAAA.\{16\}\.\.\..\{16\} wo\[31mrk$"
+check arrow-keys "a comment cannot change the terminal" shows "\[ \] key2 .*  ssh-rsa AAAA.\{11\}\.\.\..\{15\} wo\[31mrk$"
 check arrow-keys "two of one type are asked again" \
     shows "ERROR.*$root_ssh_folder/own' and '$ssh_folder/one' have the same type"
 check arrow-keys "a file that is no key is asked again" shows "ERROR.*$test_folder/not-a-key' is not a private SSH key"

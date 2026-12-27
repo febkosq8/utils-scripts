@@ -87,6 +87,8 @@ reset_system() {
     echo 'ID=ubuntu' > "$test_folder/root/etc/os-release"
     printf '%s\n' "$public_key" > "$test_folder/root/home/me/.ssh/authorized_keys"
     printf '%s\nssh-rsa AAAAother x\n' "$public_key" > "$test_folder/root/home/ubuntu/.ssh/authorized_keys"
+    # What the fake curl gives for the keys of this repository.
+    printf '%s\n' "$public_key" > "$test_folder/keys"
 }
 
 # ---- Run a script ----

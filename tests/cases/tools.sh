@@ -579,6 +579,14 @@ answer_script github-user git.sh "n||A B|" --no-state-file
 check github-user "exit code 0" has_exit_code 0
 check github-user "the output has the GitHub user" shows "Found GitHub user 'octocat' in your Git settings"
 check github-user "the import is the default" shows "Import from your GitHub profile? (Y/n)"
+HOME=$home_folder git config --global --unset github.user
+HOME=$home_folder git config --global --unset user.name
+cp "$test_folder/hostkey" "$home_folder/.ssh/id_ed25519"
+fake timeout 'shift; exec "$@"'
+fake ssh 'echo "Hi octocat! No shell access." >&2; exit 1'
+answer_script from-ssh-key git.sh "n||A B|" --no-state-file
+check from-ssh-key "without it, the account of an SSH key: exit code 0" has_exit_code 0
+check from-ssh-key "without it, the account of an SSH key is the default" shows "Found GitHub user 'octocat', as GitHub knows an SSH key"
 
 # The answers: the key, the name and the email.
 test_case "ask: git, when Git signs with an SSH key already"

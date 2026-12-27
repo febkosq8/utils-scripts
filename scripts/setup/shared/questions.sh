@@ -1,8 +1,8 @@
 #!/bin/sh
-# Questions, lists to choose from, and the checks and lookups that two or more scripts use. Needs common.sh.
+# Questions, lists to choose from, the status line, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.13.0
+# Version: 1.14.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
@@ -29,6 +29,106 @@ tty_size() (
     esac
     printf '%s %s\n' "${tty_rows%%;*}" "${tty_cols%%;*}"
 ) 2>/dev/null
+
+# Usage: step_name NAME. Sets $step, and $step_shown for text: the same name with a capital first letter.
+step_name() {
+    step=$1
+    step_shown=$(printf '%.1s' "$step" | tr '[:lower:]' '[:upper:]')${step#?}
+}
+
+# The status line of ubuntu-container.sh and sync-machine.sh. It is on the last row of the terminal, and the rest scrolls above it. It is
+# only ever written to /dev/tty. A script that starts it calls status_stop in its $state_hook.
+status_pid=
+# A script sets this to 1 when programs that it does not know get the terminal, such as apt, which can have a scroll area of its own. Each
+# drawing then first sets the rows that scroll again.
+# shortcut: when that happens while the cursor is behind the last column, the next letter replaces the one there. Only the screen has that.
+status_repair=
+
+# Sets $status_rows and $status_cols. Returns 1 when there can be no status line: without a terminal, or in a small one.
+status_size() {
+    case ${TERM:-dumb} in dumb) return 1 ;; esac
+    if [ "$state_copying" -eq 1 ]; then [ -t 3 ]; else [ -t 1 ]; fi || return 1
+    status_size=$(tty_size) || return 1
+    status_rows=${status_size% *} status_cols=${status_size#* }
+    [ "$status_rows" -ge 10 ] && [ "$status_cols" -ge 40 ]
+}
+
+# Usage: status_start TEXT START [STEP]. Starts the status line, or starts it again with other values. That also repairs what a command did
+# to the terminal. The time since START, from date +%s, comes behind TEXT, then STEP and the total time.
+status_start() {
+    status_stop
+    status_size || return 0
+    status_where=" $1" status_t0=$2 status_step=${3:+" | $3"}
+    status_loop &
+    status_pid=$!
+}
+
+# Ends the status line and clears its row.
+status_stop() {
+    [ -n "$status_pid" ] || return 0
+    # Not TERM, for the same reason as in busy_stop.
+    kill -s USR1 "$status_pid" 2>/dev/null || :
+    wait "$status_pid" 2>/dev/null || :
+    status_pid=
+}
+
+# Draws the status line every second, and when the window changes. It also ends when this script is gone.
+status_loop() {
+    # With exec, no copy of the pipes to the state file stays open here. state_flush would wait for that forever.
+    exec 2>/dev/null </dev/null >/dev/tty 3>&- 4>&-
+    state_copying=0
+    status_nap='' status_seen='' status_on=1
+    trap 'status_on=0; kill "$status_nap" || :' USR1
+    trap : WINCH
+    # A signal for all programs of the terminal must not end this before the row is cleared. status_stop does that.
+    trap '' HUP TERM
+    while [ "$status_on" -eq 1 ] && kill -0 $$; do
+        if ! status_size; then
+            [ -z "$status_seen" ] || status_clear
+            status_seen=
+        else
+            # Makes room below the cursor, and lets only the rows above the last one scroll.
+            status_area=$(printf '\033D\0337\033[1;%sr\0338\033[A' $((status_rows - 1)))
+            if [ "$status_seen" != "$status_size" ]; then
+                status_clear
+                printf '%s' "$status_area"
+                status_seen=$status_size
+                status_area=
+            elif [ -n "$status_repair" ]; then
+                # With the whole screen as the area first, this moves nothing when the area was right.
+                status_area=$(printf '\0337\033[r\0338')$status_area
+            else
+                status_area=
+            fi
+            # In one go, as the script and its programs write to the terminal at the same time.
+            printf '%s\0337\033[%s;1H\033[2K%s\0338' "$status_area" "$status_rows" "$(status_text)"
+        fi
+        [ "$status_on" -eq 1 ] || break
+        sleep 1 &
+        status_nap=$!
+        wait "$status_nap" || :
+    done
+    [ -z "$status_seen" ] || status_clear
+}
+
+# Lets the whole screen scroll again and clears all below the cursor. An old status line is always there, also when the
+# window changed.
+status_clear() {
+    printf '\0337\033[r\0338\033[J'
+}
+
+# Prints the status line, cut to the width. The step is cut first, so both times stay visible. With color it is a bar, which spaces
+# fill up to the last column but one.
+status_text() {
+    status_time=" ($(took "$status_t0"))"
+    status_total=" | Total $(took "$state_t0")"
+    status_room=$((status_cols - 1 - ${#status_time} - ${#status_total}))
+    status_left=$(printf "%.${status_room}s" "$status_where")
+    status_room=$((status_room - ${#status_left}))
+    status_line=$(printf "%s%s%.${status_room}s%s" "$status_left" "$status_time" "$status_step" "$status_total")
+    [ -z "$color_bar" ] || status_line=$(printf "%s%-$((status_cols - 1))s%s" "$color_bar" "$status_line" "$color_off")
+    printf '%s' "$status_line"
+}
 
 # Usage: find_problem CHECK VALUE. CHECK is a function that prints what is wrong with VALUE, or nothing.
 # The text goes into $problem. Options and questions share the CHECK functions.
@@ -954,12 +1054,13 @@ tick_read() {
 }
 
 # Usage: tick_start QUESTION ROWS. Gets the screen ready for tick_keys. Returns 1 when this terminal has no single keys, or is too
-# small for the list with its question and its help lines. ROWS is as in tick_keys. A status line on the last row, as in
-# proxmox/ubuntu-container.sh, takes a row too.
+# small for the list with its question and its help lines. ROWS is as in tick_keys. A status line on the last row takes a row too.
 tick_start() {
     tick_look
     # The rows that are not for the table: the empty line, the question, which can wrap, the help lines and the one of the cursor.
-    tick_other=$(((${#1} + 3) / tick_width + 3 + $(tick_help "$2" | wc -l) + ${status_pid:+1}+0))
+    tick_other=$(((${#1} + 3) / tick_width + 3 + $(tick_help "$2" | wc -l)))
+    # In a step of sync-machine.sh, that script has its status line below this one.
+    if [ -n "$status_pid" ] || { [ -n "${FEBKOSQ8_SYNC:-}" ] && status_size; }; then tick_other=$((tick_other + 1)); fi
     [ "${tick_size% *}" -eq 0 ] || [ "$(table_fit "${choose_default:-0}" | wc -l)" -le $((${tick_size% *} - tick_other)) ] || return 1
     [ "${tick_size#* }" -eq 0 ] || [ "${tick_size#* }" -gt 26 ] || return 1
     tick_raw || return 1

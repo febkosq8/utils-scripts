@@ -2,7 +2,7 @@
 
 ## What does this script do?
 
-Adds Febkosq8's public SSH keys to the current user's OpenSSH `authorized_keys` file. Existing unrelated entries are preserved, and keys already present are not added again. On Linux, a key that is only in the block of another Febkosq8 script is added here too, so it stays when that block changes. Neither platform variant removes keys that are later removed from the repository.
+Adds Febkosq8's public SSH keys to the current user's OpenSSH `authorized_keys` file. Existing unrelated entries are preserved, and keys already present are not added again. On Linux, a key that is also in the GitHub or web address block of [Create user](../setup/README.md#create-user) moves to the block of this script, so it is in the file once and stays when that other block changes. Neither platform variant removes keys that are later removed from the repository.
 
 > [!CAUTION]
 > Febkosq8 can then log in as this user. Run it only if you want that.

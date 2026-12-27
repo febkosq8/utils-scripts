@@ -2,9 +2,11 @@
 # The shared files come from the copies in the test folder. With flag.no-download.FILE the download of that file fails, and with
 # flag.cut-download.FILE only its first lines arrive, as many as the flag says.
 output_file=
+status=
 while [ $# -gt 0 ]; do
     case $1 in
         -o) output_file=$2; shift 2 ;;
+        -w) status=200; shift 2 ;;
         http*) address=$1; shift ;;
         *) shift ;;
     esac
@@ -13,10 +15,11 @@ file_name=${address##*/}
 
 case $address in
     https://github.com/febkosq8/utils-scripts/releases/latest/download/add-keys.sh)
-        echo x > "$output_file"
+        cat "$TEST_FOLDER/scripts/add-keys.sh" > "$output_file"
         ;;
     https://github.com/febkosq8/utils-scripts/releases/latest/download/ssh-keys.pub)
         cat "$TEST_FOLDER/keys" > "$output_file"
+        printf "$status"
         ;;
     https://github.com/febkosq8/utils-scripts/releases/latest/download/common.sh | \
         https://github.com/febkosq8/utils-scripts/releases/latest/download/questions.sh | \

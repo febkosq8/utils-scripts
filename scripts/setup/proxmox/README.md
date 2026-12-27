@@ -180,6 +180,8 @@ The container's note and the log keep the address of `--add-url-public-ssh-keys`
 
 Public keys let someone log in to the container. The private key lets your user log in elsewhere.
 
+The script reads all chosen sources of public keys first. Then it shows one list with every key and its source, and you can untick the ones that you do not want. Enter accepts it. With only options it shows a table and does not ask. The container gets no other key than those: Febkosq8's own list is read again inside it, but only the keys that you ticked can come in. If Febkosq8 removes a key in those few minutes, it does not come in, and you get a warning. The command in the note adds every key of its sources, so the note says it if you left some out.
+
 > [!WARNING]
 > Anyone with root in the container or on the host can read the private key, and gets the file of the GPG key. By default the user runs `sudo`, and Docker if it is there, without a password, so any program the user runs can become root. To stop that, use `--no-passwordless-sudo` and `--no-docker-without-sudo`.
 

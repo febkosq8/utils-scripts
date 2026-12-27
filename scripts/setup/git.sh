@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.11.0'
+version='1.12.0'
 title='Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Git if it is missing and sets the current user'\''s name, email and preferences.'
@@ -260,8 +260,14 @@ main() {
         # The same places as in ubuntu-container.sh: the GitHub user in the settings, or in the private email address of GitHub.
         github_now=$(github_name "$(git config --global github.user 2>/dev/null ||
             printf '%s\n' "$default_email" | sed -nE 's/^[0-9]+\+([A-Za-z0-9-]+)@users\.noreply\.github\.com$/\1/p')")
-        [ -z "$github_now" ] || log "Found GitHub user '$github_now' in your Git settings."
-        ask_github_profile "$github_now"
+        if [ -n "$github_now" ]; then
+            log "Found GitHub user '$github_now' in your Git settings."
+            ask_github_profile "$github_now"
+        else
+            find_github_user
+            github_found_show
+            ask_github_profile "$github_found" "$github_rows"
+        fi
     elif [ -n "$github_user" ]; then
         debug "The GitHub profile was not read, as options give the name and the email."
     elif can_ask; then

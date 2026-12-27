@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.1.0'
+version='1.2.0'
 title='Machine sync'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Sets this machine up again: finds what is set up here, and runs the newest version of each setup script that you tick.'
@@ -18,10 +18,12 @@ all_steps='base-system create-user latest-git git tailscale harden-ssh firewall 
 user_steps='git shell-profile node vscode-tunnel'
 
 # What the table says about a step. The third is for a script that leaves no mark, so nobody can tell who set it up.
-by_us='By our script'
-not_by_us='Found, not ours'
-by_someone='Found'
-not_there='Not found'
+by_us='Set up by our script'
+not_by_us='Set up, not by our script'
+by_someone='Set up'
+not_there='Not set up'
+# The longest note that fits next to those in 80 columns.
+note_width=28
 
 # The name in the log lines and of the state file.
 state_script='sync-machine'
@@ -172,13 +174,33 @@ user_has_file() {
     as_user ls "$user_home/$1" >/dev/null 2>&1
 }
 
-# Usage: add_row STEP [untick]. Adds a row to the table, with $found and $note. It starts ticked when it was found, unless untick is there.
+# Usage: add_row STEP [tick|untick]. Adds a row to the table, with $found and $note. It starts ticked when it is set up, or as the second
+# word says.
 add_row() {
-    if is_user_step "$1"; then row_user=$user; else row_user=root; fi
-    rows="$rows$1$back_tab$found$back_tab$row_user$back_tab$note$back_nl"
-    [ "$found" = "$not_there" ] || [ -n "${2:-}" ] || ticked="$ticked${ticked:+ }$1"
-    debug "Step '$1': $found.${note:+ $note.}${2:+ It starts without a tick.}"
+    rows="$rows$1$back_tab$found$back_tab$note$back_nl"
+    case ${2:-$found} in untick|"$not_there") row_tick=without ;; *) row_tick=with ticked="$ticked${ticked:+ }$1" ;; esac
+    debug "Step '$1': $found.${note:+ $note.} It starts $row_tick a tick."
     found=$not_there note=
+}
+
+# Looks for the tools that base-system.sh installs, and sets $found and $note.
+look_for_tools() {
+    set -- vim curl wget gpg ping htop unzip jq rsync tmux dig sudo
+    tools_missing=
+    for tool in "$@"; do
+        ! command -v "$tool" >/dev/null 2>&1 || continue
+        # RHEL-like systems have htop only in EPEL, so it can be missing there after base-system.sh too.
+        [ "$tool" != htop ] || ! command -v dnf >/dev/null 2>&1 || continue
+        tools_missing="$tools_missing${tools_missing:+, }$tool"
+    done
+    found=$by_someone note='Updates all packages'
+    [ -n "$tools_missing" ] || return 0
+    found=$not_there note="Missing: $tools_missing"
+    debug "Tools of base-system that are missing: '$tools_missing'."
+    [ "${#note}" -gt "$note_width" ] || return 0
+    # Only whole names, with room for the end.
+    note=$(printf "%.$((note_width - 4))s" "$note")
+    note="${note%,*}, ..."
 }
 
 # Looks at the machine and makes the rows. It reads only the files, services and commands that show if something is set up. The settings
@@ -195,8 +217,8 @@ look_around() {
         ufw_rules=$(LC_ALL=C ufw show added 2>/dev/null | grep '^ufw ') || :
     fi
 
-    found='Cannot tell' note='Updates all packages'
-    add_row base-system
+    look_for_tools
+    add_row base-system tick
 
     our_user=
     for login_name in $(login_users); do
@@ -233,7 +255,7 @@ look_around() {
     elif ssh_sets 'Port[[:space:]]|AllowUsers[[:space:]]|PasswordAuthentication[[:space:]]+no'; then
         found=$not_by_us
     fi
-    note='Turns off root, password login'
+    note='Ends root, password login'
     [ -z "$without_ssh" ] || note='Needs an SSH server'
     add_row harden-ssh "$without_ssh"
 
@@ -347,8 +369,8 @@ pick_steps() {
     look_around
     offer_ticks
     [ -z "$back" ] || return 0
-    log "A ticked step runs the newest version of its script. '$by_someone' means that it is set up, but not by whom."
-    table_rows 'Step|Found|Runs as|Note' "${rows%"$back_nl"}"
+    log "A ticked step runs the newest version of its script. '$by_someone' without more words means that nobody can tell who did it."
+    table_rows 'Step|Current state|Note' "${rows%"$back_nl"}"
     save_as=steps
     tick "Steps to run" "$ticked" "$table_body" check_picked "$table_head"
     picked=$answer
@@ -408,7 +430,7 @@ run_step() {
     esac
     [ "$verbose" -eq 0 ] || set -- "$@" --verbose
     [ "$state_off" -eq 0 ] || set -- "$@" --no-state-file
-    # FEBKOSQ8_SYNC is for warn_session of common.sh and for tailscale.sh.
+    # FEBKOSQ8_SYNC is for warn_session of common.sh, for tick_start of questions.sh and for tailscale.sh.
     if is_user_step "$step"; then
         say RUN "As user '$user': $(command_text sh "$step.sh" "$@")"
         # The user must be able to read it.
@@ -439,11 +461,14 @@ run_steps() {
     docker_before=$(docker_users)
     # Some steps run commands as a user, who may not be able to read the folder that this was started in.
     cd /
+    status_repair=1
     for step in $picked; do
         step_at=$((steps_ended + 1))
         state_where="step $step_at of $step_count ($step)"
         step_t0=$(date +%s)
         step_file=$work_dir/$step.sh
+        step_name "$step"
+        status_start "Step $step_at of $step_count: $step_shown" "$step_t0"
         gap
         printf '%s=== Step %s of %s: %s ===%s\n' "$color_bold" "$step_at" "$step_count" "$step" "$color_off"
         line_before='' file_gap=''
@@ -494,6 +519,7 @@ warn_at_end() {
 
 # state_end runs this, so the table also comes after a Ctrl-C. The steps that did not end are in it too.
 show_results() {
+    status_stop
     # A Ctrl-C during a step comes while the terminal belongs to that step.
     [ -z "$state_file" ] || [ "$state_copying" -eq 1 ] || state_resume
     step_at=0
@@ -567,6 +593,8 @@ main() {
     fi
     check_given check_user "$user"
 
+    state_hook=status_stop
+    status_start Questions "$(date +%s)"
     # Only the ticks are saved, and with --steps there are none.
     [ -n "$picked" ] || save_read
     back_run questions 'user user_home user_shell picked'

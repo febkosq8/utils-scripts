@@ -146,6 +146,7 @@ typed_answers=(
     '' me                           # No GitHub profile, user
     $'\e[B \e[B\e[B\e[B\e[B\e[B\e[B \e[B\e[B \e[B '  # Scripts: no firewall, but git, docker and node
     '' ' ' "$test_folder/hostkey.pub"  # Sources of public keys: none is wrong, then a file and its path
+    ' ' ' '                         # Its key: without a tick is wrong, then with one
     n ''                            # No sudo without a password, time zone
     $'\e[B\e[B \e[B \e[B '          # SSH settings: edit the port and the tries, block forwarding
     $'\e[B' 11 5                    # SSH port: the one of this host. Login tries: wrong, then right
@@ -163,7 +164,8 @@ check all-typed "one error for the container ID that is taken" shows_times 1 "\[
 check all-typed "one error for the CPU cores" shows_times 1 "\[ERROR\].*cores: 'badinput'"
 check all-typed "one error for the own address as the gateway" shows_times 1 "\[ERROR\].*gateway cannot be the address"
 check all-typed "one error for an answer that is not yes or no" shows_times 1 "\[ERROR\].*not 'dawda'"
-check all-typed "one error for no public SSH key" shows_times 1 "\[ERROR\].*needs an SSH key"
+check all-typed "one error for no public SSH key" shows_times 1 "\[ERROR\].*needs an SSH key. Tick at least one row"
+check all-typed "one error for the only key without its tick" shows_times 1 "\[ERROR\].*needs an SSH key. Tick at least one\.$"
 check all-typed "one error for the login tries" shows_times 1 "\[ERROR\].*login tries: '11'"
 check all-typed "one error for no email for Git" shows_times 1 "\[ERROR\].*needs an email"
 
@@ -501,7 +503,7 @@ check nothing-found "with nothing found, no is the default" \
     equals "Import from your GitHub profile? (y/N):" "$(import_lines nothing-found)"
 check nothing-found "Enter then imports nothing" shows "^chosen: <none>$"
 check nothing-found "without a key, GitHub is not asked" not called_like "^ssh "
-check nothing-found "a debug line says that there is no key" shows "DEBUG.*There is no private SSH key on host 'proxmox'"
+check nothing-found "a debug line says that there is no key" shows "DEBUG.*There is no private SSH key on this machine ('proxmox')"
 for login_name in root me ubuntu; do
     check nothing-found "a debug line says that the Git settings of $login_name have no name" \
         shows "DEBUG.*Git settings of user '$login_name': found <none>"
@@ -512,7 +514,7 @@ HOME=$test_folder/root/home/ubuntu git config --global github.user third-cat
 answer_function login-user ubuntu-container.sh n "$ask_for_profile"
 check login-user "Git settings of login users: exit code 0" has_exit_code 0
 check login-user "without a key and a name for root, the first login user with a name in the Git settings gives the default" \
-    equals "Found GitHub user 'other-cat' in the Git settings of user 'me' on host 'proxmox'.
+    equals "Found GitHub user 'other-cat' in the Git settings of user 'me' on this machine ('proxmox').
 Import from your GitHub profile? (Y/n): n" "$(import_lines login-user)"
 check login-user "the Git settings of a login user are read as that user" called_like "^runuser -u me -- env .* git config "
 
@@ -522,8 +524,8 @@ echo "Hi some-name/repo! $no_shell" > "$test_folder/reply"
 answer_function deploy-key ubuntu-container.sh '||' "$ask_for_profile"
 check deploy-key "a deploy key: exit code 0" has_exit_code 0
 check deploy-key "a deploy key does not count, so the user in the Git settings of root is the default" \
-    equals "GitHub gave no user name for the private SSH keys on host 'proxmox': '1' a deploy key of a repository.
-Found GitHub user 'octocat' in the Git settings of user 'root' on host 'proxmox'.
+    equals "GitHub gave no user name for the private SSH keys on this machine ('proxmox'): '1' a deploy key of a repository.
+Found GitHub user 'octocat' in the Git settings of user 'root' on this machine ('proxmox').
 Import from your GitHub profile? (Y/n):
 GitHub username [octocat]:
 Use GitHub profile 'octocat'" "$(import_lines deploy-key)"
@@ -534,7 +536,7 @@ check deploy-key "a debug line says that it is a deploy key" shows "DEBUG.*githu
 HOME=$root_home git config --global github.user other-cat
 echo "Hi octocat! $no_shell" > "$test_folder/reply"
 answer_script going-back ubuntu-container.sh $'n|$|y||n|\x03' $container_options
-found_line="Found GitHub user 'octocat', as GitHub knows an SSH key on host 'proxmox': '$root_home/.ssh/github'."
+found_line="Found GitHub user 'octocat', as GitHub knows an SSH key on this machine ('proxmox'): '$root_home/.ssh/github'."
 check going-back "exit code 130 after Ctrl-C at the username" has_exit_code 130
 check going-back "the SSH key wins over the Git settings, no is the default after a no, and a refused name is not offered again" \
     equals "$found_line
@@ -584,7 +586,7 @@ cp "$test_folder/locked-key" "$root_ssh_folder/locked"
 answer_function only-locked ubuntu-container.sh '' "$ask_for_profile"
 check only-locked "only a key with a passphrase: exit code 0" has_exit_code 0
 check only-locked "with only a key with a passphrase, one line says why there is no name" \
-    equals "GitHub gave no user name for the private SSH keys on host 'proxmox': '1' not asked because of its passphrase.
+    equals "GitHub gave no user name for the private SSH keys on this machine ('proxmox'): '1' not asked because of its passphrase.
 Import from your GitHub profile? (y/N):" "$(import_lines only-locked)"
 check only-locked "GitHub is then not asked at all" not called_like "^ssh "
 
@@ -596,7 +598,7 @@ ln -s "$test_folder/hostkey" "$root_ssh_folder/link"
 answer_function no-account ubuntu-container.sh '' "$ask_for_profile"
 check no-account "no account: exit code 0" has_exit_code 0
 check no-account "without an account, one line says why, and no is the default" \
-    equals "GitHub gave no user name for the private SSH keys on host 'proxmox': '1' not asked because of its passphrase, \
+    equals "GitHub gave no user name for the private SSH keys on this machine ('proxmox'): '1' not asked because of its passphrase, \
 '1' not known to GitHub.
 Import from your GitHub profile? (y/N):" "$(import_lines no-account)"
 check no-account "GitHub is not asked about a link, a key with a passphrase or another file" \
@@ -615,7 +617,8 @@ PTY_COLUMNS=400 answer_function login-user ubuntu-container.sh 'y|' '
     ask_private_keys me'
 check login-user "a key of a login user: exit code 0" has_exit_code 0
 check login-user "a key of a login user gives the default, also when GitHub does not know the key of root" \
-    equals "Found GitHub user 'octocat', as GitHub knows an SSH key on host 'proxmox': '$me_ssh_folder/id_me'." "$(import_lines login-user)"
+    equals "Found GitHub user 'octocat', as GitHub knows an SSH key on this machine ('proxmox'): '$me_ssh_folder/id_me'." \
+    "$(import_lines login-user)"
 asked_keys=$(sed -n 's/^ssh -F none -i \(.*\) -o IdentitiesOnly=yes .*/\1/p' "$runs/login-user/calls" | sort)
 grep -E "\[ \] key[0-9]" "$runs/login-user/output" > "$test_folder/copy-table"
 listed_keys=$(grep -v "has a passphrase" "$test_folder/copy-table" | grep -o "$test_folder/[^ ]*" | sort)
@@ -632,7 +635,7 @@ done
 answer_function one-account ubuntu-container.sh '||' "$ask_for_profile"
 check one-account "one account: exit code 0" has_exit_code 0
 check one-account "one account is the default, with all its key files, also those of two users" \
-    equals "Found GitHub user 'octocat', as GitHub knows an SSH key on host 'proxmox': '$root_ssh_folder/a', \
+    equals "Found GitHub user 'octocat', as GitHub knows an SSH key on this machine ('proxmox'): '$root_ssh_folder/a', \
 '$root_ssh_folder/work key', '$me_ssh_folder/id_me'.
 Import from your GitHub profile? (Y/n):
 GitHub username [octocat]:
@@ -644,7 +647,7 @@ echo "Hi other-cat! $no_shell" > "$test_folder/reply.b"
 PTY_COLUMNS=400 answer_function two-accounts ubuntu-container.sh $'|\e[B|$|\e[B|octocat|' "$ask_for_profile"
 check two-accounts "several accounts: exit code 0" has_exit_code 0
 check two-accounts "several accounts are in a table, and going back to it works" \
-    equals "Found '2' GitHub users, as GitHub knows several SSH keys on host 'proxmox'.
+    equals "Found '2' GitHub users, as GitHub knows several SSH keys on this machine ('proxmox').
 Import from your GitHub profile? (Y/n):
 Use GitHub profile 'other-cat'
 GitHub username: octocat
@@ -904,20 +907,20 @@ Summary: two a 1" "$(grep "^Summary" "$runs/$terminal/output")"
 done
 
 echo "$public_key" > "$test_folder/github"
-answer_function fingerprints ubuntu-container.sh 'octocat|y|$||' '
+answer_function key-table ubuntu-container.sh 'octocat| |$||' '
     ask_all() {
         ask_keys github_fetch "GitHub name or address" check_github
+        [ -z "$back" ] || return 0
+        key_tick "Keys of me" "$(key_rows GitHub "$github_notes")" "" check_anything
+        [ -z "$back" ] || return 0
         ask_yes "Last?" y
     }
-    back_run ask_all "github github_keys"
-    echo "got $github"'
-check fingerprints "SSH keys: exit code 0" has_exit_code 0
-check fingerprints "a question about SSH keys shows their fingerprints again after going back to it" equals \
-"==> Add this SSH key from 'github.com/octocat'? (y/N): y
-==> Add this SSH key from 'github.com/octocat'? (Y/n): " \
-    "$(grep -A3 "^  ssh-ed25519  *SHA256:" "$runs/fingerprints/output" | grep "^==> Add")"
-check fingerprints "the keys are read once" equals 1 "$(grep -c "octocat.keys" "$runs/fingerprints/calls")"
-check fingerprints "the earlier answer is used" shows "^got octocat$"
+    back_run ask_all "github github_keys github_notes"
+    echo "got $github, without $key_off"'
+check key-table "SSH keys: exit code 0" has_exit_code 0
+check key-table "going back to the list of SSH keys shows it again" shows_times 2 "==> Keys of me"
+check key-table "the keys are read once" equals 1 "$(grep -c "octocat.keys" "$runs/key-table/calls")"
+check key-table "the earlier answers are used, so the key stays unticked" shows "^got octocat, without ssh-ed25519 AAAA"
 
 #@ ubuntu-container git
 # The copy of a GPG key goes when its answer goes, and nothing stays after Ctrl-C.

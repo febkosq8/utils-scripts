@@ -47,13 +47,13 @@ check extras "VS Code Tunnel leaves the sign-in for later" called_like "vscode-t
 check extras "the newest Git comes right before the Git settings" \
     equals $'download/latest-git.sh\ndownload/git.sh' "$steps_from_latest_git"
 check extras "the user gets the keys of Febkosq8 and sudo without a password" \
-    called_like "create-user.sh .* --add-febkosq8-public-ssh-keys --passwordless-sudo$"
+    called_like "create-user.sh .* --add-febkosq8-public-ssh-keys --passwordless-sudo --only-public-ssh-keys "
 check extras "the command in the note has the option for these keys" has_note_options "<--add-febkosq8-public-ssh-keys>"
 check extras "the note has the key file as text, and a link to the keys of Febkosq8" \
     has_note_row "Public SSH keys: $test_folder/hostkey.pub, $keys_link"
 check extras "the summary has the same text" shows "^  Public SSH keys  *$test_folder/hostkey.pub, $keys_address$"
 check extras "skipped steps do not run" not called_like "firewall.sh\|fail2ban.sh"
-check extras "there is no temporary sudo rule" not called_like "99-ubuntu"
+check extras "there is no temporary sudo rule" not called_like "sudoers.d/99-ubuntu"
 
 test_case "container: full name from Git"
 check extras "the account gets the Git name as its full name, also with accents" \
@@ -261,8 +261,8 @@ setup_steps() {
 }
 
 test_case "container: the command in the note makes the same container again"
-# No import, the scripts as they are, the source github, its name, a yes to its keys, a yes to the container.
-answer_script without-git ubuntu-container.sh $'n||\e[B |octocat|y|y' $login_options
+# No import, the scripts as they are, the source github, its name, all its keys, a yes to the container.
+answer_script without-git ubuntu-container.sh $'n||\e[B |octocat||y' $login_options
 check without-git "exit code 0" has_exit_code 0
 check without-git "the found name is the default" shows "GitHub name or address \[octocat\]: "
 check without-git "the note says that Git is off" has_note_options "<--no-git>"
@@ -279,10 +279,27 @@ test_case "container: login keys of a GitHub account do not give Git its name"
 # The same, with Git. Enter is a no to the name and email, so Ctrl-C comes at the name for Git.
 # Without the answers of the run before, as those would be offered first.
 rm "$state_folder/ubuntu-container-answers.txt"
-answer_script colleague ubuntu-container.sh $'n||\e[B |octocat|y|||\x03' $login_options --git
+answer_script colleague ubuntu-container.sh $'n||\e[B |octocat||||\x03' $login_options --git
 check colleague "exit code 130" has_exit_code 130
 check colleague "the name and email need a yes" shows "Use the name and email of 'github.com/octocat' for your Git commits? (y/N): "
 check colleague "after the no, the name is not used" not shows "The Octocat"
+
+test_case "container: an unticked SSH key does not come in"
+for key_name in github-left-out febkosq8-key febkosq8-left-out; do
+    ssh-keygen -q -t ed25519 -N '' -C mine -f "$test_folder/$key_name"
+done
+{ echo "$public_key"; cat "$test_folder/github-left-out.pub"; } > "$test_folder/github"
+cat "$test_folder/febkosq8-key.pub" "$test_folder/febkosq8-left-out.pub" > "$test_folder/keys"
+# The sources github and febkosq8. Then the second and the last key lose their tick.
+answer_script unticked ubuntu-container.sh $'n||\e[B \e[B\e[B |octocat|\e[B \e[A\e[A |y' $login_options
+check unticked "exit code 0" has_exit_code 0
+check unticked "root gets the ticked key of GitHub only" \
+    equals "$(cut -d ' ' -f 2 "$test_folder/hostkey.pub")" "$(cut -d ' ' -f 2 "$test_folder/container-keys")"
+check unticked "create-user.sh gets a list with exactly the ticked keys" \
+    equals "$(cat "$test_folder/hostkey.pub" "$test_folder/febkosq8-key.pub" | cut -d ' ' -f 2)" \
+    "$(cut -d ' ' -f 2 "$test_folder/container-user-keys")"
+check unticked "create-user.sh has to use that list" called_like "create-user.sh .*--add-febkosq8-public-ssh-keys .*--only-public-ssh-keys "
+check unticked "the note says that its command adds the others too" grep -q "You left out some SSH keys here" "$test_folder/note"
 
 #@ ubuntu-container
 reset_system

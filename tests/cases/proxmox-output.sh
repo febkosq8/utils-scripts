@@ -53,11 +53,6 @@ note_fits() {
     [ "$size" -le 8192 ]
 }
 
-# Usage: screen_drew PATTERN. For grep -E, with the status line and all codes.
-screen_drew() {
-    grep -Eq -e "$1" "$run_folder/output.raw"
-}
-
 # Usage: has_empty_line_before PATTERN FILE. FILE has lines that match, and each one has an empty line before it. For awk.
 has_empty_line_before() {
     PATTERN=$1 awk '

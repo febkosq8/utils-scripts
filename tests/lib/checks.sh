@@ -108,6 +108,11 @@ last_line_shows() {
     tail -1 "$run_folder/output" | grep -Eq -e "$1"
 }
 
+# Usage: screen_drew PATTERN. A run on a terminal drew this, for grep -E, with the status line and all codes.
+screen_drew() {
+    grep -Eq -e "$1" "$run_folder/output.raw"
+}
+
 # Usage: shows_times COUNT PATTERN. The output has exactly this many lines that match.
 shows_times() {
     equals "$1" "$(grep -c -e "$2" "$run_folder/output")"

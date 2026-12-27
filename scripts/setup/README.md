@@ -133,15 +133,14 @@ The steps `git`, `shell-profile`, `node` and `vscode-tunnel` run as your user, t
 
 What the table says:
 
-| Found | Meaning |
+| Current state | Meaning |
 | --- | --- |
-| By our script | One of these scripts set it up. |
-| Found, not ours | It is set up, but not by these scripts. |
-| Found | It is set up. The script leaves no mark, so nobody can tell by whom. |
-| Not found | It is not set up. |
-| Cannot tell | Only for `base-system`, which always starts ticked. |
+| Set up by our script | One of these scripts set it up. |
+| Set up, not by our script | It is set up, but not by these scripts. |
+| Set up | It is set up. The script leaves no mark, so nobody can tell by whom. |
+| Not set up | It is not there. For `base-system`: at least one of its tools is missing, and the note says which. |
 
-What is found starts ticked. These do not, also when they are found:
+What is set up starts ticked, and `base-system` always does. These do not, also when they are set up:
 
 | Step | Starts without a tick |
 | --- | --- |
@@ -215,6 +214,7 @@ Creates the user, or updates it if it exists. A new user can use `sudo` and read
 | `--add-github-user-public-ssh-keys` | Also accept the public SSH keys of the `--github-user` account. | Off |
 | `--add-url-public-ssh-keys <urlToPublicKeys>` | Also accept the public SSH keys in a text file on the web, one per line. The address must start with `https://` and open without a sign-in. | `<none>` |
 | `--add-febkosq8-public-ssh-keys` | Also accept Febkosq8's own public SSH keys, using the [SSH key setup](../ssh/README.md). Febkosq8 can then log in as this user. | Off |
+| `--only-public-ssh-keys <pathToPublicKeys>` | Of the public SSH keys from the options above, add only those that are in this file too. Keys that the user has already stay. | `<none>`, and all keys are added |
 | `--add-private-ssh-key <pathToPrivateKey>` | Copies this private SSH key to the user's `~/.ssh`, so the user can sign in to other places, such as GitHub. Repeat it for a key of another type. | `<none>` |
 | `--passwordless-sudo` | `sudo` never asks for a password. An existing user who cannot use `sudo` for everything gets that too. | Off, and stays on when it is on already, also by a rule of a cloud image or a group |
 | `--no-passwordless-sudo` | `sudo` asks for a password again. Without one, the user cannot use `sudo`. You get a warning if another rule still wins. | Off |
@@ -229,9 +229,17 @@ Without the option, the script offers to list the private keys in the `~/.ssh` o
 > [!CAUTION]
 > Whoever owns the GitHub account, or controls the web address when the script runs, decides who can log in. So check them first.
 
-The script shows the fingerprint of each key and asks before it adds them. With the options above it does not ask. Only plain public keys are used. Lines with anything in front of the key are left out.
+The script reads all chosen sources first. Then it shows one list with every key, and you can untick the ones that you do not want. Enter accepts it. The list has the first and last 15 characters of each key, its comment and its source. A `*` marks a line that starts with options, such as `from=`.
 
-The keys from GitHub and from an address each sit in their own marked block, and running the script again replaces only that block. If they cannot be read, nothing changes. The log keeps the address, so do not use one with a secret in it.
+- A key that is in the file now starts ticked, and so does each key of a source that you chose for the first time. A key that is new in a source of an earlier run starts without a tick, as you may have left it out then. The script says how many of those there are.
+- A key that is in the file but no longer at its source has `Gone:` in front of the source. With its tick, it stays in the file.
+- An unticked key is not added, or goes out of the file, also when it is a line of your own. Before a key goes, the script shows it and asks. The default is no, and that takes you back to the list. If no key would be left that can log in, you get a warning.
+
+With only the options above, it shows a table and does not ask. A key that would go then has a warning and a table of its own. From GitHub and the web, only plain public keys are used. Lines with anything in front of the key are left out.
+
+On a rerun, a source that is in the file already starts ticked. If you untick it, its keys stay as they are. For the GitHub account, the script suggests the one in the file, or else looks for yours: it runs `ssh -T git@github.com` once for each private key in the `~/.ssh` of root and the login users, and then looks in their Git settings. You can change the suggestion.
+
+The keys from GitHub and from an address each sit in their own marked block, and running the script again replaces that block. Each key is in the file once: on your own line if you have one, else with Febkosq8's keys, else with those from the address, else with those from GitHub. If they cannot be read, nothing changes. The log keeps the address, so do not use one with a secret in it.
 
 The script does not delete the old default user. To do that, run the command below with the old name, such as `ubuntu`.
 
@@ -306,6 +314,8 @@ Installs Git if it is missing, and sets your name and email.
 
 > [!IMPORTANT]
 > With `--git-use-github-ssh`, this system needs an SSH key that GitHub knows.
+
+Without these options, the script offers to import a GitHub profile when Git has no name or email yet. It suggests the account in your Git settings. Without one, it runs `ssh -T git@github.com` once for each private key in your `~/.ssh`, and suggests the account that GitHub names.
 
 `--git-name` and `--git-email` replace what the GitHub account has. An email of the GitHub account that is not in your GPG key is replaced by the one of the key, as GitHub would show signed commits as Unverified.
 

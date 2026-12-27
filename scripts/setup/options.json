@@ -30,7 +30,7 @@
           "valueName": "<stepName>",
           "group": "Setup",
           "description": "Runs only this step, without the table. Repeat it for more.",
-          "default": "the steps that are found",
+          "default": "the steps that start ticked",
           "repeatable": true,
           "choices": [
             "base-system",
@@ -355,6 +355,15 @@
           "description": "Also accept Febkosq8's own public SSH keys, using the SSH key setup.",
           "default": false,
           "warning": "Febkosq8 can then log in as this user."
+        },
+        {
+          "flag": "--only-public-ssh-keys",
+          "type": "string",
+          "valueName": "<pathToPublicKeys>",
+          "group": "Setup",
+          "section": "SSH keys",
+          "description": "Of the public SSH keys from the other options, add only those that are in this file too. Keys that the user has already stay.",
+          "default": "none"
         },
         {
           "flag": "--add-private-ssh-key",

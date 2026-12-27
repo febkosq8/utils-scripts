@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.21.0'
+version='1.21.1'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
@@ -40,7 +40,7 @@ ubuntu-container.sh --id <containerId> --setup-again [--user <userName>] [--defa
 base_url='https://github.com/febkosq8/utils-scripts/releases/latest/download'
 skippable='harden-ssh firewall fail2ban shell-profile login-messages quiet-messages auto-updates'
 temp_sudo=/etc/sudoers.d/99-ubuntu-container-setup
-# Holds the private SSH keys inside the container until create-user.sh has copied them.
+# Holds the private SSH keys and the list of public ones inside the container, until create-user.sh has used them.
 temp_key_dir=/root/99-ubuntu-container-setup-key
 # The same for the GPG key and git.sh. That runs as the user, who cannot enter /root.
 temp_gpg_dir=/var/lib/99-ubuntu-container-setup-gpg-key
@@ -420,6 +420,36 @@ check_key_file() {
     [ -z "$problem" ] || printf '%s\n' "$problem"
 }
 
+# Reads the keys of the file $key_file into $file_keys, with their own comments.
+file_fetch() {
+    file_keys=
+    [ -n "$key_file" ] || return 0
+    public_keys_read_file "$key_file"
+    [ -z "$problem" ] || fail "$problem"
+    keys_show
+    file_keys=$fetched
+}
+
+# Reads Febkosq8's own keys into $febkosq8_notes. add-keys.sh reads them again inside the container, but create-user.sh then adds only those
+# in the list that it gets from here.
+febkosq8_fetch() {
+    problem='' febkosq8_notes=
+    keys_fetch_once "$base_url/ssh-keys.pub" "$febkosq8_keys" -L --max-redirs 5 --proto-redir '=https'
+    [ -n "$fetched" ] || return 0
+    keys_show
+    febkosq8_notes=$fetched_notes
+}
+
+# Prints the keys of all chosen sources as rows for key_table. For a key from more places, the first one counts. Febkosq8's come last, as
+# the user gets the others as lines of their own, and add-keys.sh leaves those out.
+source_rows() {
+    url_host=${url#https://}
+    key_rows File "$file_keys"
+    [ -z "$url" ] || key_rows "${url_host%%[/?#]*}" "$url_notes"
+    [ -z "$github" ] || key_rows GitHub "$github_notes"
+    [ "$add_febkosq8_ssh_keys" != 1 ] || key_rows Febkosq8 "$febkosq8_notes"
+}
+
 # Usage: check_sources SOURCES. harden-ssh would lock out a user without a key. Root does not get Febkosq8's keys.
 check_sources() {
     ! skipped harden-ssh || return 0
@@ -433,6 +463,31 @@ check_sources() {
                 echo "With --ssh-allow-root-login, root needs an SSH key. The options are --add-file-public-ssh-keys <pathToPublicKeys>, --github-user <githubNameOrUrl> with --add-github-user-public-ssh-keys and --add-url-public-ssh-keys <urlToPublicKeys>." ;;
         esac
     fi
+}
+
+# Usage: check_ticked_keys NAMES. The same for the keys that stay ticked in the list of key_tick.
+check_ticked_keys() {
+    ! skipped harden-ssh || return 0
+    if [ -z "$1" ]; then
+        printf "With harden-ssh, '%s' needs an SSH key. Tick at least one.\n" "$user"
+    elif [ "$allow_root" = 1 ] && ! printf '%s\n' "$key_table_text" |
+        awk -F '\t' -v on=" $1 " '$1 != "" && index(on, " " $1 " ") && $4 != "Febkosq8" { found = 1 } END { exit !found }'; then
+        echo "Root logins are on, so root needs an SSH key that is not from Febkosq8. Tick one of those too."
+    fi
+}
+
+# Takes the keys without a tick out of every source. A source without any key left then counts as not chosen.
+keys_drop() {
+    file_keys=$(printf '%s\n' "$file_keys" | keys_without "$key_off")
+    github_keys=$(printf '%s\n' "$github_keys" | keys_without "$key_off")
+    github_notes=$(printf '%s\n' "$github_notes" | keys_without "$key_off")
+    url_keys=$(printf '%s\n' "$url_keys" | keys_without "$key_off")
+    url_notes=$(printf '%s\n' "$url_notes" | keys_without "$key_off")
+    febkosq8_notes=$(printf '%s\n' "$febkosq8_notes" | keys_without "$key_off")
+    [ -n "$file_keys" ] || key_file=
+    [ -n "$github_keys" ] || github=
+    [ -n "$url_keys" ] || url=
+    [ -n "$febkosq8_notes" ] || add_febkosq8_ssh_keys=
 }
 
 check_timezone() {
@@ -773,14 +828,6 @@ ask_settings() {
         settings_of "$script"
         settings_debug 'at the end'
     done
-}
-
-# Usage: gpg_as USER COMMAND... Runs a command as USER of this host, with the keyring of USER.
-gpg_as() {
-    gpg_owner=$1
-    shift
-    set -- env -u GNUPGHOME HOME="$(home_of "$gpg_owner")" "$@"
-    if [ "$gpg_owner" = root ]; then "$@"; else runuser -u "$gpg_owner" -- "$@"; fi
 }
 
 # Lists the private GPG keys that can sign, in the keyrings of root and the login users. The lines are for table_rows
@@ -1221,152 +1268,6 @@ ask_mac_address() {
     [ -n "$back" ] || log "MAC address of the container: $answer"
 }
 
-# Usage: git_github_user USER. Prints the GitHub user in the Git settings of USER of this host, or nothing.
-git_github_user() {
-    command -v git >/dev/null 2>&1 || return 0
-    (
-        cd /
-        gpg_as "$1" git config --global --get github.user ||
-            gpg_as "$1" git config --global --get user.email | sed -nE 's/^[0-9]+\+([A-Za-z0-9-]+)@users\.noreply\.github\.com$/\1/p'
-    ) 2>/dev/null </dev/null | head -n 1
-}
-
-# Usage: ssh_github COMMAND FILE. Gives COMMAND, such as show_read or exec, the command that asks GitHub whose private SSH key FILE is.
-# ssh tries only this key, as a config file could name others. It asks nothing, leaves nothing in known_hosts, and uses no agent, as
-# that can have the keys of another machine. With no shared connection, nothing stays open.
-# shortcut: ssh gives a % in the file name a meaning of its own, so such a key gets no answer. Give ssh a link to it if someone has one.
-ssh_github() {
-    "$1" timeout 10 ssh -F none -i "$2" -o IdentitiesOnly=yes -T -n -a -x -S none -o BatchMode=yes -o ConnectTimeout=5 \
-        -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null -o IdentityAgent=none -o LogLevel=ERROR git@github.com
-}
-
-# Usage: github_keys_ask PATHS. Asks GitHub about each private SSH key of PATHS, one per line, up to 10 at the same time, as GitHub can
-# refuse more. Prints the path, the GitHub user or nothing, and the result of each, with tabs between them. It needs a shell of its own.
-github_keys_ask() {
-    reply_dir=$(mktemp -d)
-    reply_pids=
-    # shellcheck disable=SC2086 # One word for each process.
-    trap 'kill $reply_pids 2>/dev/null || :; rm -rf "$reply_dir"' 0
-    trap_signals
-    reply_no=0
-    while IFS= read -r key_path; do
-        reply_no=$((reply_no + 1))
-        # With exec, the kill above reaches timeout, which passes it on to ssh. The pipes to the state file must not stay open there.
-        ssh_github exec "$key_path" >"$reply_dir/$reply_no" 2>&1 </dev/null 3>&- 4>&- &
-        reply_pids="$reply_pids $!"
-        [ "$((reply_no % 10))" -ne 0 ] || { wait; reply_pids=; }
-    done <<EOF
-$1
-EOF
-    # GitHub gives no shell, so ssh always fails here. The answer is in its text.
-    wait
-    reply_pids='' reply_no=0
-    while IFS= read -r key_path; do
-        reply_no=$((reply_no + 1))
-        reply=$(cat "$reply_dir/$reply_no")
-        # The name of a deploy key has a slash in it, so it does not count.
-        reply_user=$(github_name "$(printf '%s\n' "$reply" | sed -n 's/^Hi \([A-Za-z0-9-]*\)! .*/\1/p' | head -n 1)")
-        case $reply_user:$reply in
-            :*'Hi '*/*'!'*) reply='a deploy key of a repository' ;;
-            :*'UNPROTECTED PRIVATE KEY'*) reply='not used by ssh because other users can read the file' ;;
-            :*'Permission denied'*) reply='not known to GitHub' ;;
-            :*) reply='no answer from GitHub' ;;
-            *) reply="GitHub user '$reply_user'" ;;
-        esac
-        printf '%s\t%s\t%s\n' "$key_path" "$reply_user" "$reply"
-    done <<EOF
-$1
-EOF
-}
-
-# Asks GitHub whose private SSH keys are on this host, for the same keys that ask_private_keys lists. Sets $github_found to the first
-# GitHub user, or to nothing. $github_rows gets a row for each GitHub user, with a tab and the key files, and $github_none a line that
-# says why there is none.
-ssh_github_user() {
-    github_found='' github_rows='' github_none='' github_said='' github_ask=''
-    command -v ssh >/dev/null 2>&1 || { debug "There is no ssh on $this_host, so GitHub is not asked whose SSH keys are there."; return 0; }
-    private_keys_find_once
-    if [ -z "$keys_found" ]; then
-        debug "There is no private SSH key on $this_host, so GitHub is not asked."
-        return 0
-    fi
-    while IFS= read -r key_path; do
-        case $key_path in
-            *'has a passphrase')
-                github_said="$github_said${key_path%%"$back_tab"*}$back_tab${back_tab}not asked because of its passphrase$back_nl" ;;
-            *) github_ask="$github_ask${github_ask:+$back_nl}${key_path%%"$back_tab"*}" ;;
-        esac
-    done <<EOF
-$keys_found
-EOF
-    if [ -n "$github_ask" ]; then
-        debug "Asking GitHub which account each private SSH key on $this_host belongs to, up to 10 at the same time."
-        while IFS= read -r key_path; do ssh_github show_read "$key_path"; done <<EOF
-$github_ask
-EOF
-        busy_start 'Asking GitHub whose SSH keys these are...'
-        github_said=$github_said$(github_keys_ask "$github_ask")
-        busy_stop
-    fi
-    github_said=${github_said%"$back_nl"}
-    while IFS= read -r key_path; do
-        debug "SSH key '${key_path%%"$back_tab"*}': ${key_path##*"$back_tab"}."
-    done <<EOF
-$github_said
-EOF
-    github_rows=$(printf '%s\n' "$github_said" | awk -F '\t' '
-        $2 == "" { next }
-        !($2 in files) { user[++n] = $2; files[$2] = $1; next }
-        { files[$2] = files[$2] ", " $1 }
-        END { for (i = 1; i <= n; i++) print user[i] "\t" files[user[i]] }')
-    github_found=${github_rows%%"$back_tab"*}
-    [ -n "$github_found" ] ||
-        github_none="GitHub gave no user name for the private SSH keys on $this_host: $(printf '%s\n' "$github_said" | awk -F '\t' '
-            !($3 in count) { why[++n] = $3 }
-            { count[$3]++ }
-            END { for (i = 1; i <= n; i++) printf "%s\047%d\047 %s", (i > 1 ? ", " : ""), count[why[i]], why[i] }')."
-}
-
-# Looks for a GitHub user name on this host, as the default for the import. The SSH keys come first, then the Git settings of root and
-# of each login user, where the first name counts. Sets $github_found to it, or to nothing, and $github_found_text to where it is from.
-# $github_rows stays only when there are several to pick from. It never reads a token.
-find_github_user() {
-    ssh_github_user
-    case $github_rows in
-        *"$back_nl"*)
-            github_found_text="Found '$(printf '%s\n' "$github_rows" | wc -l | tr -d ' ')' GitHub users, as GitHub knows several SSH keys on $this_host."
-            return 0 ;;
-        ?*)
-            value=$(printf '%s\n' "${github_rows#*"$back_tab"}" | sed "s/, /', '/g")
-            github_found_text="Found GitHub user '$github_found', as GitHub knows an SSH key on $this_host: '$value'."
-            github_rows=
-            return 0 ;;
-    esac
-    for value in root $(login_users | grep -vx root); do
-        github_found=$(github_name "$(git_github_user "$value")")
-        github_found_text="Found GitHub user '$github_found' in the Git settings of user '$value' on $this_host."
-        debug "Next place, the Git settings of user '$value': found $(quoted "$github_found")."
-        [ -z "$github_found" ] || return 0
-    done
-}
-
-# Says where the default for the import is from, and why no SSH key gave one.
-github_found_show() {
-    [ -z "$github_none" ] || log "$github_none"
-    [ -z "$github_found" ] || log "$github_found_text"
-}
-
-# Asks for the GitHub account whose keys can log in. The one that belongs to this host is the default. The import looked it up already,
-# unless options left that question out.
-ask_github_keys() {
-    [ -z "$back" ] || return 0
-    if [ -z "${github_found+set}" ]; then
-        find_github_user
-        github_found_show
-    fi
-    ask_keys github_fetch "GitHub name or address" check_github "$github_found"
-}
-
 # Usage: ip_number ADDRESS. Prints an IPv4 address as one number.
 ip_number() (
     IFS=.
@@ -1623,7 +1524,7 @@ stage_start() {
     stage_t0=$(date +%s)
     stage_where
     stage_head="=== Stage $stage_number of $stage_count: $stage_name ==="
-    status_start
+    status_start "Stage $stage_number of $stage_count: $stage_name" "$stage_t0"
     # On the screen too when only the state file gets the title.
     gap
     stage_say "$color_bold$stage_head$color_off   Total time: $(took "$state_t0")"
@@ -1641,12 +1542,6 @@ stage_end() {
     stage_name=
 }
 
-# Usage: step_name NAME. Sets $step, and $step_shown for text: the same name with a capital first letter.
-step_name() {
-    step=$1
-    step_shown=$(printf '%.1s' "$step" | tr '[:lower:]' '[:upper:]')${step#?}
-}
-
 # Usage: stage_step NAME [HOW]. Call it at the start of each step. It puts an empty line after the step before it.
 stage_step() {
     # step_begin can have shown this step already. Then only the name comes back, as the copy before the step has its own.
@@ -1660,7 +1555,7 @@ stage_step() {
     step_name "$1"
     stage_at=$((stage_at + 1))
     stage_where "step $stage_at of $stage_steps: $step_shown"
-    status_start
+    status_start "Stage $stage_number of $stage_count: $stage_name" "$stage_t0" "Step $stage_at of $stage_steps: $step_shown"
     stage_say "$(log "Step $stage_at of $stage_steps: $step_shown${2:-}. Total time: $(took "$state_t0").")"
 }
 
@@ -1680,84 +1575,6 @@ stage_say() {
         state_flush
         state_add "$1"
     fi
-}
-
-# The status line is on the last row of the terminal, and the rest scrolls above it. It is only ever written to /dev/tty.
-
-# Sets $status_rows and $status_cols. Returns 1 when there can be no status line: without a terminal, or in a small one.
-status_size() {
-    case ${TERM:-dumb} in dumb) return 1 ;; esac
-    if [ "$state_copying" -eq 1 ]; then [ -t 3 ]; else [ -t 1 ]; fi || return 1
-    status_size=$(tty_size) || return 1
-    status_rows=${status_size% *} status_cols=${status_size#* }
-    [ "$status_rows" -ge 10 ] && [ "$status_cols" -ge 40 ]
-}
-
-# Starts the status line, or starts it again with the values of now. That also repairs what a command did to the terminal.
-status_start() {
-    status_stop
-    status_size || return 0
-    status_loop &
-    status_pid=$!
-}
-
-# Ends the status line and clears its row.
-status_stop() {
-    [ -n "$status_pid" ] || return 0
-    # Not TERM, for the same reason as in busy_stop.
-    kill -s USR1 "$status_pid" 2>/dev/null || :
-    wait "$status_pid" 2>/dev/null || :
-    status_pid=
-}
-
-# Draws the status line every second, and when the window changes. It also ends when this script is gone.
-status_loop() {
-    # With exec, no copy of the pipes to the state file stays open here. state_flush would wait for that forever.
-    exec 2>/dev/null </dev/null >/dev/tty 3>&- 4>&-
-    state_copying=0
-    status_nap='' status_seen='' status_on=1
-    trap 'status_on=0; kill "$status_nap" || :' USR1
-    trap : WINCH
-    while [ "$status_on" -eq 1 ] && kill -0 $$; do
-        if ! status_size; then
-            [ -z "$status_seen" ] || status_clear
-            status_seen=
-        else
-            if [ "$status_seen" != "$status_size" ]; then
-                # Makes room below the cursor, and lets only the rows above the last one scroll.
-                status_clear
-                printf '\033D\0337\033[1;%sr\0338\033[A' $((status_rows - 1))
-                status_seen=$status_size
-            fi
-            printf '\0337\033[%s;1H\033[2K%s\0338' "$status_rows" "$(status_text)"
-        fi
-        [ "$status_on" -eq 1 ] || break
-        sleep 1 &
-        status_nap=$!
-        wait "$status_nap" || :
-    done
-    [ -z "$status_seen" ] || status_clear
-}
-
-# Lets the whole screen scroll again and clears all below the cursor. An old status line is always there, also when the
-# window changed.
-status_clear() {
-    printf '\0337\033[r\0338\033[J'
-}
-
-# Prints the status line, cut to the width. The step is cut first, so both times stay visible. With color it is a bar, which spaces
-# fill up to the last column but one.
-status_text() {
-    status_left=" Stage $stage_number of $stage_count: $stage_name" status_step=
-    status_time=" ($(took "$stage_t0"))"
-    status_total=" | Total $(took "$state_t0")"
-    [ "$stage_at" -eq 0 ] || status_step=" | Step $stage_at of $stage_steps: $step_shown"
-    status_room=$((status_cols - 1 - ${#status_time} - ${#status_total}))
-    status_left=$(printf "%.${status_room}s" "$status_left")
-    status_room=$((status_room - ${#status_left}))
-    status_line=$(printf "%s%s%.${status_room}s%s" "$status_left" "$status_time" "$status_step" "$status_total")
-    [ -z "$color_bar" ] || status_line=$(printf "%s%-$((status_cols - 1))s%s" "$color_bar" "$status_line" "$color_off")
-    printf '%s' "$status_line"
 }
 
 # Usage: stage_where [STEP]. Sets where the run is, for its last line when it stops.
@@ -2197,6 +2014,8 @@ note_text() {
             printf 'This container has a MAC address of your choice. Add <code>--mac-address</code> with another one, or Proxmox makes one for the new container.\n\n'
         [ -z "$gpg_id" ] || [ -n "$gpg_file" ] ||
             printf 'The GPG key came from a keyring on this host, so the command leaves it out. Add <code>--git-add-private-gpg-key</code> with a key file.\n\n'
+        [ -z "$key_off" ] ||
+            printf 'You left out some SSH keys here. The command adds every key of its sources, so those too.\n\n'
         # shellcheck disable=SC2016 # The backticks are Markdown.
         printf '```sh\n%s\n```\n' "$(rerun_command)"
     } | note_fold 'Make another one like it'
@@ -2514,7 +2333,7 @@ cleanup() {
         if run_in_container rm -rf "$temp_key_dir"; then
             temp_key_added=0 removed="$removed, '$temp_key_dir'"
         else
-            left_inside "$temp_key_dir" 'It has private SSH keys.'
+            left_inside "$temp_key_dir" 'It can have private SSH keys.'
         fi
     fi
     if [ "$temp_gpg_added" -eq 1 ]; then
@@ -2538,7 +2357,7 @@ main() {
     defaults=0
     id='' hostname='' ubuntu='' template_storage='' storage='' disk='' cores='' memory='' swap=''
     bridge='' vlan='' mac_address='' ip='' gateway='' privileged='' onboot=''
-    user='' key_file='' file_keys='' github_user='' add_github=0 github='' github_keys='' url_from='' url='' url_keys='' add_febkosq8_ssh_keys='' private_keys='' passwordless='' timezone='' ssh_port='' allow_root='' allow_password='' skip=''
+    user='' key_file='' file_keys='' github_user='' add_github=0 github='' github_keys='' github_notes='' url_from='' url='' url_keys='' url_notes='' add_febkosq8_ssh_keys='' febkosq8_notes='' key_off='' private_keys='' passwordless='' timezone='' ssh_port='' allow_root='' allow_password='' skip=''
     tailscale='' docker='' node='' pnpm='' pm2='' cloudflared='' vscode_tunnel='' zsh='' git='' git_name='' git_email='' profile_name='' profile_email='' github_email=''
     dns='' docker_no_sudo='' node_version='' github_ssh='' gpg_file='' gpg_id='' gpg_name='' gpg_dir='' gpg_stop='' gpg_copied='' user_default=''
     git_flag='' node_flag=''
@@ -2639,7 +2458,7 @@ main() {
     if [ "$setup_again" -eq 1 ] || guest_find "$id"; then
         state_left='Nothing was changed.' stage_count=2 existing=1
     fi
-    step_begun='' stage_number=0 stage_name='' stage_table='' status_pid='' state_hook=run_ended
+    step_begun='' stage_number=0 stage_name='' stage_table='' state_hook=run_ended
     stage_start Checks
     machine_start
     machine_root "on the Proxmox host"
@@ -2800,6 +2619,11 @@ main() {
         url_fetch "$url_from"
         [ -z "$problem" ] || fail "$problem"
     fi
+    if [ -n "$add_febkosq8_ssh_keys" ]; then
+        febkosq8_fetch
+        [ -z "$problem" ] || fail "$problem"
+    fi
+    file_fetch
     debug "All values that came from options are valid."
 
     stage_start Questions
@@ -2810,7 +2634,7 @@ main() {
     # variable that ask_questions changes and that has a value before it must be here.
     back_run ask_questions 'id again hostname ubuntu template_storage storage disk cores memory swap bridge vlan mac_address ip gateway privileged onboot
         github_user profile_name profile_email github_email user_default user skip git tailscale docker node cloudflared vscode_tunnel
-        key_file github github_keys url url_keys add_febkosq8_ssh_keys private_keys gpg_file gpg_id gpg_name passwordless timezone
+        key_file file_keys github github_keys github_notes url url_keys url_notes add_febkosq8_ssh_keys febkosq8_notes key_off private_keys gpg_file gpg_id gpg_name passwordless timezone
         never_ban_host never_ban_host_on never_ban ssh_port allow_root allow_password max_tries block_forwarding allow_x11
         open_ports interfaces forward ban_after ban_time routes exit_node accept_routes docker_no_sudo node_version pnpm pm2
         git_name git_email github_ssh zsh no_reboot reboot_after reboot_at'
@@ -2887,6 +2711,7 @@ set_up_again() {
     log "Connecting to container '$id' ('$guest_name')."
     show_step root sync-machine.sh "$@"
     state_left="Container '$id' keeps what was done in it so far."
+    # The script in the container has a status line of its own.
     status_stop
     again_code=0
     if can_ask; then
@@ -3068,59 +2893,81 @@ ask_questions() {
     [ "$add_github" -eq 0 ] || from_flag "Public SSH keys from GitHub" --add-github-user-public-ssh-keys "$github"
     [ -z "$url" ] || from_flag "Public SSH keys from a web page" --add-url-public-ssh-keys "$url"
     [ -z "$add_febkosq8_ssh_keys" ] || from_flag "Public SSH keys of Febkosq8" --add-febkosq8-public-ssh-keys yes
-    [ "$add_github" -eq 0 ] || [ -n "$github" ] || ask_github_keys
-    [ -z "$back" ] || return 0
-
-    # Where the SSH keys come from, without what an option already set.
-    entries=
-    [ -n "$key_file" ] || entries="file	The keys in your .pub file, if it is on this host
+    # All sources are read first. Then one list shows their keys, and the user can untick some. Without any key, the sources can be chosen again.
+    while :; do
+        github_asked=
+        if [ "$add_github" -eq 1 ] && [ -z "$github" ]; then
+            github_asked=1
+            ask_github_keys
+            [ -z "$back" ] || return 0
+        fi
+        # Where the SSH keys come from, without what an option already set.
+        entries=
+        [ -n "$key_file" ] || entries="file	The keys in your .pub file, if it is on this host
 "
-    [ -n "$github" ] || entries="${entries}github	$(if [ -n "$github_user" ]; then echo "All keys of 'github.com/$github_user' can log in"; else echo 'All keys of a GitHub profile. Handy if it is yours'; fi)
+        [ -n "$github" ] || entries="${entries}github	$(if [ -n "$github_user" ]; then echo "All keys of 'github.com/$github_user' can log in"; else echo 'All keys of a GitHub profile. Handy if it is yours'; fi)
 "
-    [ -n "$url" ] || entries="${entries}url	Keys from a web page. Its owner decides who gets in
+        [ -n "$url" ] || entries="${entries}url	Keys from a web page. Its owner decides who gets in
 "
-    [ -n "$add_febkosq8_ssh_keys" ] || entries="${entries}febkosq8	Lets Febkosq8 log in. Only for Febkosq8's own servers
+        [ -n "$add_febkosq8_ssh_keys" ] || entries="${entries}febkosq8	Lets Febkosq8 log in. Only for Febkosq8's own servers
 "
-    if [ -n "$entries" ]; then
-        while :; do
+        sources_on=
+        if [ -n "$entries" ]; then
             table_rows 'Source|What it adds' "${entries%?}"
             tick "Public SSH keys that can log in as '$user'" '' "$table_body" check_sources "$table_head"
-            for source in $answer; do
-                [ -z "$back" ] || return 0
-                case $source in
-                    file) ask "File on this host with SSH public keys, such as /root/my-key.pub. Leave empty for none" '' check_key_file; key_file=$answer ;;
-                    github)
-                        if [ -z "$github_user" ]; then
-                            ask_github_keys
-                        else
-                            # The account is known already, so only its keys need a yes.
-                            github_fetch "$github_user"
-                            if [ -n "$problem" ]; then
-                                error "$problem"
-                            else
-                                ask_keys_add
-                                [ "$answer" -eq 1 ] || github='' github_keys=''
-                            fi
-                        fi ;;
-                    url) ask_keys url_fetch "The https address of the keys. Whoever controls it decides who can log in" check_url ;;
-                    febkosq8) add_febkosq8_ssh_keys=1 ;;
-                esac
-            done
+            sources_on=$answer
+        else
+            debug "No list of key sources, as options settled each one."
+        fi
+        for source in $sources_on; do
             [ -z "$back" ] || return 0
-            # Ticked, but then left empty.
-            find_problem check_sources ''
-            [ -n "$problem" ] || break
-            error "$problem"
+            case $source in
+                file)
+                    ask "File on this host with SSH public keys, such as /root/my-key.pub. Leave empty for none" '' check_key_file
+                    key_file=$answer
+                    file_fetch ;;
+                github)
+                    if [ -z "$github_user" ]; then
+                        ask_github_keys
+                    else
+                        # The account is known already.
+                        github_fetch "$github_user"
+                        [ -z "$problem" ] || error "$problem"
+                    fi ;;
+                url) ask_keys url_fetch "The https address of the keys. Whoever controls it decides who can log in" check_url ;;
+                febkosq8)
+                    febkosq8_fetch
+                    if [ -z "$problem" ]; then add_febkosq8_ssh_keys=1; else error "$problem"; fi ;;
+            esac
         done
-    else
-        debug "No list of key sources, as options settled each one."
-    fi
-    if [ -n "$key_file" ]; then
-        public_keys_read_file "$key_file"
-        [ -z "$problem" ] || fail "$problem"
-        keys_show
-        file_keys=$fetched
-    fi
+        [ -z "$back" ] || return 0
+        # Ticked, but then left empty.
+        find_problem check_sources ''
+        if [ -n "$problem" ]; then
+            error "$problem"
+        else
+            key_table "$(source_rows)"
+            [ "$key_table_count" -gt 0 ] || break
+            if [ -n "$sources_on$github_asked" ]; then
+                key_tick "SSH keys that '$user' gets in the container" "$(source_rows)" '' check_ticked_keys
+                [ -z "$back" ] || return 0
+                keys_drop
+            else
+                log "SSH keys that '$user' gets in the container:"
+                key_table_show
+            fi
+            break
+        fi
+        # What an option gave stays.
+        for source in $sources_on ${github_asked:+github}; do
+            case $source in
+                file) key_file='' file_keys='' ;;
+                github) github='' github_keys='' github_notes='' ;;
+                url) url='' url_keys='' url_notes='' ;;
+                febkosq8) add_febkosq8_ssh_keys='' ;;
+            esac
+        done
+    done
     add_febkosq8_ssh_keys=${add_febkosq8_ssh_keys:-0}
     debug "Public SSH keys: file $(quoted "$key_file"), GitHub $(quoted "$github"), web page $(quoted "$url"), Febkosq8 '$add_febkosq8_ssh_keys'."
     # The account whose keys can log in can be someone else's, so its name and email need a yes.
@@ -3277,8 +3124,8 @@ create_container() {
         # Proxmox takes one file, and refuses one with comment lines. A key from several places goes in once.
         : >"$work_dir/keys"
         [ -z "$key_file" ] || printf '%s\n' "$file_keys" >"$work_dir/keys"
-        [ -z "$github" ] || keys_new "$github_keys" "$work_dir/keys" >>"$work_dir/keys"
         [ -z "$url" ] || keys_new "$url_keys" "$work_dir/keys" >>"$work_dir/keys"
+        [ -z "$github" ] || keys_new "$github_keys" "$work_dir/keys" >>"$work_dir/keys"
         debug "Public SSH keys for root of the container, each one once: '$(grep -c . "$work_dir/keys")'. The user gets the same ones."
         set -- "$@" --ssh-public-keys "$work_dir/keys"
     fi
@@ -3354,13 +3201,22 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
     [ -z "$key_file$github$url" ] || set -- "$@" --add-user-public-ssh-keys root
     [ "$add_febkosq8_ssh_keys" -eq 0 ] || set -- "$@" --add-febkosq8-public-ssh-keys
     [ "$passwordless" -eq 0 ] || set -- "$@" --passwordless-sudo
-    if [ -n "$private_keys" ]; then
+    if [ -n "$private_keys" ] || [ "$add_febkosq8_ssh_keys" -eq 1 ]; then
         step_begin create-user
         # Only root can enter the folder, so no one else can read a key while Proxmox writes it.
-        step_name 'private key copy'
+        step_name 'SSH key copy'
         stage_where "$step_shown"
         temp_key_added=1
-        run_in_container mkdir -m 700 "$temp_key_dir" || fail "Could not make a folder for the private SSH keys in container '$id'."
+        run_in_container mkdir -m 700 "$temp_key_dir" || fail "Could not make a folder for the SSH keys in container '$id'."
+    fi
+    if [ "$add_febkosq8_ssh_keys" -eq 1 ]; then
+        # Febkosq8's list is read again in there. A key that the user did not see here, or left out, must not come in with it.
+        printf '%s\n' "$file_keys" "$url_keys" "$github_keys" "$febkosq8_notes" | grep . >"$work_dir/user_keys"
+        run pct push "$id" "$work_dir/user_keys" "$temp_key_dir/public-keys" --perms 0600 ||
+            fail "Could not copy the list of public SSH keys into container '$id'."
+        set -- "$@" --only-public-ssh-keys "$temp_key_dir/public-keys"
+    fi
+    if [ -n "$private_keys" ]; then
         for key_part in "$work_dir"/private/id_*; do
             key_target=$temp_key_dir/${key_part##*/}
             run pct push "$id" "$key_part/key" "$key_target" --perms 0600 &&

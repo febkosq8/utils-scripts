@@ -34,19 +34,10 @@ if [ ! -s "$key_file" ]; then
 fi
 log "Public keys downloaded."
 
-key_count=$(awk 'NF >= 2 {
-    identity = $1 SUBSEP $2
-    if (!(identity in seen)) {
-        seen[identity] = 1
-        count++
-    }
-}
-END { print count + 0 }' "$key_file")
 ssh_dir="${HOME}/.ssh"
 authorized_keys="${ssh_dir}/authorized_keys"
 begin_marker_prefix='# <-- BEGIN '
 begin_marker_suffix=" keys from $marker_url -->"
-begin_marker="${begin_marker_prefix}${key_count}${begin_marker_suffix}"
 end_marker_prefix="# <-- END keys from $marker_url | Last sync: "
 
 # Prints the number of the user who owns a file. For a link that is the owner of the link itself.
@@ -133,13 +124,21 @@ fi
 
 # The block gets every key of this repository, except those on your own lines, also when such a line limits the key, such
 # as with from=. Only a key that is in the block already stays next to a line like that, as removing it would take a login
-# away. Your lines and the blocks of other Febkosq8 scripts stay as they are. A key in such a block does not count, as that
-# block can drop it on a later run.
+# away. Your lines stay as they are. The GitHub and URL blocks of create-user.sh lose the keys of this repository, so each
+# is in the file once. It must be in this block and not in those, as those can drop a key on a later run.
 # own_file gets the keys on your own lines, with "plain" in front for a line without options too. old_file gets the ones
-# that were in this block.
+# that were in a block, with "moved" in front for one in a GitHub or URL block too.
+# The file is read twice: first to see which keys are outside of this block.
 awk -v keys="$key_file" -v own="$own_file" -v old="$old_file" -v remaining="$remaining_file" -v after="$after_file" \
-    -v begin="$begin_marker" -v begin_prefix="$begin_marker_prefix" \
-    -v begin_suffix="$begin_marker_suffix" -v end_prefix="$end_marker_prefix" '
+    -v begin_prefix="$begin_marker_prefix" -v begin_suffix="$begin_marker_suffix" -v end_prefix="$end_marker_prefix" '
+    function put(line) {
+        if (placed) {
+            print line >> after
+        } else {
+            print line >> remaining
+            last = line
+        }
+    }
     BEGIN {
         while ((getline line < keys) > 0) {
             split(line, fields)
@@ -148,37 +147,61 @@ awk -v keys="$key_file" -v own="$own_file" -v old="$old_file" -v remaining="$rem
         }
         close(keys)
     }
+    FNR == 1 { pass++; mine = 0 }
     # The block stays where it is: lines below its start line go to the after file.
-    $0 == begin || (index($0, begin_prefix) == 1 &&
-        substr($0, length($0) - length(begin_suffix) + 1) == begin_suffix) { placed = 1; mine = 1; other = 0; next }
+    index($0, begin_prefix) == 1 && substr($0, length($0) - length(begin_suffix) + 1) == begin_suffix {
+        placed = pass == 2
+        mine = 1
+        other = 0
+        next
+    }
     index($0, end_prefix) == 1 { mine = 0; next }
-    # Anything else in this block, such as a line with options, moves below it and counts as your own.
-    mine && (($1 SUBSEP $2) in wanted) { print $1, $2 >> old; next }
-    !mine && /^# <--Febkosq8 .* keys - start-->$/ { other = 1 }
-    !mine && /^# <--Febkosq8 .* keys - end-->$/ { other = 0 }
+    {
+        id = $1 SUBSEP $2
+        is_plain = $1 ~ /^(ssh|ecdsa|sk)-/
+    }
+    pass == 1 { if (!mine && is_plain) outside[id] = 1; next }
+    mine && (id in wanted) { print $1, $2 >> old; next }
+    # Anything else in this block, such as a key that this repository dropped or a line with options, moves below it and
+    # counts as your own. A key that is outside of this block too does not need that.
+    mine && is_plain && (id in outside) { next }
+    mine && is_plain { outside[id] = 1 }
+    # The start line of another block waits for the first line that stays, so a block without any goes away.
+    !mine && /^# <--Febkosq8 .* keys - start-->$/ { other = 1; start_line = $0; next }
+    !mine && /^# <--Febkosq8 .* keys - end-->$/ {
+        if (start_line == "") put($0)
+        other = 0
+        start_line = ""
+        next
+    }
+    other && (id in wanted) {
+        print $1, $2 >> old
+        print "moved", $1, $2 >> old
+        moved[id] = 1
+        next
+    }
+    other && start_line != "" { put(start_line); start_line = "" }
     {
         if (!other && $0 !~ /^[[:space:]]*#/) {
             for (i = 1; i < NF; i++) {
                 if (($i SUBSEP $(i + 1)) in wanted) {
                     print $i, $(i + 1) >> own
-                    if (i == 1) print "plain", $i, $(i + 1) >> own
+                    if (i == 1) {
+                        print "plain", $i, $(i + 1) >> own
+                        own_plain[id] = 1
+                    }
                     found[$i SUBSEP $(i + 1)] = 1
                 }
             }
         }
-        if (placed) {
-            print >> after
-        } else {
-            print >> remaining
-            last = $0
-        }
+        put($0)
     }
     END {
         # An empty line above a new block, if there will be one.
-        for (id in wanted) if (!(id in found)) missing = 1
+        for (id in wanted) if (!(id in found) || ((id in moved) && !(id in own_plain))) missing = 1
         if (!placed && missing && last != "") print "" >> remaining
     }
-' "$authorized_keys"
+' "$authorized_keys" "$authorized_keys"
 
 added=0
 already_present=0
@@ -206,11 +229,16 @@ while IFS= read -r key || [ -n "$key" ]; do
     fi
 done < "$key_file"
 
+moved_count=$(grep '^moved ' "$old_file" | sort -u | wc -l | tr -d ' ')
+[ "$moved_count" -eq 0 ] ||
+    log "Keys taken out of the GitHub and URL blocks, so that each is in the file once: $moved_count."
+
 cat "$remaining_file" > "$output_file"
 if [ -s "$managed_file" ]; then
     last_sync=$(utc_time)
     log "Writing marked SSH key block."
-    printf '%s\n' "$begin_marker" >> "$output_file"
+    key_count=$(wc -l < "$managed_file" | tr -d ' ')
+    printf '%s\n' "$begin_marker_prefix$key_count$begin_marker_suffix" >> "$output_file"
     cat "$managed_file" >> "$output_file"
     printf '%s%s -->\n' "$end_marker_prefix" "$last_sync" >> "$output_file"
 fi

@@ -85,8 +85,19 @@ find_steps() {
     run_function "$1" sync-machine.sh "
         user=me user_home='$home_folder' user_shell=/bin/sh
         look_around
-        printf '%s' \"\$rows\" | awk -F '\t' '{ print \$1 \": \" \$2 (\$4 == \"\" ? \"\" : \", \" \$4) }'
+        printf '%s' \"\$rows\" | awk -F '\t' '{ print \$1 \": \" \$2 (\$3 == \"\" ? \"\" : \", \" \$3) }'
         echo \"Ticked: \$ticked\""
+}
+
+# The machine has all tools of base-system. The fakes that every case has are curl and sudo.
+fake_tools() {
+    local tool_name
+    for tool_name in vim wget gpg ping htop unzip jq rsync tmux dig; do fake "$tool_name" ':'; done
+}
+
+# The last thing that a run did to the rows that scroll was to take all of them.
+whole_screen_scrolls() {
+    equals "[r" "$(tr '\033' '\n' < "$run_folder/output.raw" | grep -Eo '^\[([0-9]+;[0-9]+)?r' | tail -1)"
 }
 
 #@ sync-machine
@@ -97,24 +108,35 @@ rm "$test_folder"/bin/{sshd,ufw,docker,cloudflared,fail2ban-client}
 test_case "sync-machine: on a bare machine without an SSH server only base-system starts ticked"
 find_steps bare
 check bare "each step is not found, with the reason why it is not ticked" equals \
-"base-system: Cannot tell, Updates all packages
-create-user: Found, not ours, Makes or changes a user
-latest-git: Not found
-git: Not found
-tailscale: Not found
-harden-ssh: Not found, Needs an SSH server
-firewall: Not found, Needs an SSH server
-fail2ban: Not found, Needs an SSH server
-shell-profile: Not found
-node: Not found
-docker: Not found
-cloudflared: Not found
-login-messages: Not found, Needs an SSH server
-vscode-tunnel: Not found
-remote-desktop: Not found, Needs UFW on
-quiet-messages: Not found
-auto-updates: Not found
+"base-system: Not set up, Missing: vim, wget, gpg, ...
+create-user: Set up, not by our script, Makes or changes a user
+latest-git: Not set up
+git: Not set up
+tailscale: Not set up
+harden-ssh: Not set up, Needs an SSH server
+firewall: Not set up, Needs an SSH server
+fail2ban: Not set up, Needs an SSH server
+shell-profile: Not set up
+node: Not set up
+docker: Not set up
+cloudflared: Not set up
+login-messages: Not set up, Needs an SSH server
+vscode-tunnel: Not set up
+remote-desktop: Not set up, Needs UFW on
+quiet-messages: Not set up
+auto-updates: Not set up
 Ticked: base-system" "$(cat "$runs/bare/output")"
+
+test_case "sync-machine: base-system is not set up when a tool is missing"
+fake_tools
+rm "$test_folder"/bin/{htop,jq}
+find_steps two-missing
+fake jq ':'
+fake dnf ':'
+find_steps without-htop
+check two-missing "the note names both" shows '^base-system: Not set up, Missing: htop, jq$'
+check two-missing "it starts ticked all the same" shows '^Ticked: base-system$'
+check without-htop "with dnf, htop can be missing" shows '^base-system: Set up, Updates all packages$'
 
 #@ sync-machine
 reset_system
@@ -138,31 +160,32 @@ touch "$test_folder/flag.firewall-on"
 printf "ufw %s comment 'fus: %s'\n" 'allow 22/tcp' 'SSH over eth0' 'allow 3389/tcp' 'Remote Desktop over eth0' \
     > "$test_folder/flag.firewall-rules"
 test_case "sync-machine: every step that our scripts set up is found and starts ticked"
+fake_tools
 find_steps ours
 check ours "the marks of our scripts are found" equals \
-"base-system: Cannot tell, Updates all packages
-create-user: By our script
-latest-git: By our script
-git: Found
-tailscale: By our script
-harden-ssh: By our script, Turns off root, password login
-firewall: By our script
-fail2ban: By our script
-shell-profile: Found
-node: By our script
-docker: Found
-cloudflared: By our script
-login-messages: By our script
-vscode-tunnel: By our script
-remote-desktop: By our script
-quiet-messages: Found
-auto-updates: By our script
+"base-system: Set up, Updates all packages
+create-user: Set up by our script
+latest-git: Set up by our script
+git: Set up
+tailscale: Set up by our script
+harden-ssh: Set up by our script, Ends root, password login
+firewall: Set up by our script
+fail2ban: Set up by our script
+shell-profile: Set up
+node: Set up by our script
+docker: Set up
+cloudflared: Set up by our script
+login-messages: Set up by our script
+vscode-tunnel: Set up by our script
+remote-desktop: Set up by our script
+quiet-messages: Set up
+auto-updates: Set up by our script
 Ticked: $all_steps" "$(cat "$runs/ours/output")"
 
 test_case "sync-machine: a firewall that is off is not ticked, also when our script made its rules"
 rm "$test_folder/flag.firewall-on"
 find_steps firewall-off
-check firewall-off "the row says why" shows '^firewall: By our script, UFW is off$'
+check firewall-off "the row says why" shows '^firewall: Set up by our script, UFW is off$'
 check firewall-off "the firewall has no tick" not shows '^Ticked: .* firewall '
 
 #@ sync-machine
@@ -178,12 +201,12 @@ fake xrdp ':'
 fake node ':'
 test_case "sync-machine: what was set up by hand is found and starts ticked, but not Node.js from elsewhere"
 find_steps by-hand
-check by-hand "SSH with an own port" shows '^harden-ssh: Found, not ours'
-check by-hand "an own firewall rule" shows '^firewall: Found, not ours$'
-check by-hand "own Fail2Ban settings" shows '^fail2ban: Found, not ours$'
-check by-hand "an own banner" shows '^login-messages: Found, not ours$'
-check by-hand "updates of the system itself" shows '^auto-updates: Found, not ours$'
-check by-hand "Node.js without nvm" shows '^node: Found, not ours, Node.js is from elsewhere$'
+check by-hand "SSH with an own port" shows '^harden-ssh: Set up, not by our script'
+check by-hand "an own firewall rule" shows '^firewall: Set up, not by our script$'
+check by-hand "own Fail2Ban settings" shows '^fail2ban: Set up, not by our script$'
+check by-hand "an own banner" shows '^login-messages: Set up, not by our script$'
+check by-hand "updates of the system itself" shows '^auto-updates: Set up, not by our script$'
+check by-hand "Node.js without nvm" shows '^node: Set up, not by our script, Node.js is from elsewhere$'
 check by-hand "create-user and node have no tick" shows \
     '^Ticked: base-system tailscale harden-ssh firewall fail2ban docker cloudflared login-messages remote-desktop auto-updates$'
 
@@ -265,12 +288,41 @@ check stopped "the table says which one was stopped" shows '^latest-git  *Stoppe
 check stopped "the table says which one did not run" shows '^docker  *Not run'
 check stopped "a line says where it stopped" shows 'You stopped this with Ctrl-C .*step 2 of 3 (latest-git)'
 check stopped "a command for the steps that are left" shows '--steps latest-git,docker'
+check stopped "the status line was there" screen_drew " Step 2 of 3: Latest-git \\($time_spent\\) \\| Total $time_spent"
+check stopped "the whole screen scrolls again" whole_screen_scrolls
 
 test_case "sync-machine: no as the last answer changes nothing"
 answer_script refused sync-machine.sh 'n' --steps docker
 check refused "exit code 1" has_exit_code 1
 check refused "the last line says that nothing was changed" shows 'You stopped this .*Nothing was changed\.$'
 check refused "no step runs" equals '' "$(steps_run refused)"
+check refused "the status line was there" screen_drew " Questions \\($time_spent\\) \\| Total $time_spent"
+check refused "the whole screen scrolls again" whole_screen_scrolls
+
+#@ sync-machine
+# A list of 35 rows fits on the 40 rows of the terminal with its question, its keys and the status line. One of 36 would need the last row.
+reset_system
+fake_users me
+fake_all_steps
+fake_step docker "load_shared common.sh questions.sh
+    state_start --no-state-file
+    defaults=0
+    ask 'Name' '' check_anything
+    echo \"docker answer: \$answer\" >> '$test_folder/calls'
+    choose 'Short list' 1 \"\$(awk 'BEGIN { while (++row <= 35) print row }')\"
+    choose 'Long list' 1 \"\$(awk 'BEGIN { while (++row <= 36) print row }')\""
+test_case "sync-machine: the status line stays while a step asks, and the step keeps off its row"
+# The \1 is a pause, until the status line is drawn again.
+answer_script step-asks sync-machine.sh $'|we\1b|\1|2' --steps docker --user me
+drawing=$'\e[^=]*'" Step 1 of 1: Docker \\($time_spent\\) \\| Total $time_spent"$'\e8'
+check step-asks "exit code 0" has_exit_code 0
+check step-asks "it is drawn in the middle of an answer" screen_drew "Name.*: .*we$drawing.*b"
+check step-asks "that answer arrives whole" called "docker answer: web"
+check step-asks "a list that fits above it works with the arrow keys" not shows "Short list. Number from"
+check step-asks "a list that would need its row gets numbers" shows "Long list. Number from 1 to '36' \[1\]: 2$"
+check step-asks "the whole screen scrolls again" whole_screen_scrolls
+check step-asks "the terminal has its old settings" shows "^TTY SAME"
+check step-asks "it is not in the state file" not state_file_has " Step 1 of 1: Docker (\| Questions ("
 
 #@ sync-machine
 reset_system
