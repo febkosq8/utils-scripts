@@ -29,6 +29,7 @@ This repository is a public collection of utilities and scripts for setup, maint
 
 - Code that two or more scripts in `scripts/setup/` need lives once, in `scripts/setup/shared/`: `common.sh` (log lines, errors, state file), `questions.sh` (questions and checks), `keys.sh` (SSH keys and GitHub) and `gpg.sh` (GPG keys). `login-summary.sh` stands alone and loads nothing.
 - A script in `scripts/setup/` works on `apt`, `dnf` and `pacman` systems, or says in its machine checks why it cannot. Use only packages from a source the system trusts, and call `enable_epel` before you install a package that RHEL-like systems only have in EPEL.
+- `awk` code must run in `mawk`, `gawk` and the `awk` of macOS. Never name a variable after a `gawk` keyword, such as `include`, `load`, `func` or `namespace`.
 - Each script has the same loader block. `main` starts with `load_shared` and the files it needs, in that order. Change the block in all scripts at once.
 - The loader downloads from `main`, never from a local folder. Keep the last line of a shared file as it is, because the loader checks it.
 - Raise `# Version:` in a shared file when you change it, and `version` in a script when you change that.

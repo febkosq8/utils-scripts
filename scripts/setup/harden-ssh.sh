@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.8.0'
+version='1.8.1'
 title='SSH hardening'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Moves SSH to a chosen port and lets only chosen users log in, by default only with a key. Undoes itself if SSH does not come back.'
@@ -151,7 +151,8 @@ find_default_config() {
 # between them. The note starts with "Can clash" when the line can get in the way. The Include of $config_dir has a row when it is
 # missing, or when a setting comes before it, as sshd keeps the first value it reads.
 config_rows() {
-    awk -v OFS='\t' -v default_file="${default_config:-/dev/null}" -v clash_names="$clash_names" -v include="Include $config_dir/*.conf" '
+    awk -v OFS='\t' -v default_file="${default_config:-/dev/null}" -v clash_names="$clash_names" \
+        -v include_line="Include $config_dir/*.conf" '
         BEGIN {
             count = split(clash_names, list, " ")
             for (i = 1; i <= count; i++) clashes[list[i]] = 1
@@ -170,13 +171,13 @@ config_rows() {
         }
         FILENAME == default_file { is_default[setting] = 1; next }
         { settings++ }
-        index(setting, "include " substr(include, 9)) == 1 {
+        index(setting, "include " substr(include_line, 9)) == 1 {
             if (!included && settings > 1) print FNR, $0, "Can clash, not at the top"
             included = 1
             next
         }
         !(setting in is_default) { print FNR, $0, (name in clashes ? "Can clash" : harmless) }
-        END { if (!included) print "-", include, "Can clash, is missing" }' "${default_config:-/dev/null}" "$main_config"
+        END { if (!included) print "-", include_line, "Can clash, is missing" }' "${default_config:-/dev/null}" "$main_config"
 }
 
 # Usage: show_config_rows ROWS. Shows the rows of config_rows as a table.
