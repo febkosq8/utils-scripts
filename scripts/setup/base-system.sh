@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.0'
+version='1.6.1'
 title='Base system setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Updates the system, installs basic tools and turns on time sync.'
@@ -196,7 +196,7 @@ main() {
 
     # A container takes its clock from the host.
     if [ "$time_sync" = container ]; then
-        warn "This is a container, so its host keeps the time. Skipping time sync."
+        log "This is a container, so its host keeps the time. Skipping time sync."
     elif [ "$time_sync" = on ]; then
         log "Time sync is already on."
     elif [ "$time_sync" = other ]; then

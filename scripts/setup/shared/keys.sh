@@ -2,7 +2,7 @@
 # Reads SSH keys and names from GitHub, the web and this machine. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.10.0
+# Version: 1.11.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Usage: github_name VALUE. Prints the account name in a name or github.com address, or nothing if it is neither.
@@ -554,29 +554,30 @@ private_keys_find_once() {
     debug "Private SSH keys found: $(quoted "$(printf '%s\n' "$keys_found" | cut -f 1)")."
 }
 
-private_keys_none() {
-    log "Found no private SSH key to choose from."
-}
-
 # Usage: ask_private_keys USER [FOLDER]. Asks which private keys USER gets. Their paths go into $private_keys, one per line. FOLDER is the
-# ~/.ssh of USER on this machine. The keys in it are left out, as USER has them already. A user in a container has no folder here.
+# ~/.ssh of USER on this machine. The keys in it are left out, as USER has them already. A user in a container has no folder here. Without
+# a key to offer, it asks nothing.
 ask_private_keys() {
+    [ -z "$back" ] || return 0
+    if can_ask; then
+        private_keys_find_once
+        keys_offered=$(printf '%s\n' "$keys_found" | own_folder="${2:+$2/}" awk 'ENVIRON["own_folder"] == "" || index($0, ENVIRON["own_folder"]) != 1')
+        if [ -z "$keys_offered" ]; then
+            keys_none="the users on $this_machine have none"
+            [ -z "$keys_found" ] || keys_none="the only ones on $this_machine are those that '$1' has already"
+            log "No private SSH key to copy to '$1': $keys_none. To give a key file, use --add-private-ssh-key <pathToPrivateKey>."
+            return 0
+        fi
+    fi
     ask_yes "Copy private SSH keys from $this_machine to '$1'?" n
     [ "$answer" -eq 1 ] || return 0
-    private_keys_find_once
-    keys_offered=$(printf '%s\n' "$keys_found" | own_folder="${2:+$2/}" awk 'ENVIRON["own_folder"] == "" || index($0, ENVIRON["own_folder"]) != 1')
-    [ -n "$keys_offered" ] || private_keys_none
     while :; do
         private_keys=
-        answer='file'
-        if [ -n "$keys_offered" ]; then
-            table_rows 'Key|File|Public key' "$(printf '%s\n' "$keys_offered" | awk -F '\t' '{ print "key" NR "\t" $1 ($3 == "" ? "" : " (" $3 ")") "\t" $2 }')
+        table_rows 'Key|File|Public key' "$(printf '%s\n' "$keys_offered" | awk -F '\t' '{ print "key" NR "\t" $1 ($3 == "" ? "" : " (" $3 ")") "\t" $2 }')
 file	Another file	-"
-            tick "Private SSH keys to copy to '$1', one of each type" '' "$table_body" check_anything "$table_head"
-        fi
+        tick "Private SSH keys to copy to '$1', one of each type" '' "$table_body" check_anything "$table_head"
         for key_choice in $answer; do
             if [ "$key_choice" = file ]; then
-                [ -n "$keys_offered" ] || ask_show=private_keys_none
                 ask "Private SSH key file. Leave empty for none" '' check_private_key
             else
                 answer=$(printf '%s\n' "$keys_offered" | cut -f 1 | sed -n "${key_choice#key}p")

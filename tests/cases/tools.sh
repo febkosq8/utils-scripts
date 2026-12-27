@@ -530,8 +530,9 @@ fake getent '
 test_case "ask: docker, every user has it already"
 answer_script all-members docker.sh ''
 check all-members "exit code 0" has_exit_code 0
-check all-members "the users with Docker are told" shows "without sudo already: root,me,ubuntu"
-check all-members "nobody is left, so there is no question" shows "<none>. There is no other choice"
+check all-members "one line says that nobody is left, and who has it" \
+    shows_times 1 "no other user to give Docker without sudo\. Users who have it already: root,me,ubuntu$"
+check all-members "nothing says that no user may" not shows "Docker without sudo: <none>"
 
 #@ git gpg
 # The answers: no GitHub profile, the key from a file, a public key, a private key, the name, another email, two emails of which the

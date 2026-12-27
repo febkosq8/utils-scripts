@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.0.0'
+version='1.1.0'
 title='Machine sync'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Sets this machine up again: finds what is set up here, and runs the newest version of each setup script that you tick.'
@@ -112,9 +112,12 @@ is_user_step() {
 }
 
 # Usage: as_user COMMAND... Runs a command as $user, who gets nothing from the environment of root, such as SUDO_USER or NVM_DIR.
+# It starts in the home folder, as Git stops in a folder that the user cannot read, such as /root. So give every path in full.
 as_user() {
+    # shellcheck disable=SC2016 # The user's shell expands these.
     runuser -u "$user" -- env -i HOME="$user_home" USER="$user" LOGNAME="$user" SHELL="$user_shell" PATH="$PATH" \
-        TERM="${TERM:-dumb}" ${LANG:+"LANG=$LANG"} ${NO_COLOR:+"NO_COLOR=$NO_COLOR"} "$@"
+        TERM="${TERM:-dumb}" ${LANG:+"LANG=$LANG"} ${NO_COLOR:+"NO_COLOR=$NO_COLOR"} \
+        sh -c 'cd "$HOME" 2>/dev/null || cd /; exec "$@"' sh "$@"
 }
 
 # Finds the user for the steps that run without root.
@@ -405,16 +408,17 @@ run_step() {
     esac
     [ "$verbose" -eq 0 ] || set -- "$@" --verbose
     [ "$state_off" -eq 0 ] || set -- "$@" --no-state-file
+    # FEBKOSQ8_SYNC is for warn_session of common.sh and for tailscale.sh.
     if is_user_step "$step"; then
         say RUN "As user '$user': $(command_text sh "$step.sh" "$@")"
         # The user must be able to read it.
         chmod 644 "$step_file"
-        set -- as_user sh "$step_file" "$@"
+        set -- as_user env "FEBKOSQ8_SYNC=$picked" sh "$step_file" "$@"
     else
         # Not for a step of the user, as that folder can belong to root.
         [ -z "$state_given_dir" ] || set -- "$@" --state-dir "$state_given_dir"
         say RUN "$(command_text sh "$step.sh" "$@")"
-        set -- sh "$step_file" "$@"
+        set -- env "FEBKOSQ8_SYNC=$picked" sh "$step_file" "$@"
     fi
     step_code=0
     if ( : </dev/tty ) 2>/dev/null; then
@@ -432,7 +436,8 @@ run_steps() {
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
     chmod 755 "$work_dir"
     state_left='' state_hook=show_results
-    # The user of a step may not be able to read the folder that this was started in.
+    docker_before=$(docker_users)
+    # Some steps run commands as a user, who may not be able to read the folder that this was started in.
     cd /
     for step in $picked; do
         step_at=$((steps_ended + 1))
@@ -454,10 +459,37 @@ run_steps() {
         fi
         rm -f "$step_file"
         results="$results$step$back_tab$step_result$back_tab$(took "$step_t0")$back_tab$step_note$back_nl"
-        [ "$step_result" = Done ] || steps_left="$steps_left${steps_left:+,}$step"
+        if [ "$step_result" = Done ]; then steps_done="$steps_done $step"; else steps_left="$steps_left${steps_left:+,}$step"; fi
         steps_ended=$step_at
     done
     state_where=
+}
+
+# Prints the users who can run Docker without sudo.
+docker_users() {
+    getent group docker | cut -d: -f4
+}
+
+# Says once what the steps that worked left to warn_session.
+warn_at_end() {
+    case "$steps_done " in
+        *' harden-ssh '*|*' firewall '*)
+            show_read sshd -T
+            ssh_settings=$(sshd -T 2>/dev/null) || ssh_settings=
+            ssh_port=$(printf '%s\n' "$ssh_settings" | awk 'tolower($1) == "port" && !found++ { print $2 }')
+            # With AllowUsers, only its users can log in. A name in it can have an address behind it.
+            ssh_user=$(printf '%s\n' "$ssh_settings" | awk -v wanted="${user:-${SUDO_USER:-}}" '
+                tolower($1) == "allowusers" && $2 !~ /[*?!]/ { sub(/@.*/, "", $2); last = $2; if (last == wanted) found = 1 }
+                END { print (found || last == "" ? wanted : last) }')
+            warn "Keep this session open. Test from a new terminal: ssh -p ${ssh_port:-<sshPort>} ${ssh_user:-<userName>}@<address>" ;;
+    esac
+    case "$steps_done " in
+        *' shell-profile '*|*' node '*|*' login-messages '*) ;;
+        # Docker needs it only when a user was added.
+        *' docker '*) [ "$(docker_users)" != "$docker_before" ] || return 0 ;;
+        *) return 0 ;;
+    esac
+    warn "Log out and in again, or open a new SSH session, to use the new settings."
 }
 
 # state_end runs this, so the table also comes after a Ctrl-C. The steps that did not end are in it too.
@@ -477,6 +509,8 @@ show_results() {
     gap
     printf '%s%s%s\n%s\n' "$color_bold$color_magenta" "$table_head" "$color_off" "$table_body"
     line_before='' file_gap=''
+    gap
+    warn_at_end
     [ -n "$steps_left" ] || return 0
 
     set -- --steps "$steps_left"
@@ -501,7 +535,7 @@ main() {
     picked=
     user='' user_home='' user_shell=''
     step_count=0 steps_ended=0
-    results='' steps_left=
+    results='' steps_left='' steps_done=''
     while [ $# -gt 0 ]; do
         case $1 in
             --steps) [ $# -ge 2 ] || fail "--steps needs a value."; steps_given=$steps_given,$2; shift 2 ;;

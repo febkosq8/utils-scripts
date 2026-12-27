@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.8.0'
+version='1.8.1'
 title='Firewall setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on UFW. It blocks incoming traffic, except SSH and the ports you open, on the chosen network interfaces.'
@@ -664,7 +664,7 @@ Extra port $port/$proto over $interface"
     service_state ufw after
     show_read ufw status verbose
     ufw status verbose
-    warn_alone "Keep this session open and test SSH from a new terminal."
+    warn_session "Keep this session open and test SSH from a new terminal."
 }
 
 main "$@"

@@ -169,6 +169,9 @@ run_script other-program base-system.sh --defaults
 check other-program "exit code 0" has_exit_code 0
 check other-program "time sync is not turned on" not called_like "set-ntp"
 check other-program "one line names it" shows_times 1 "'openntpd' keeps the time of this machine"
+fake systemd-detect-virt ':'
+run_script in-container base-system.sh --defaults
+check in-container "in a container, an info line says that the host does it" shows "INFO.*its host keeps the time"
 
 #@ create-user
 # In this fake system only me and ubuntu are login users, and with flag.one-user only me.
@@ -194,7 +197,7 @@ run_script only-user create-user.sh --defaults
 check only-user "one login user: that one" shows "User to update: 'me'"
 
 #@ create-user
-# me may run one command as root. The answers are for: keys, private keys, full sudo, and sudo without a password.
+# me may run one command as root. The answers are for: keys, full sudo, and sudo without a password.
 reset_system
 own_rule="$sudo_folder/90-me"
 fake sudo 'echo "    (root) NOPASSWD: /usr/bin/apt"'
@@ -204,10 +207,10 @@ run_script defaults create-user.sh --user me --defaults
 check defaults "--defaults: exit code 0" has_exit_code 0
 check defaults "--defaults: no sudo rule" not test -e "$own_rule"
 check defaults "--defaults: one line says that it stays" shows_times 1 "What 'me' can do with sudo stays as it is"
-answer_script only-enter create-user.sh '|||' --user me
+answer_script only-enter create-user.sh '||' --user me
 check only-enter "only Enter: exit code 0" has_exit_code 0
 check only-enter "only Enter: no sudo rule" not test -e "$own_rule"
-answer_script yes create-user.sh '||y|' --user me
+answer_script yes create-user.sh '|y|' --user me
 check yes "a yes: full sudo, with a password" file_has "$own_rule" "^me ALL=(ALL:ALL) ALL$"
 rm -f "$own_rule"
 run_script option create-user.sh --user me --defaults --passwordless-sudo

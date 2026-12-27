@@ -130,15 +130,16 @@ check stopped-early "the settings file is as it was before" cmp "$ssh_settings" 
 check stopped-early "SSH does not restart" not called_like restart
 
 #@ harden-ssh
-# One run on a system that has both.
+# One run on a system that has both, as a step of sync-machine.sh with the firewall after it.
 reset_system
 touch "$test_folder/flag.ssh-socket"
 fake getenforce 'echo Enforcing'
 fake semanage 'echo "semanage $*" >> "$TEST_FOLDER/calls"; [ "$2" != -l ] || echo "ssh_port_t   tcp   22"'
-run_script socket-and-selinux harden-ssh.sh --ssh-port 2222 --user me
+FEBKOSQ8_SYNC='harden-ssh firewall' run_script socket-and-selinux harden-ssh.sh --ssh-port 2222 --user me
 
 test_case "socket systems"
 check socket-and-selinux "exit code 0" has_exit_code 0
+check socket-and-selinux "only the script that is no later step must run again" shows "WARN.*SSH port changed\. Run again: fail2ban\.sh\.$"
 check socket-and-selinux "the SSH service stops" called_like "stop ssh.service"
 check socket-and-selinux "the SSH socket restarts" called_like "restart ssh.socket"
 
@@ -550,9 +551,15 @@ check alone "a script that runs by itself shows it" shows "\[WARN\].*Keep this o
 FEBKOSQ8_STEP=1 run_function step shared/common.sh 'warn_alone "Keep this open."; echo done'
 check step "a step in a new container goes on" shows "^done$"
 check step "a step in a new container does not show it" not shows "Keep this open"
+run_function session-alone shared/common.sh 'warn_session "Log in again."'
+FEBKOSQ8_SYNC=node run_function session-sync shared/common.sh 'verbose=1; warn_session "Log in again."; warn_alone "Sign in."'
+check session-alone "a script that runs by itself shows a warning about the session" shows "\[WARN\].*Log in again\."
+check session-sync "a step of sync-machine.sh has it as a debug line" shows "\[DEBUG\].*Log in again\."
+check session-sync "a step of sync-machine.sh does not show it as a warning" not shows "\[WARN\].*Log in again"
+check session-sync "a step of sync-machine.sh still shows another warning" shows "\[WARN\].*Sign in\."
 for script_name in harden-ssh.sh firewall.sh; do
     check none "$script_name gives its warning about the open session this way" \
-        file_has "$test_folder/scripts/$script_name" "^ *warn_alone \"Keep this session open"
+        file_has "$test_folder/scripts/$script_name" "^ *warn_session \"Keep this session open"
     check none "$script_name has it once" equals 1 "$(grep -c "Keep this session open" "$test_folder/scripts/$script_name")"
 done
 check none "the Proxmox script tells its steps" file_has "$test_folder/scripts/ubuntu-container.sh" 'FEBKOSQ8_STEP=1 sh "$f"'
@@ -1102,10 +1109,11 @@ check stopped "the state file does not say Failed" not state_file_has Failed
 check stopped "the screen does not either" not shows Failed
 
 test_case "ask: fail2ban"
-answer_script typed fail2ban.sh '192.0.2.7|0|5|2h'
+answer_script typed fail2ban.sh '192.0.2.7 192.0.2.7|0|5|2h'
 check typed "exit code 0" has_exit_code 0
 check typed "an error for 0 failed logins" shows "ERROR.*Not a number of failed logins: '0'\."
-check typed "the address is on the ignore line" file_has "$fail2ban_settings" "^ignoreip = .* 192.0.2.7$"
+check typed "the address that was typed twice is on the ignore line once" \
+    has_settings "$fail2ban_settings" 'ignoreip = 127.0.0.1/8 ::1 100.64.0.0/10 192.0.2.7'
 check typed "the other two answers are in the settings" has_settings "$fail2ban_settings" 'maxretry = 5' 'bantime = 2h'
 
 test_case "ask: fail2ban, a rerun"
@@ -1121,6 +1129,8 @@ reset_system
 fake tailscale 'echo "tailscale $*" >> "$TEST_FOLDER/calls"; [ "$1" != status ]'
 
 test_case "tailscale"
+touch "$test_folder/flag.firewall-on"
+FEBKOSQ8_SYNC='tailscale firewall' run_script firewall-later tailscale.sh --defaults
 run_script sign-in tailscale.sh --tailscale-routes 10.0.0.0/24,fd00::/64 --tailscale-exit-node
 check sign-in "exit code 0" has_exit_code 0
 check sign-in "both routes are set after the sign-in" \
@@ -1129,7 +1139,15 @@ check sign-in "the file for forwarding says where it comes from, and turns on bo
     has_settings "$test_folder/root/etc/sysctl.d/99-tailscale.conf" \
     '# Written by tailscale.sh from https://github.com/febkosq8/utils-scripts' \
     'net.ipv4.ip_forward = 1' 'net.ipv6.conf.all.forwarding = 1'
-check sign-in "the output says to run firewall.sh" shows "Run firewall.sh next"
+check sign-in "with UFW on and no rule, it says to run firewall.sh" shows "WARN.*Run firewall.sh next"
+echo 'ufw allow in on tailscale0 to any port 22 proto tcp' > "$test_folder/flag.firewall-rules"
+run_script rule-there tailscale.sh --defaults
+rm "$test_folder/flag.firewall-on" "$test_folder/flag.firewall-rules"
+run_script firewall-off tailscale.sh --defaults
+for quiet_run in firewall-later rule-there firewall-off; do
+    check "$quiet_run" "$quiet_run: exit code 0" has_exit_code 0
+    check "$quiet_run" "$quiet_run: no word about firewall.sh" not shows "Run firewall.sh next"
+done
 
 test_case "tailscale --tailscale-sign-in-later"
 run_script sign-in-later tailscale.sh --defaults --tailscale-sign-in-later --tailscale-routes 10.0.0.0/24 --tailscale-accept-routes

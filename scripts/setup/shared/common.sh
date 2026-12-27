@@ -2,7 +2,7 @@
 # Log lines, errors, run time and the state file. Also two helpers that keep files and firewall rules clean.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.13.0
+# Version: 1.14.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Lines look like [25-Dec-2026 17:05:04 UTC] [LEVEL] [script] message, with [core] for the shared parts. The loader block in
@@ -127,6 +127,12 @@ warn() {
 # for the scripts it runs in a new container, where nobody is logged in. In every other run the warning shows.
 warn_alone() {
     if [ "${FEBKOSQ8_STEP:-}" = 1 ]; then debug "Not shown as a warning, as nobody is logged in here: $*"; else warn "$*"; fi
+}
+
+# The same for a warning to keep the session open, or to log in again. sync-machine.sh sets FEBKOSQ8_SYNC to all steps of its run, and
+# says this once after the last one.
+warn_session() {
+    if [ -n "${FEBKOSQ8_SYNC:-}" ]; then debug "Not shown as a warning, as sync-machine.sh says it at the end: $*"; else warn_alone "$*"; fi
 }
 
 # A block stands out from the log lines, for a result or for what the user must do. It has no time or level, and no signs at the

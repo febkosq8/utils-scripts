@@ -231,7 +231,7 @@ echo "$public_key" > "$test_folder/github"
 echo '{"login":"octocat","id":583231,"name":"The Octocat","email":"o@b.c"}' > "$test_folder/flag.profile"
 github_options="--user me --github-user octocat --add-github-user-public-ssh-keys --git"
 # The last answer is a no to making the container.
-answer_script typed ubuntu-container.sh $'||| \e[B |Al|\e[B|al@b.c|n' $github_options $container_options $skip_options \
+answer_script typed ubuntu-container.sh $'|| \e[B |Al|\e[B|al@b.c|n' $github_options $container_options $skip_options \
     --skip auto-updates
 check typed "there is one table with settings" shows "Git settings (1 of 1)"
 check typed "it shows the name from GitHub" shows "^  > \[keep\] Name  *The Octocat  *Public name"
@@ -261,8 +261,8 @@ setup_steps() {
 }
 
 test_case "container: the command in the note makes the same container again"
-# No import, the scripts as they are, the source github, its name, a yes to its keys, no private keys, a yes to the container.
-answer_script without-git ubuntu-container.sh $'n||\e[B |octocat|y||y' $login_options
+# No import, the scripts as they are, the source github, its name, a yes to its keys, a yes to the container.
+answer_script without-git ubuntu-container.sh $'n||\e[B |octocat|y|y' $login_options
 check without-git "exit code 0" has_exit_code 0
 check without-git "the found name is the default" shows "GitHub name or address \[octocat\]: "
 check without-git "the note says that Git is off" has_note_options "<--no-git>"
@@ -279,7 +279,7 @@ test_case "container: login keys of a GitHub account do not give Git its name"
 # The same, with Git. Enter is a no to the name and email, so Ctrl-C comes at the name for Git.
 # Without the answers of the run before, as those would be offered first.
 rm "$state_folder/ubuntu-container-answers.txt"
-answer_script colleague ubuntu-container.sh $'n||\e[B |octocat|y||||\x03' $login_options --git
+answer_script colleague ubuntu-container.sh $'n||\e[B |octocat|y|||\x03' $login_options --git
 check colleague "exit code 130" has_exit_code 130
 check colleague "the name and email need a yes" shows "Use the name and email of 'github.com/octocat' for your Git commits? (y/N): "
 check colleague "after the no, the name is not used" not shows "The Octocat"
@@ -353,7 +353,7 @@ check public-key "no container is made" not called_like "pct create"
 
 test_case "container GPG key: one from a keyring is handed over and removed"
 PATH="$command_path" GNUPGHOME="$test_folder/root/home/root/.gnupg" gpg --batch --import "$test_folder/gpg-plain"
-TERM=dumb answer_script keyring ubuntu-container.sh '|||y|1|y' $required_options $git_options --no-git-use-github-ssh \
+TERM=dumb answer_script keyring ubuntu-container.sh '||y|1|y' $required_options $git_options --no-git-use-github-ssh \
     $container_options $skip_options --auto-updates-no-reboot
 check keyring "exit code 0" has_exit_code 0
 check keyring "git.sh gets the key from a folder that is removed after it" \
@@ -393,7 +393,7 @@ mkdir "$temporary_folder"
 
 test_case "container GPG key: chosen from the keyrings of the host"
 # Ctrl-C comes at the question after the choice.
-TMPDIR=$temporary_folder TERM=dumb answer_script stopped ubuntu-container.sh $'|||y|1|\x03' $required_options --git-name A \
+TMPDIR=$temporary_folder TERM=dumb answer_script stopped ubuntu-container.sh $'||y|1|\x03' $required_options --git-name A \
     --git-email a@b.c --no-git-use-github-ssh $container_options $skip_options --auto-updates-no-reboot
 check stopped "exit code 130" has_exit_code 130
 check stopped "a table with the keys" shows "User  *ID  *Password  *Expires  *Name$"
@@ -443,7 +443,7 @@ check refused "no account in the list of SSH keys" shows "\[ \] github  *All key
 check refused "nothing after the question has its name" equals 0 "$(after_first_profile refused | grep -ci wrong)"
 
 test_case "container: import from GitHub and the GPG key"
-answer_script import ubuntu-container.sh $'y|octocatt|wrong-cat|n|https://github.com/octocat|||||n|y||\e[B |\e[B||' $import_options
+answer_script import ubuntu-container.sh $'y|octocatt|wrong-cat|n|https://github.com/octocat|||||y||\e[B |\e[B||' $import_options
 check import "exit code 0" has_exit_code 0
 check import "the import is off by default" shows "Import from your GitHub profile? (y/N): "
 check import "an unknown user is asked again" shows "No GitHub user 'octocatt'\.$"
@@ -494,12 +494,12 @@ gpg_options="$required_options --git-name A --git-email a@b.c --no-git-use-githu
     --auto-updates-no-reboot"
 
 test_case "container GPG key: Ctrl-C at the password leaves no agent"
-TERM=dumb answer_script no-agent ubuntu-container.sh $'|||y|1|\x03' $gpg_options
+TERM=dumb answer_script no-agent ubuntu-container.sh $'||y|1|\x03' $gpg_options
 check no-agent "exit code 130" has_exit_code 130
 check no-agent "gpg asked for the password" shows "Enter passphrase"
 check no-agent "the agent that gpg started is stopped" not test -e "$test_folder/flag.gpg-agent"
 touch "$test_folder/flag.gpg-agent"
-TERM=dumb answer_script agent-before ubuntu-container.sh $'|||y|1|\x03' $gpg_options
+TERM=dumb answer_script agent-before ubuntu-container.sh $'||y|1|\x03' $gpg_options
 check agent-before "with an agent from before: exit code 130" has_exit_code 130
 check agent-before "with an agent from before: gpg asked for the password" shows "Enter passphrase"
 check agent-before "an agent from before stays" test -e "$test_folder/flag.gpg-agent"
@@ -518,9 +518,12 @@ key_lines_shown() {
 }
 
 test_case "pasted key: the container script drops the whole paste"
-# At the questions for an SSH key file and a GPG key file, without and with the last line of a key. The last answer makes no container.
+# At the questions for an SSH key file and a GPG key file, without and with the last line of a key. The row for a file is the second one
+# in both lists. The last answer makes no container.
+mkdir -p "$test_folder/root/home/me/.ssh"
+ssh-keygen -q -t ed25519 -N '' -f "$test_folder/root/home/me/.ssh/offered-key"
 TERM=dumb answer_script container ubuntu-container.sh \
-    "||y|$pasted_key||y|2|$pasted_key"$'\n-----END PRIVATE KEY-----'"|$test_folder/gpg-locked|n" \
+    "||y|2||$pasted_key||y|2|$pasted_key"$'\n-----END PRIVATE KEY-----'"|$test_folder/gpg-locked|n" \
     $required_options --git-name A --git-email a@b.c --no-git-use-github-ssh $container_options $skip_options --auto-updates-no-reboot
 check container "each paste is refused once" shows_times 2 "$paste_error"
 check container "the next answers go to the right questions" shows "^  GPG key  *AAAA000000000001, Fake User"

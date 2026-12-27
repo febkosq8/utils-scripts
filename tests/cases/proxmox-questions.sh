@@ -146,7 +146,7 @@ typed_answers=(
     '' me                           # No GitHub profile, user
     $'\e[B \e[B\e[B\e[B\e[B\e[B\e[B \e[B\e[B \e[B '  # Scripts: no firewall, but git, docker and node
     '' ' ' "$test_folder/hostkey.pub"  # Sources of public keys: none is wrong, then a file and its path
-    '' n ''                         # No private keys, no sudo without a password, time zone
+    n ''                            # No sudo without a password, time zone
     $'\e[B\e[B \e[B \e[B '          # SSH settings: edit the port and the tries, block forwarding
     $'\e[B' 11 5                    # SSH port: the one of this host. Login tries: wrong, then right
     $'\e[B\e[B ' ''                 # Fail2Ban settings: it may ban this host. Docker settings
@@ -454,7 +454,7 @@ check networks "no guess in a network of one address" shows "^192.0.2.6/32 30:.*
 
 # The own address is refused as the gateway. The answer .7 is the default while the address stays, and a new address brings a new default.
 test_case "ask: container, default gateway"
-answer_script going-back ubuntu-container.sh '192.0.2.6|192.0.2.6|192.0.2.7|$|$|192.0.2.38/28||||||n' $required_options --id 100 \
+answer_script going-back ubuntu-container.sh '192.0.2.6|192.0.2.6|192.0.2.7|$|$|192.0.2.38/28|||||n' $required_options --id 100 \
     --hostname a --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512 --swap 0 \
     --bridge vmbr0 --vlan 30 --mac-address 02:00:00:00:00:10 --privileged --start-on-boot --passwordless-sudo \
     --timezone Europe/London --skip harden-ssh --skip shell-profile --skip firewall --skip fail2ban --skip auto-updates
@@ -801,18 +801,18 @@ test_case "ask: container, back from the last question to the first"
 last_answers=(
     two ''             # Host name, bridge
     y octocat y        # Import from GitHub, username, use the profile
-    '' '' n n          # Scripts, sources of public keys, private keys, sudo without a password
+    '' '' n            # Scripts, sources of public keys, sudo without a password
     '' '' y            # SSH settings, Git settings, create the container
 )
 answer_script direct ubuntu-container.sh "$(join_answers "${last_answers[@]}")" $required_options $given_options
 back_answers=(
     $'$\n'             # The first question has none before it. The Enter right behind the $ answers nothing
     'a$b' one $'\e[B'  # Host name: wrong, then right. Bridge: the second one
-    y octocat y '' '' n y
+    y octocat y '' '' y
     $' \e[B ' ''       # SSH settings: root and password login on. Git settings
-    '$' '$' '$' '$' '$' '$' '$' '$' '$' '$' '$'  # From the last question to the first one
+    '$' '$' '$' '$' '$' '$' '$' '$' '$' '$'  # From the last question to the first one
     two $'\e[A'        # Host name, bridge: the first one
-    '' '' '' '' '' '' n
+    '' '' '' '' '' n
     $' \e[B ' '' y     # SSH settings: root and password login off
 )
 # Without the answers of the run before, as those would be offered first.
@@ -836,15 +836,16 @@ check back "each \$ goes back to the question before, from the last one to the f
 Git settings
 SSH settings
 Let 'me' use sudo without a password
-Copy private SSH keys from this machine
 Public SSH keys that can log in as 'me'
 Scripts to run
 Use GitHub profile 'octocat'
 GitHub username
 Import from your GitHub profile
 Network bridge that connects the container
-Host name" "$(sed -n '/^==> Create the container/,$p' "$runs/back/output" | sed -n "s/$escape\[?25[hl]//g; s/^==> //p" | head -12 |
+Host name" "$(sed -n '/^==> Create the container/,$p' "$runs/back/output" | sed -n "s/$escape\[?25[hl]//g; s/^==> //p" | head -11 |
     sed "s/?.*//; s/\. .*//; s/ (.*//; s/ \[.*//")"
+check back "without a private key on this host, one line says so each time that this part comes" shows_times 2 \
+    "INFO.*No private SSH key to copy to 'me': the users on this machine ('proxmox') have none\. .*--add-private-ssh-key"
 check back "a typed question has its earlier answer as the default" shows "==> Host name .*\[one\]: two$"
 check back "a list has its earlier answer as the default" shows "^  > vmbr1 (default)"
 check back "an answer that can be cleared says how" shows "GitHub username. Enter keeps it, none clears it \[octocat\]: $"
@@ -931,7 +932,7 @@ PATH=$command_path GNUPGHOME=$test_folder/root/home/root/.gnupg gpg --batch --im
 rm -rf "$test_folder/temporary"
 mkdir "$test_folder/temporary"
 test_case "ask: container, Ctrl-C after going back leaves nothing"
-TMPDIR=$test_folder/temporary answer_script stopped ubuntu-container.sh $'|||y||y|$|$|$|$|\x03' $required_options $container_options \
+TMPDIR=$test_folder/temporary answer_script stopped ubuntu-container.sh $'||y||y|$|$|$|$|\x03' $required_options $container_options \
     --git-name A --git-email a@b.c --no-git-use-github-ssh --timezone Europe/London --skip shell-profile --skip firewall \
     --skip fail2ban --skip harden-ssh --skip auto-updates
 check stopped "exit code 130" has_exit_code 130
@@ -989,7 +990,7 @@ fake_disk_storages() {
 # That one storage for the template, or a template that is there already, gives no question is in the first two blocks of this file.
 test_case "ask: container, storage for the template"
 fake_disk_storages 62914560
-answer_script needs-download ubuntu-container.sh $'\e[B||||||n' $required_options --id 100 --hostname a --ubuntu 24.10 --disk 8 --cores 1 \
+answer_script needs-download ubuntu-container.sh $'\e[B|||||n' $required_options --id 100 --hostname a --ubuntu 24.10 --disk 8 --cores 1 \
     --memory 512 --swap 0 --bridge vmbr0 --vlan 1 --mac-address 02:00:00:00:00:10 --ip dhcp --privileged --start-on-boot \
     --passwordless-sudo --timezone Europe/London --skip harden-ssh --skip shell-profile --skip firewall --skip fail2ban --skip auto-updates
 check needs-download "exit code 1 after the answer no" has_exit_code 1
@@ -1026,7 +1027,7 @@ fake tee '
         printf "%s\n" "$line"
     done | "$STORE/tools/tee" "$@"'
 test_case "ask: container, only the confirm"
-answer_script all-given ubuntu-container.sh "|||n" $required_options $container_options --add-febkosq8-public-ssh-keys \
+answer_script all-given ubuntu-container.sh "||n" $required_options $container_options --add-febkosq8-public-ssh-keys \
     --passwordless-sudo --timezone Europe/London --skip shell-profile --skip firewall \
     --skip fail2ban --skip auto-updates --ssh-port 22 --ssh-max-login-tries 3 --ssh-block-forwarding --ssh-allow-root-login \
     --ssh-allow-password-login --docker --docker-without-sudo --node --node-version 24 --pnpm --pm2 --cloudflared \

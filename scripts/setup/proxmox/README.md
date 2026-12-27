@@ -73,6 +73,8 @@ curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ub
 
 If the container is stopped, the script asks before it starts it. Only `--user`, `--setup-again`, `--defaults`, `--verbose`, `--state-dir` and `--no-state-file` work with an existing container. For a VM, run Machine sync inside the VM. For a container on another node, run the script on that node.
 
+The state files of that setup are inside the container. At the end the script shows their folder and the command that reads the newest one from the host.
+
 ### Container options
 
 | Option | Meaning | Default |
@@ -181,7 +183,7 @@ Public keys let someone log in to the container. The private key lets your user 
 > [!WARNING]
 > Anyone with root in the container or on the host can read the private key, and gets the file of the GPG key. By default the user runs `sudo`, and Docker if it is there, without a password, so any program the user runs can become root. To stop that, use `--no-passwordless-sudo` and `--no-docker-without-sudo`.
 
-Without the option, the script offers to list the private keys in the `~/.ssh` of root and the login users on the host, by path and public key. A key that can log in to the host as root has a note in the list, and you get a warning if you choose it, because whoever gets it in the container then controls the host. A key with a passphrase is checked only as far as possible without that passphrase.
+Without the option, the script offers to list the private keys in the `~/.ssh` of root and the login users on the host, by path and public key. If there are none, it says so and does not ask. A key that can log in to the host as root has a note in the list, and you get a warning if you choose it, because whoever gets it in the container then controls the host. A key with a passphrase is checked only as far as possible without that passphrase.
 
 Without `--github-user`, the script asks if it should import from your GitHub profile. To suggest your account, it first runs `ssh -T git@github.com` on the host as root, once for each private key directly in the `~/.ssh` of root and the login users, whatever its file name. These are the same keys that it later offers to copy. GitHub then says which account the key belongs to. This changes nothing, and a key with a passphrase is left out. If the keys belong to several accounts, you pick one from a table, or Other to type a name. If no key gives an account, the script says why and looks in the Git settings of root, then of each login user, and takes the first GitHub name. Without one, it suggests none. You confirm the profile before it is used.
 

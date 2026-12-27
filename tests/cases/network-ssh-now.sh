@@ -31,13 +31,14 @@ check_ssh_refused() {
     check "$1" "SSH does not restart" not called_like restart
 }
 
-# Usage: fake_fail2ban_get FAILED_LOGINS BAN_TIME TIME_WINDOW. A service that runs, with its addresses as Fail2Ban 1.1.0 draws them.
+# Usage: fake_fail2ban_get FAILED_LOGINS BAN_TIME TIME_WINDOW. A service that runs, with its addresses as Fail2Ban 1.1.0 draws them,
+# and one of them twice.
 fake_fail2ban_get() {
     fake fail2ban-client '
         case $* in
             "get sshd ignoreip")
                 echo "These IP addresses/networks are ignored:"
-                printf "%s\n" "|- 127.0.0.0/8" "|- ::1" "|- 192.0.2.0/24" "\`- vpn.example.com" ;;
+                printf "%s\n" "|- 127.0.0.0/8" "|- ::1" "|- 192.0.2.0/24" "|- 192.0.2.0/24" "\`- vpn.example.com" ;;
             "get sshd maxretry") echo '"$1"' ;;
             "get sshd bantime") echo '"$2"' ;;
             "get sshd findtime") echo '"$3"' ;;

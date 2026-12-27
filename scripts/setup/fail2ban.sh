@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.8.0'
+version='1.8.1'
 title='Fail2ban setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Fail2Ban and bans addresses with too many failed SSH logins. By default for one hour, after three in ten minutes.'
@@ -101,6 +101,11 @@ setting_now() {
     [ -z "$now" ] || printf '%s\n' "$now" | paste -sd ' ' -
 }
 
+# Usage: each_once ADDRESSES. Prints them with a space between them, each one once.
+each_once() {
+    printf '%s\n' "$1" | tr ' ' '\n' | awk 'NF && !seen[$0]++' | paste -sd ' ' -
+}
+
 # Usage: set_on_purpose NAME VALUE PACKAGE_VALUE. Succeeds when VALUE is not the one that the package comes with, or a file next to the
 # ones of the package sets it.
 set_on_purpose() {
@@ -158,8 +163,8 @@ main() {
     # The defaults are what is in force now. A value that only comes with the package does not count.
     show_read fail2ban-client get sshd ignoreip
     never_now='' never_odd='' window=10m
-    # Fail2Ban can show 127.0.0.1/8 as 127.0.0.0/8.
-    for address in $(setting_now ignoreip); do
+    # Fail2Ban can show 127.0.0.1/8 as 127.0.0.0/8, and the same address twice.
+    for address in $(each_once "$(setting_now ignoreip)"); do
         case " $ignore 127.0.0.0/8 127.0.0.1 " in *" $address "*) continue ;; esac
         if [ -z "$(check_addresses "$address")" ]; then never_now="$never_now $address"; else never_odd="$never_odd $address"; fi
     done
@@ -180,7 +185,7 @@ main() {
         ask_kept "Addresses to never ban, next to this computer and Tailscale devices, separated by spaces" "$never_now" check_addresses
         extra=$answer
     else
-        from_flag "Addresses to never ban" --fail2ban-never-ban "${extra# }"
+        from_flag "Addresses to never ban" --fail2ban-never-ban "$(each_once "$extra")"
     fi
     if [ -n "$failed_logins" ]; then
         from_flag "Failed logins before a ban" --fail2ban-ban-after-failed-logins "$failed_logins"
@@ -200,7 +205,7 @@ main() {
         ask "Ban time, such as 30m, 1h or 7d" "${ban_now:-1h}" check_duration
         duration=$answer
     fi
-    for address in $extra; do ignore="$ignore $address"; done
+    ignore=$(each_once "$ignore $extra")
 
     run mkdir -p /run/sshd
     show_read sshd -T

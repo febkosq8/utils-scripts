@@ -353,8 +353,10 @@ check again "exit code 0" has_exit_code 0
 check again "still 2 keys" equals 2 "$(grep -c . "$new_user_keys")"
 check again "the sudo rule still asks for no password" file_has "$sudo_rule" "NOPASSWD: ALL"
 check again "one line says that it stays" shows_times 1 "without a password now, and that stays"
-answer_script only-enter create-user.sh '|||' --user new
+answer_script only-enter create-user.sh '||' --user new
 check only-enter "questions with only Enter: exit code 0" has_exit_code 0
+check only-enter "without a private key on this machine, one line says so" \
+    shows_times 1 "INFO.*No private SSH key to copy to 'new': the users on .* have none\. .*--add-private-ssh-key"
 check only-enter "questions with only Enter: yes is the default" shows "use sudo without a password? (Y/n)"
 check only-enter "questions with only Enter: the rule stays" file_has "$sudo_rule" "NOPASSWD: ALL"
 
@@ -371,7 +373,7 @@ check option "the option: a warning, as the user has no password" shows "WARN.*h
 fake passwd 'echo "$2 P x"'
 rm -f "$sudo_rule"
 echo "new ALL=(ALL:ALL) NOPASSWD: ALL" > "$sudo_rule"
-answer_script answer create-user.sh '||n' --user new
+answer_script answer create-user.sh '|n' --user new
 check answer "the answer no: exit code 0" has_exit_code 0
 check answer "the answer no: the rule asks for a password" not file_has "$sudo_rule" NOPASSWD
 
@@ -389,7 +391,7 @@ check image "exit code 0" has_exit_code 0
 check image "one line says that it stays" shows_times 1 "without a password now, and that stays"
 check image "the rule of the script asks for no password" file_has "$rules_folder/90-new" "NOPASSWD: ALL"
 rm -f "$rules_folder/90-new"
-answer_script image-questions create-user.sh '|||' --user new
+answer_script image-questions create-user.sh '||' --user new
 check image-questions "questions: yes is the default" shows "use sudo without a password? (Y/n)"
 
 test_case "sudo without a password from a cloud image: a clear no is only called done when it is"
@@ -470,7 +472,7 @@ check no-key-left "no other key: exit code 1" has_exit_code 1
 check no-key-left "no other key: an error" \
     shows "ERROR.*'root' has no SSH key that opens a login.*command, has an end date or is of the old type ssh-dss"
 check no-key-left "no other key: no system command is called" not called_like .
-answer_script not-offered create-user.sh '|||' --user me
+answer_script not-offered create-user.sh '||' --user me
 check not-offered "no other key: root is not offered, so ubuntu is the only one" shows "Lets in whoever logs in as 'ubuntu'"
 make_key second-key
 cat "$test_folder/second-key.pub" >> "$root_keys"
@@ -1765,6 +1767,14 @@ for key_name in id_ed25519 id_rsa id_ecdsa; do
 done
 check none "no line of a private key is in the output or a state file" \
     shown_nowhere "$test_folder/private-lines" "$runs" "$state_folder"
+
+test_case "private key list: not asked when the user has every key already"
+rm -r "$ssh_folder" "$root_ssh_folder"
+answer_script own-keys-only create-user.sh '|' --user ubuntu
+check own-keys-only "exit code 0" has_exit_code 0
+check own-keys-only "no question" not shows "==> Copy private SSH keys\|==> Private SSH key file"
+check own-keys-only "one line says why, and names the option" shows_times 1 \
+    "INFO.*No private SSH key to copy to 'ubuntu': the only ones .* 'ubuntu' has already\. .*--add-private-ssh-key <pathToPrivateKey>"
 
 #@ create-user ubuntu-container
 # That create-user.sh allows root's own login key with a warning is in the case "private key: copied with the right modes".

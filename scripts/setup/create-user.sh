@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.10.0'
+version='1.10.1'
 title='User setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates a sudo user and gives it SSH keys. An existing user is kept and updated.'
@@ -480,7 +480,10 @@ main() {
         run curl -fsSL "$add_keys_url" -o "$work_dir/add-keys.sh" || fail "Could not download add-keys.sh."
     fi
 
+    # For a new user, the warning at the end also shows in a run of sync-machine.sh, as that does not name the user.
+    warn_login=warn_alone
     if id "$user" >/dev/null 2>&1; then
+        warn_login=warn_session
         log "User '$user' already exists."
         debug "ID, home folder and shell of '$user' stay: '$(getent passwd "$user" | cut -d: -f3,6,7)'."
     else
@@ -579,7 +582,7 @@ main() {
         ' '|*" $user "*) ;;
         *) warn "SSH does not let '$user' log in yet. Run harden-ssh.sh again, and choose '$user' too." ;;
     esac
-    warn_alone "Log in as '$user' from a new terminal before you remove any other user."
+    "$warn_login" "Log in as '$user' from a new terminal before you remove any other user."
 }
 
 # Writes the sudo rule of $user, and sees to a password when sudo asks for one.

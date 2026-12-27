@@ -36,7 +36,7 @@ first_answers=(
     y 30 y 02:00:00:00:00:10                  # VLAN, MAC address
     192.0.2.6/24 192.0.2.1 y n                # Address, gateway, privileged, start on boot
     '' me "$arrow_down$arrow_down$arrow_down "  # No GitHub profile, user, scripts: Docker too
-    ' ' "$test_folder/hostkey.pub" '' y       # Public keys from a file, no private keys, sudo without a password
+    ' ' "$test_folder/hostkey.pub" y          # Public keys from a file, sudo without a password
     " $arrow_down $arrow_down $arrow_down$arrow_down "  # SSH: root and password login, edit the port, block forwarding
     "$arrow_down" 2222 '' ''                  # Another port, Docker without sudo, create the container
 )
@@ -63,7 +63,7 @@ test_case "saved answers: used"
 used_answers=(
     '' '' '' '' '' ''             # Use the answers. Container ID, host name, disk, memory, bridge
     '' '' '' '' '' ''             # VLAN and its tag, no MAC address, DHCP, not privileged, start on boot
-    '' '' '' ' ' "$test_folder/hostkey.pub" '' n  # No GitHub profile, user, scripts, public keys, private keys, sudo
+    '' '' '' ' ' "$test_folder/hostkey.pub" n  # No GitHub profile, user, scripts, public keys, sudo
     '' '' '' '' ''                # SSH settings, the row Other and its port, Docker, create the container
 )
 answer_script used ubuntu-container.sh "$(join_answers "${used_answers[@]}")" $some_options
@@ -94,8 +94,8 @@ save_answers $'disk\tabc' $'bridge\tvmbr9' $'settings-harden-ssh\tRoot Password|
 cp "$answers_file" "$test_folder/answers-before"
 
 test_case "saved answers: values that do not fit, and a login that someone wrote into the file"
-# Use the answers, disk, bridge, not privileged, scripts, private keys, no GPG key, SSH settings, and then no.
-answer_script no-fit ubuntu-container.sh '||||||||n' $required_options $more_options
+# Use the answers, disk, bridge, not privileged, scripts, no GPG key, SSH settings, and then no.
+answer_script no-fit ubuntu-container.sh '|||||||n' $required_options $more_options
 check no-fit "one line for the disk" shows_times 1 "INFO.*does not fit anymore.*'abc'"
 check no-fit "one line for the bridge" shows_times 1 "INFO.*does not fit anymore.*'vmbr9' is not in the list\.$"
 check no-fit "the disk has the normal default" shows "==> Disk size in GB \[15\]: "

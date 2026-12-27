@@ -30,6 +30,7 @@ fake_step() {
         echo "main() {"
         echo "    echo \"$1 options: \$*\" >> '$test_folder/calls'"
         echo "    echo \"$1 got: \${SUDO_USER-no caller} \${NVM_DIR-no nvm} \$HOME\" >> '$test_folder/calls'"
+        echo "    echo \"$1 is in a run of: \${FEBKOSQ8_SYNC-}\" >> '$test_folder/calls'"
         echo "    ${2:-:}"
         echo "}"
         echo 'main "$@"'
@@ -128,6 +129,11 @@ echo '# Written by cloudflared.sh from here' > "$etc_folder/apt/sources.list.d/c
 echo '#session optional pam_motd.so' > "$etc_folder/pam.d/sshd"
 printf '# <--Febkosq8 %s - start-->\n' .bashrc node > "$home_folder/.bashrc"
 HOME=$home_folder git config --global user.name me
+# As the real one, Git stops in a folder that the user cannot read, such as /root. Here that is every folder but the home folder.
+real_git=$(command -v git)
+fake git '
+    [ "$PWD" = "'"$home_folder"'" ] || { echo "fatal: error reading .git" >&2; exit 128; }
+    exec '"$real_git"' "$@"'
 touch "$test_folder/flag.firewall-on"
 printf "ufw %s comment 'fus: %s'\n" 'allow 22/tcp' 'SSH over eth0' 'allow 3389/tcp' 'Remote Desktop over eth0' \
     > "$test_folder/flag.firewall-rules"
@@ -198,6 +204,12 @@ check every-step "a root step gets the state folder" called_like '^firewall opti
 check every-step "the sign-in of the tunnel waits" called_like '^vscode-tunnel options: .*--vscode-tunnel-sign-in-later'
 check every-step "a warning that SSH logins with a password end" shows 'WARN.*turns root login and password login off'
 check every-step "a line about tmux and the way back" shows "WARN.*tmux attach"
+check every-step "a root step knows all steps of the run" called "firewall is in a run of: $all_steps"
+check every-step "a user step knows them too" called "git is in a run of: $all_steps"
+check every-step "at the end it says once how to test SSH, and then to log in again" equals \
+"Keep this session open. Test from a new terminal: ssh -p 22 me@<address>
+Log out and in again, or open a new SSH session, to use the new settings." \
+    "$(sed -n 's/.*\[WARN\].* \(Keep this session\)/\1/p; s/.*\[WARN\].* \(Log out and in\)/\1/p' "$runs/every-step/output")"
 check every-step "no temporary file stays" equals '' "$(ls "$test_folder/temporary")"
 
 # In three blocks, as those run side by side. Together they are every step.
@@ -229,6 +241,7 @@ check failures "the table has the step without a download" shows '^tailscale  *F
 check failures "the table has the step that went well" shows '^cloudflared  *Done '
 check failures "a command for only the failed steps" shows \
     'sync-machine.sh | sudo sh -s -- --steps git,tailscale,docker --user me --defaults --no-state-file$'
+check failures "no step that needs it worked, so nothing about the session" not shows "Keep this session open\|Log out and in again"
 check failures "the steps leave no state file either" equals '--defaults --no-state-file' "$(options_of failures git)"
 
 #@ sync-machine

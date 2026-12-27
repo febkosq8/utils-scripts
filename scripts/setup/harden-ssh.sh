@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.9.0'
+version='1.9.1'
 title='SSH hardening'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Moves SSH to a chosen port and lets only chosen users log in, by default only with a key. Undoes itself if SSH does not come back.'
@@ -891,9 +891,24 @@ main() {
     fi
     debug "SSH port before this: $(quoted "$port_before"). Now: '$port'."
     if [ "$port_before" != "$port" ] && { command -v ufw || command -v fail2ban-client; } >/dev/null 2>&1; then
-        warn_alone "The SSH port changed. If you use firewall.sh or fail2ban.sh, run them again."
+        if [ -z "${FEBKOSQ8_SYNC:-}" ]; then
+            warn_alone "The SSH port changed. If you use firewall.sh or fail2ban.sh, run them again."
+        else
+            # In a run of sync-machine.sh, both steps come after this one, so only one that is not in the run is named.
+            run_again=
+            case " $FEBKOSQ8_SYNC " in *' firewall '*) ;; *) ! command -v ufw >/dev/null 2>&1 || run_again=' firewall.sh' ;; esac
+            case " $FEBKOSQ8_SYNC " in
+                *' fail2ban '*) ;;
+                *) ! command -v fail2ban-client >/dev/null 2>&1 || run_again="$run_again${run_again:+ and} fail2ban.sh" ;;
+            esac
+            if [ -n "$run_again" ]; then
+                warn "The SSH port changed. Run again:$run_again."
+            else
+                debug "The SSH port changed. The steps of this run that need it come later."
+            fi
+        fi
     fi
-    warn_alone "Keep this session open. Test from a new terminal: ssh -p $port ${users##* }@<address>"
+    warn_session "Keep this session open. Test from a new terminal: ssh -p $port ${users##* }@<address>"
 }
 
 main "$@"

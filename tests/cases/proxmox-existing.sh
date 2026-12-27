@@ -68,6 +68,8 @@ check typed-id "the question names the container, and a no asks for the ID again
 check typed-id "the script inside gets the user and --verbose" called "sync-machine.sh --user me --verbose"
 check typed-id "the script inside can ask on the terminal" shows "^Reply inside: hello$"
 check typed-id "the command is shown" shows "\[RUN\].*In container '104', as 'root': curl .*/sync-machine\.sh .* --user me --verbose$"
+check typed-id "it says where the state files are, and how to read the newest one from the host" \
+    shows "INFO.*State files of the setup, inside the container: /.*run on host 'proxmox': pct exec 104 -- sh -c .*/sync-machine-"
 check typed-id "no question about a new container" not shows "==> Host name"
 check typed-id "the container is left alone" container_is_left_alone
 check typed-id "no note and no to-do script" test ! -e "$test_folder/note" -a ! -e "$state_folder/to-do-104.sh"
@@ -100,6 +102,9 @@ echo old > "$state_folder/to-do-104.sh"
 test_case "existing container: --setup-again without questions"
 echo 3 > "$test_folder/flag.sync-exit-code"
 run_script no-questions ubuntu-container.sh --defaults --setup-again --id 104 --user me --no-state-file
+run_script failed-inside ubuntu-container.sh --defaults --setup-again --id 104 --user me
+check failed-inside "a failed setup: it also says where the state files are" shows_times 1 "State files of the setup, inside the container"
+check no-questions "without state files it does not" not shows "State files of the setup"
 check no-questions "the exit code of the script inside" has_exit_code 3
 check no-questions "the error names the container and the code" shows "ERROR.*container '104' ('web') ended with exit code '3'"
 check no-questions "the script inside gets all that is passed on" called "sync-machine.sh --user me --defaults --no-state-file"

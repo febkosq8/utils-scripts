@@ -119,7 +119,7 @@ curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/sy
 curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/sync-machine.sh | sudo sh -s -- --defaults
 ```
 
-Brings a machine in line with the newest version of these scripts, also when it was set up by hand or with an older version. It looks at what is set up, shows all steps in a table, and runs the script of each ticked step in the order above. Each script asks its own questions. If a step fails, the others still run. At the end a table shows how each step went, with a command that runs only the ones that are not done.
+Brings a machine in line with the newest version of these scripts, also when it was set up by hand or with an older version. It looks at what is set up, shows all steps in a table, and runs the script of each ticked step in the order above. Each script asks its own questions. If a step fails, the others still run. At the end a table shows how each step went, with a command that runs only the ones that are not done. Below it, it says once if you should test SSH from a new terminal, or log in again.
 
 > [!CAUTION]
 > The step `harden-ssh` turns root login and password login off, unless you say yes to them. First make sure that you can log in with an SSH key. If you are connected over SSH, run this in `tmux` or on the console, as a step can cut the connection.
@@ -224,7 +224,7 @@ Public keys let someone log in here. The private key lets your user log in elsew
 > [!WARNING]
 > Anyone with root on this system can read the private key. With `--passwordless-sudo`, any program this user runs can become root.
 
-Without the option, the script offers to list the private keys in the `~/.ssh` of root and the other login users, by path and public key. A key that can log in to this system as root has a note in the list, and you get a warning if you choose it. A key with a passphrase is checked only as far as possible without that passphrase.
+Without the option, the script offers to list the private keys in the `~/.ssh` of root and the other login users, by path and public key. If there are none, it says so and does not ask. A key that can log in to this system as root has a note in the list, and you get a warning if you choose it. A key with a passphrase is checked only as far as possible without that passphrase.
 
 > [!CAUTION]
 > Whoever owns the GitHub account, or controls the web address when the script runs, decides who can log in. So check them first.

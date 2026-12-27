@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.0'
+version='1.7.1'
 title='Tailscale setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Tailscale, signs in and turns on automatic updates. It can also share networks or act as an exit node.'
@@ -97,6 +97,24 @@ apply() {
         run tailscale set "$1"
         success "$2"
     fi
+}
+
+# Succeeds when UFW is on and no rule lets SSH in over tailscale0. As in UFW, a rule that closes SSH everywhere ends the search.
+ssh_is_closed() {
+    show_read ufw status
+    case $(LC_ALL=C ufw status 2>/dev/null) in
+        *'Status: active'*) ;;
+        *) debug "UFW is not on, so it does not stop SSH over Tailscale."; return 1 ;;
+    esac
+    ssh_ports=$(sshd -T 2>/dev/null | awk 'tolower($1) == "port" { print $2 }')
+    show_read ufw show added
+    # The ports are numbers, one on each line, so splitting them is safe.
+    # shellcheck disable=SC2086
+    ssh_rule=$(LC_ALL=C ufw show added | ufw_rows $ssh_ports | awk -F '\t' '
+        $4 == "closed" { exit }
+        $1 == "allow in on tailscale0" || ($3 == "tailscale0" && $4 != "-") || ($3 == "-" && $4 == "all") { print $2; exit }')
+    debug "UFW is on. Rule that lets SSH in over Tailscale: $(quoted "$ssh_rule")."
+    [ -z "$ssh_rule" ]
 }
 
 main() {
@@ -249,7 +267,10 @@ EOF
         # Automatic updates go last, as they are not available everywhere. The to-do list of ubuntu-container.sh has this too.
         warn_alone "This device is not signed in to Tailscale yet. To do that later, run on this device: sudo sh -c 'tailscale up && tailscale set --accept-dns=true$later_settings && tailscale set --auto-update=true'"
     else
-        warn "Run firewall.sh next, so SSH also works over Tailscale."
+        case " ${FEBKOSQ8_SYNC:-} " in
+            *' firewall '*) debug "The step 'firewall' comes later in this run, so nothing is said about SSH over Tailscale." ;;
+            *) ! ssh_is_closed || warn "Run firewall.sh next, so SSH also works over Tailscale." ;;
+        esac
     fi
 }
 

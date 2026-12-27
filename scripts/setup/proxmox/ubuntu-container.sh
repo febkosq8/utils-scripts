@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.20.0'
+version='1.21.0'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
@@ -2896,6 +2896,11 @@ set_up_again() {
         in_container sh -c "$again_run" sh "$base_url/sync-machine.sh" "$@" || again_code=$?
     fi
     log "Back on $this_host."
+    if [ "$state_off" -eq 0 ]; then
+        again_state_dir=${state_given_dir:-$root_state}
+        again_read="cat \"\$(ls -t $(shell_quote "$again_state_dir")/sync-machine-*.log | head -n 1)\""
+        log "State files of the setup, inside the container: $again_state_dir. To read the newest one of sync-machine, run on $this_host: ${todo_sudo}$(command_text pct exec "$id" -- sh -c "$again_read")"
+    fi
     if [ "$again_code" -ne 0 ]; then
         # state_end has its own words for a run that was stopped.
         case $again_code in

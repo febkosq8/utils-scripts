@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.0'
+version='1.7.1'
 title='Node.js setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs nvm and Node.js for the current user, and pnpm or PM2 when asked. A marked block in .bashrc and .zshrc loads them.'
@@ -450,7 +450,7 @@ main() {
     else
         debug "'$HOME/.bash_profile' loads .bashrc."
     fi
-    warn_alone "Open a new terminal to use Node.js '$("$node_bin/node" --version)'."
+    warn_session "Open a new terminal to use Node.js '$("$node_bin/node" --version)'."
     if [ "$pm2_boot" -eq 1 ] && [ $((pm2 + pm2_brought)) -gt 0 ]; then
         warn "Your PM2 apps still run with the old Node.js version. When it suits you, do this:"
         printf '  %s\n' '1. Open a new terminal.' '2. Stop PM2 and all its apps: pm2 kill' '3. Start your apps again.' \
