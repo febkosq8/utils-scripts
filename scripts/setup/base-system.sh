@@ -1,11 +1,11 @@
 #!/bin/sh
 # Updates the system, installs basic tools and turns on time sync.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/base-system.sh | sudo sh -s -- [--timezone <area>/<city>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/base-system.sh | sudo sh -s -- [--timezone <area>/<city>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.2'
+version='1.6.0'
 title='Base system setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Updates the system, installs basic tools and turns on time sync.'
@@ -58,8 +58,8 @@ load_shared() {
     for load_name in "$@"; do
         load_at=$((load_at + 1))
         # The script itself can come in through stdin, so curl must not read that.
-        load_error=$(curl -q -fsS --proto '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
-            "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shared/$load_name" 2>&1 </dev/null) ||
+        load_error=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
+            "https://github.com/febkosq8/utils-scripts/releases/latest/download/$load_name" 2>&1 </dev/null) ||
             load_fail "$(printf '%s\n' "${load_error:-curl failed.}" | head -n 1)"
         [ "$(tail -n 1 "$load_dir/$load_name" 2>/dev/null)" = "# <--Febkosq8 $load_name - end-->" ] ||
             load_fail "the file is not complete."
@@ -101,6 +101,38 @@ check_timezone() {
         printf "Not a time zone: '%s'. Use one such as Europe/London. List them with: timedatectl list-timezones\n" "$1"
 }
 
+# Looks at the time sync of this machine, and sets $time_sync:
+#   container  the host keeps the time
+#   on         systemd has it on
+#   other      another program does it, $time_program
+#   off        it was turned off on purpose, $time_program
+#   new        it was just never on
+# Turned off on purpose means: its service is masked, which only a person does, or it is off now but has run here before. A program for
+# the time leaves a file when it runs, so without that file it was never on.
+look_at_time_sync() {
+    time_sync=new time_program='' time_masked=
+    if systemd-detect-virt --container --quiet; then time_sync=container; return 0; fi
+    show_read timedatectl show --property=NTP --value
+    if [ "$(timedatectl show --property=NTP --value)" = yes ]; then time_sync=on; return 0; fi
+    for time_service in chrony chronyd ntpsec ntp ntpd openntpd systemd-timesyncd; do
+        time_runs=$(systemctl is-active "$time_service.service" 2>/dev/null) || :
+        time_boot=$(systemctl is-enabled "$time_service.service" 2>/dev/null) || :
+        debug "Time program '$time_service': now $(quoted "$time_runs"), at boot $(quoted "$time_boot")."
+        if [ "$time_runs" = active ]; then time_sync=other time_program=$time_service; return 0; fi
+        case $time_service in
+            chrony*) set -- /var/lib/chrony/drift /var/lib/chrony/chrony.drift ;;
+            systemd-timesyncd) set -- /var/lib/systemd/timesync/clock /var/lib/private/systemd/timesync/clock ;;
+            *) continue ;;
+        esac
+        if [ "$time_boot" = masked ]; then
+            time_masked="$time_masked${time_masked:+ }$time_service.service"
+        elif [ "$time_boot" != disabled ] || { [ ! -e "$1" ] && [ ! -e "$2" ]; }; then
+            continue
+        fi
+        time_sync=off time_program=$time_service
+    done
+}
+
 main() {
     load_shared common.sh questions.sh
     state_start "$@"
@@ -133,6 +165,13 @@ main() {
         from_flag "Time zone" --timezone "$timezone"
     fi
 
+    look_at_time_sync
+    debug "Time sync: '$time_sync', program: $(quoted "$time_program")."
+    if [ "$time_sync" = off ]; then
+        ask_yes "Time sync with '$time_program' was turned off on this machine. Turn it on again?" n
+        [ "$answer" -eq 0 ] || time_sync=new
+    fi
+
     debug "Time zone: ${timezone:-unchanged}."
     log "Updating the system and installing basic tools."
     if command -v apt-get >/dev/null 2>&1; then
@@ -156,12 +195,19 @@ main() {
     install_tools htop unzip jq rsync tmux "$dig_package"
 
     # A container takes its clock from the host.
-    if systemd-detect-virt --container --quiet; then
+    if [ "$time_sync" = container ]; then
         warn "This is a container, so its host keeps the time. Skipping time sync."
-    elif [ "$(timedatectl show --property=NTP --value)" = yes ]; then
+    elif [ "$time_sync" = on ]; then
         log "Time sync is already on."
+    elif [ "$time_sync" = other ]; then
+        log "'$time_program' keeps the time of this machine. That stays as it is."
+    elif [ "$time_sync" = off ]; then
+        log "Time sync was turned off on this machine. It stays off. To turn it on, run: ${time_masked:+sudo systemctl unmask $time_masked && }sudo timedatectl set-ntp true"
     else
         debug "This is not a container, and time sync is off now."
+        # The names have no spaces, so splitting them is safe.
+        # shellcheck disable=SC2086
+        [ -z "$time_masked" ] || run systemctl unmask $time_masked
         if ! run timedatectl set-ntp true 2>/dev/null; then
             log "No time sync service found. Installing one."
             if command -v apt-get >/dev/null 2>&1; then

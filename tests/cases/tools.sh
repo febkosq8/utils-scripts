@@ -6,6 +6,8 @@
 # What is above the first block is loaded before each of them.
 
 home_folder=$test_folder/root/home/me
+# The computer that runs the tests can have these for its own Node.js.
+unset NVM_DIR PNPM_HOME XDG_CONFIG_HOME
 arrow_down=$'\e[B'
 arrow_up=$'\e[A'
 

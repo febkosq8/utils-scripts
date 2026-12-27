@@ -24,7 +24,7 @@
         "name": { "type": "string" },
         "description": { "type": "string" },
         "path": { "type": "string", "description": "Script path from the repository root." },
-        "url": { "type": "string", "format": "uri", "description": "Raw GitHub URL on the main branch." },
+        "url": { "type": "string", "format": "uri", "description": "Raw GitHub URL on the main branch. Only for reading the script, as a release address saves the file instead of showing it." },
         "platforms": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
         "runAs": { "enum": ["root", "user"], "description": "root: the command uses sudo (or runs as root). user: run as the normal user." },
         "baseCommand": { "type": "string", "description": "The command with no options." },

@@ -2,11 +2,11 @@
 # Sets up a VS Code Tunnel for the current user, so this computer opens in VS Code or a browser from anywhere. It installs only
 # Microsoft's small tunnel program, not the editor.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode-tunnel.sh | sh -s -- [--vscode-tunnel-sign-in-later] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/vscode-tunnel.sh | sh -s -- [--vscode-tunnel-sign-in-later] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='2.0.0'
+version='2.1.0'
 title='VS Code Tunnel setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Sets up a VS Code Tunnel for the current user, so this computer opens in VS Code or a browser from anywhere.'
@@ -62,8 +62,8 @@ load_shared() {
     for load_name in "$@"; do
         load_at=$((load_at + 1))
         # The script itself can come in through stdin, so curl must not read that.
-        load_error=$(curl -q -fsS --proto '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
-            "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shared/$load_name" 2>&1 </dev/null) ||
+        load_error=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
+            "https://github.com/febkosq8/utils-scripts/releases/latest/download/$load_name" 2>&1 </dev/null) ||
             load_fail "$(printf '%s\n' "${load_error:-curl failed.}" | head -n 1)"
         [ "$(tail -n 1 "$load_dir/$load_name" 2>/dev/null)" = "# <--Febkosq8 $load_name - end-->" ] ||
             load_fail "the file is not complete."
@@ -129,13 +129,11 @@ prepare_service() {
     [ -e "$XDG_RUNTIME_DIR/bus" ] || { run systemctl --user daemon-reload && run systemctl --user start dbus.socket; } || :
 }
 
-# Usage: on_tty COMMAND... Runs a command that the user works with. The program only asks when it has the terminal itself, so what it
-# prints, such as the sign-in code, is not in the state file.
+# Usage: on_tty COMMAND... Shows a command that the user works with, and runs it. The program only asks when it has the terminal itself,
+# so what it prints, such as the sign-in code, is not in the state file.
 on_tty() {
     show_command "$@"
-    state_flush
-    line_before='' file_gap=''
-    "$@" </dev/tty >/dev/tty 2>&1
+    on_terminal "$@"
 }
 
 main() {
@@ -179,7 +177,15 @@ main() {
     export VSCODE_CLI_USE_FILE_KEYCHAIN=1
     # Microsoft allows up to 20 characters. ubuntu-container.sh makes the same name.
     tunnel_name=$(uname -n | cut -d . -f 1 | cut -c 1-20 | tr '[:upper:]' '[:lower:]')
-    debug "Name of the tunnel: '$tunnel_name', from the host name '$(uname -n)'."
+    # The program keeps the tunnel of now in this file, as {"name":"...","id":"...","cluster":"..."}. Another name would rename it.
+    tunnel_file=${VSCODE_CLI_DATA_DIR:-$HOME/.vscode/cli}/code_tunnel.json
+    name_now=$(sed -n 's/.*"name" *: *"\([^"]*\)".*/\1/p' "$tunnel_file" 2>/dev/null | head -n 1) || :
+    if printf '%s\n' "$name_now" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9_-]{0,19}$'; then
+        tunnel_name=$name_now
+        debug "Name of the tunnel: '$tunnel_name', from the tunnel of now in '$tunnel_file'."
+    else
+        debug "Name of the tunnel: '$tunnel_name', from the host name '$(uname -n)'. '$tunnel_file' has no name that can be used."
+    fi
 
     show_read systemctl --user is-active --quiet "$service"
     if systemctl --user is-active --quiet "$service" 2>/dev/null; then

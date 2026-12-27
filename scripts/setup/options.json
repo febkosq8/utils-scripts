@@ -6,6 +6,100 @@
   "readme": "https://github.com/febkosq8/utils-scripts/blob/main/scripts/setup/README.md",
   "scripts": [
     {
+      "id": "machine-sync",
+      "name": "Machine sync",
+      "description": "Sets a machine up again: finds what is set up, and runs the newest version of each setup script that you tick.",
+      "path": "scripts/setup/sync-machine.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/sync-machine.sh",
+      "platforms": [
+        "Linux"
+      ],
+      "runAs": "root",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/sync-machine.sh | sudo sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/sync-machine.sh | sudo sh -s -- {args}",
+      "notes": [
+        "If you are connected over SSH, run it in tmux or on the console.",
+        "A step that fails does not stop the others.",
+        "It does not run on a Proxmox host. Run it inside each container or VM."
+      ],
+      "options": [
+        {
+          "flag": "--steps",
+          "type": "choice",
+          "valueName": "<stepName>",
+          "group": "Setup",
+          "description": "Runs only this step, without the table. Repeat it for more.",
+          "default": "the steps that are found",
+          "repeatable": true,
+          "choices": [
+            "base-system",
+            "create-user",
+            "latest-git",
+            "git",
+            "tailscale",
+            "harden-ssh",
+            "firewall",
+            "fail2ban",
+            "shell-profile",
+            "node",
+            "docker",
+            "cloudflared",
+            "login-messages",
+            "vscode-tunnel",
+            "remote-desktop",
+            "quiet-messages",
+            "auto-updates"
+          ],
+          "warning": "harden-ssh turns root login and password login off, unless you say yes to them."
+        },
+        {
+          "flag": "--user",
+          "type": "string",
+          "valueName": "<userName>",
+          "group": "Setup",
+          "description": "The user for the steps that do not run as root.",
+          "default": "the user who called sudo, or the only normal user",
+          "example": "alex"
+        },
+        {
+          "flag": "--defaults",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Skips the questions and uses the default for everything you leave out. Answers of the last run are not used.",
+          "default": false
+        },
+        {
+          "flag": "--verbose",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also shows DEBUG lines. They always go into the state file.",
+          "default": false
+        },
+        {
+          "flag": "--state-dir",
+          "type": "string",
+          "valueName": "<pathToStateFolder>",
+          "group": "Run",
+          "description": "Writes the state file of this run, and of the steps that run as root, to <pathToStateFolder>.",
+          "default": "~/.local/state/febkosq8-utils-scripts of the user who runs the script, also with sudo",
+          "example": "/root/setup-logs",
+          "conflicts": [
+            "--no-state-file"
+          ]
+        },
+        {
+          "flag": "--no-state-file",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Leaves no state file or other log on this machine. If a run fails, there is then nothing to look at afterwards. Answers are not saved or used.",
+          "default": false,
+          "conflicts": [
+            "--state-dir"
+          ]
+        }
+      ]
+    },
+    {
       "id": "base-system",
       "name": "Base system",
       "description": "Updates every installed package, installs sudo, vim, ping, curl, wget, gnupg, htop, unzip, jq, rsync, tmux and dig, and turns on time sync. Containers skip time sync, because their host does it.",
@@ -15,10 +109,11 @@
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/base-system.sh | sudo sh -s --",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/base-system.sh | sudo sh -s -- {args}",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/base-system.sh | sudo sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/base-system.sh | sudo sh -s -- {args}",
       "notes": [
         "Works on systems that use systemd and apt, dnf or pacman.",
+        "If time sync was turned off on purpose, the script asks before it turns it on, and --defaults leaves it off. Another time program, such as chrony, stays as it is.",
         "If your system does not offer one of htop, unzip, jq, rsync, tmux or dig, the script shows a warning and goes on without it.",
         "If you are logged in as root and sudo is missing, leave the word sudo out."
       ],
@@ -79,15 +174,15 @@
     {
       "id": "create-user",
       "name": "Create user",
-      "description": "Creates the user, or updates it if it exists. The user can use sudo and read system logs. If sudo needs a password and the user has none, the script asks for one.",
+      "description": "Creates the user, or updates it if it exists. A new user can use sudo and read system logs. If an existing user cannot use sudo for everything, the script asks before it allows that, and --defaults does not. If sudo needs a password and the user has none, the script asks for one.",
       "path": "scripts/setup/create-user.sh",
       "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh",
       "platforms": [
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh | sudo sh -s --",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh | sudo sh -s -- {args}",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/create-user.sh | sudo sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/create-user.sh | sudo sh -s -- {args}",
       "notes": [
         "The script does not delete the old default user.",
         "First log in as the new user from another terminal and check that sudo works, then remove the old user with sudo userdel."
@@ -99,8 +194,8 @@
           "valueName": "<userName>",
           "group": "Setup",
           "section": "User",
-          "description": "The user to create. It cannot be a name that the system itself uses, such as www-data.",
-          "required": true,
+          "description": "The user to create or update. It cannot be a name that the system itself uses, such as www-data.",
+          "default": "the user who ran sudo, else the only login user; required if there is neither",
           "example": "alex",
           "checks": [
             {
@@ -177,7 +272,7 @@
           "type": "boolean",
           "group": "Setup",
           "section": "User",
-          "description": "sudo never asks for a password. It stays on when it is on already, also by a rule of a cloud image or a group.",
+          "description": "sudo never asks for a password. An existing user who cannot use sudo for everything gets that too. It stays on when it is on already, also by a rule of a cloud image or a group.",
           "default": false,
           "conflicts": [
             "--no-passwordless-sudo"
@@ -274,7 +369,7 @@
           "flag": "--defaults",
           "type": "boolean",
           "group": "Run",
-          "description": "Skips the questions and uses the default for everything left out. Stops if --user is missing.",
+          "description": "Skips the questions and uses the default for everything left out. Stops if --user is missing and there is no default user.",
           "default": false
         },
         {
@@ -318,8 +413,8 @@
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/latest-git.sh | sudo sh -s --",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/latest-git.sh | sudo sh -s -- {args}",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/latest-git.sh | sudo sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/latest-git.sh | sudo sh -s -- {args}",
       "notes": [
         "On Ubuntu it adds the Git team's own package source, and on Debian the backports of Debian if they have a newer Git. Other systems use their own packages.",
         "On RHEL-like systems, the newest Git can be behind the newest release.",
@@ -367,10 +462,11 @@
         "Linux"
       ],
       "runAs": "user",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh -s --",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh -s -- {args}",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/git.sh | sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/git.sh | sh -s -- {args}",
       "notes": [
-        "Run it as your own user, without sudo."
+        "Run it as your own user, without sudo.",
+        "Settings of your own stay: pull.rebase, gpg.program and other short forms for GitHub addresses. A signing key that cannot sign stays too, with a warning, unless you choose another one."
       ],
       "options": [
         {
@@ -509,12 +605,12 @@
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/tailscale.sh | sudo sh -s --",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/tailscale.sh | sudo sh -s -- {args}",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/tailscale.sh | sudo sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/tailscale.sh | sudo sh -s -- {args}",
       "notes": [
         "Shared networks and exit nodes also need your approval in the Tailscale admin console.",
         "A sign-in ends after 180 days by default. For a server, disable key expiry in the admin console.",
-        "Settings from an earlier run stay on when you leave the option out.",
+        "Settings from an earlier run stay on when you leave the option out. On a device that is signed in already, Tailscale DNS and automatic updates stay off if you turned them off.",
         "A Proxmox container needs /dev/net/tun first: Resources > Add > Device Passthrough, then enter /dev/net/tun."
       ],
       "options": [
@@ -610,12 +706,13 @@
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh -s --",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh -s -- {args}",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/harden-ssh.sh | sudo sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/harden-ssh.sh | sudo sh -s -- {args}",
       "notes": [
         "The script stops before changing anything if a user has no SSH key, or if a firewall on the system blocks the port. A key with an end date, or one that only runs a command, does not count. With --ssh-allow-password-login, a user with a password needs no key.",
         "It also stops, with the old settings in place, if other SSH settings would keep a user out or let in more users.",
         "If SSH does not come back on the new port, or if you stop the script before that, it puts the old settings back, also after a reset.",
+        "It warns if you can log in now and cannot after this. With --defaults it stops, and names the lines, if this run would drop lines such as AllowGroups that refuse users.",
         "If lines in your /etc/ssh/sshd_config can clash with the new settings, the script shows them and asks if it should put the default file back.",
         "If your cloud provider has its own firewall, open the port there first. The script cannot see that one.",
         "Keep your session open and test from a new terminal.",
@@ -628,8 +725,8 @@
           "type": "number",
           "valueName": "<sshPort>",
           "group": "SSH",
-          "description": "The SSH port.",
-          "required": true,
+          "description": "The SSH port. Without it, the one that is set now is kept. Needed on a new system.",
+          "default": "the port that a line in the SSH settings sets now",
           "min": 1,
           "max": 65535
         },
@@ -638,8 +735,8 @@
           "type": "string",
           "valueName": "<userName>",
           "group": "SSH",
-          "description": "A user who may log in. Repeat the option for more users: --user <userName> --user <userName>.",
-          "required": true,
+          "description": "A user who may log in. Repeat the option for more users: --user <userName> --user <userName>. Without it, the users in AllowUsers now are kept. Needed on a new system.",
+          "default": "the users in AllowUsers now who have an SSH key",
           "repeatable": true,
           "example": "alex",
           "checks": [
@@ -674,7 +771,7 @@
           "type": "number",
           "valueName": "<tryCount>",
           "group": "SSH",
-          "description": "How many login tries one connection gets. Each key your SSH program offers counts as a try, so raise it if you have many keys.",
+          "description": "How many login tries one connection gets. Each key your SSH program offers counts as a try, so raise it if you have many keys. Without it, what is set now is kept.",
           "default": 3,
           "min": 1,
           "max": 10
@@ -683,7 +780,7 @@
           "flag": "--ssh-block-forwarding",
           "type": "boolean",
           "group": "SSH",
-          "description": "Blocks tunnels, agent forwarding and X11 forwarding.",
+          "description": "Blocks tunnels, agent forwarding and X11 forwarding. Without it, what is set now is kept.",
           "default": false,
           "warning": "VS Code Remote and ProxyJump through this server need forwarding, so they stop working.",
           "conflicts": [
@@ -694,7 +791,7 @@
           "flag": "--ssh-allow-x11-forwarding",
           "type": "boolean",
           "group": "SSH",
-          "description": "Lets programs on this server show their windows on your own screen.",
+          "description": "Lets programs on this server show their windows on your own screen. Without it, what is set now is kept.",
           "default": false,
           "conflicts": [
             "--ssh-block-forwarding"
@@ -712,7 +809,7 @@
           "flag": "--defaults",
           "type": "boolean",
           "group": "Run",
-          "description": "Skips the questions and uses the default for everything left out. Stops if --ssh-port or --user is missing.",
+          "description": "Skips the questions and keeps what is set now. Root logins and password logins stay off without their options. Stops if it cannot tell the port or the users.",
           "default": false
         },
         {
@@ -749,17 +846,18 @@
     {
       "id": "firewall",
       "name": "Firewall",
-      "description": "Installs UFW, blocks incoming traffic and allows SSH. It reads the port from SSH itself, so run it after you change the port. By default it allows SSH on the main network interface, and on Tailscale if that is installed.",
+      "description": "Installs UFW, blocks incoming traffic and allows SSH. It reads the port from SSH itself, so run it after you change the port. On a new machine it allows SSH on the main network interface, and on Tailscale if that is installed. If UFW is on already, it keeps the SSH rules of now, also when none lets SSH in.",
       "path": "scripts/setup/firewall.sh",
       "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/firewall.sh",
       "platforms": [
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/firewall.sh | sudo sh -s --",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/firewall.sh | sudo sh -s -- {args}",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/firewall.sh | sudo sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/firewall.sh | sudo sh -s -- {args}",
       "notes": [
-        "Running it again replaces the rules it added before, so an old port does not stay open. The interfaces of an earlier run stay, unless you untick one or name only the ones you want with --firewall-interface. Other UFW rules stay.",
+        "Running it again keeps what is open now, unless you untick an interface or name only the ones you want with --firewall-interface. If the SSH port changed, the old one is closed. Your own UFW rules always stay.",
+        "If UFW is off, the script names the programs that would lose their port and asks before it turns UFW on. With --defaults it turns UFW on and shows them as a warning. It never turns UFW on if that would close an SSH login of now. It stops and names the rule to remove or the option to use.",
         "Allow any other service you use, such as the Proxmox dashboard, before you run this.",
         "UFW does not block ports that Docker containers publish.",
         "On RHEL-like systems it also adds EPEL, the extra package source of the Fedora project."
@@ -771,7 +869,7 @@
           "valueName": "<interfaceName>",
           "group": "Firewall",
           "description": "Allow SSH on this interface instead. Repeat it for more.",
-          "default": "the main network interface, tailscale0 if Tailscale is installed, and the interfaces of an earlier run",
+          "default": "what is open now. If UFW is off and has no SSH rule: the main network interface, and tailscale0 if Tailscale is installed",
           "repeatable": true,
           "example": "eth0"
         },
@@ -780,8 +878,8 @@
           "type": "string",
           "valueName": "<port>,<port>",
           "group": "Firewall",
-          "description": "Also opens these ports, on the same interfaces as SSH. A port is TCP, or UDP with /udp behind it. To close one again, run the script without it.",
-          "default": "none",
+          "description": "Also opens these ports, on the same interfaces as SSH. A port is TCP, or UDP with /udp behind it. To close one again, name only the ports to keep.",
+          "default": "the ports of an earlier run",
           "example": "80,443,51820/udp",
           "checks": [
             {
@@ -802,14 +900,14 @@
           "flag": "--firewall-forward-tailscale",
           "type": "boolean",
           "group": "Firewall",
-          "description": "Lets Tailscale devices reach the main network. --tailscale-routes and --tailscale-exit-node work without it, unless you turned off Tailscale's own firewall rules.",
+          "description": "Lets Tailscale devices reach the main network. --tailscale-routes and --tailscale-exit-node work without it, unless you turned off Tailscale's own firewall rules. Stays on if it is on now.",
           "default": false
         },
         {
           "flag": "--defaults",
           "type": "boolean",
           "group": "Run",
-          "description": "Skips the questions and uses the default for everything left out.",
+          "description": "Skips the questions and keeps what is open now. On a new machine it uses the default for everything left out.",
           "default": false
         },
         {
@@ -846,18 +944,18 @@
     {
       "id": "fail2ban",
       "name": "Fail2Ban",
-      "description": "Bans an address after too many failed SSH logins. By default that is one hour, after three failed logins within 10 minutes. It reads the port from SSH, so run it again if you change the port.",
+      "description": "Bans an address after too many failed SSH logins. By default that is one hour, after three failed logins. Only failed logins within 10 minutes count together, or within the time that you set in Fail2Ban yourself. It reads the port from SSH, so run it again if you change the port.",
       "path": "scripts/setup/fail2ban.sh",
       "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/fail2ban.sh",
       "platforms": [
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/fail2ban.sh | sudo sh -s --",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/fail2ban.sh | sudo sh -s -- {args}",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/fail2ban.sh | sudo sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/fail2ban.sh | sudo sh -s -- {args}",
       "notes": [
         "This computer and Tailscale devices are never banned.",
-        "Running it again without an option puts that setting back to its default.",
+        "The settings start with what Fail2Ban uses now, also from your own jail.local, and --defaults keeps them. A value that the script does not take, such as a ban without an end or a host name, stays as it is.",
         "On RHEL-like systems it also adds EPEL, the extra package source of the Fedora project."
       ],
       "options": [
@@ -866,7 +964,7 @@
           "type": "string",
           "valueName": "<addressOrRange>",
           "group": "Fail2Ban",
-          "description": "Never ban this address or range. Repeat it for more.",
+          "description": "Never ban this address or range. Repeat it for more. Without it, what is set now is kept.",
           "default": "none",
           "repeatable": true,
           "example": "192.168.1.0/24",
@@ -890,7 +988,7 @@
           "type": "number",
           "valueName": "<failedLoginCount>",
           "group": "Fail2Ban",
-          "description": "Ban after this many failed logins within 10 minutes.",
+          "description": "Ban after this many failed logins. Without it, what is set now is kept.",
           "default": 3,
           "min": 1
         },
@@ -899,7 +997,7 @@
           "type": "string",
           "valueName": "<banDuration>",
           "group": "Fail2Ban",
-          "description": "How long a ban lasts: a number with m, h or d.",
+          "description": "How long a ban lasts: a number with m, h or d. Without it, what is set now is kept.",
           "default": "1h",
           "example": "7d",
           "checks": [
@@ -965,17 +1063,18 @@
         "Linux"
       ],
       "runAs": "user",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shell-profile.sh | sh -s --",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shell-profile.sh | sh -s -- {args}",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/shell-profile.sh | sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/shell-profile.sh | sh -s -- {args}",
       "notes": [
-        "Run it as your own user, without sudo."
+        "Run it as your own user, without sudo.",
+        "When a block changes, your old file is first saved next to it, with the time in its name."
       ],
       "options": [
         {
           "flag": "--zsh",
           "type": "boolean",
           "group": "Setup",
-          "description": "Also installs zsh and adds the zsh settings to ~/.zshrc.",
+          "description": "Also installs zsh and adds the zsh settings to ~/.zshrc. With --defaults, zsh settings that are there are updated also without this option.",
           "default": false
         },
         {
@@ -1036,8 +1135,8 @@
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/docker.sh | sudo sh -s --",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/docker.sh | sudo sh -s -- {args}",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/docker.sh | sudo sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/docker.sh | sudo sh -s -- {args}",
       "options": [
         {
           "flag": "--user",
@@ -1089,18 +1188,19 @@
     {
       "id": "nodejs",
       "name": "Node.js",
-      "description": "Installs nvm and the newest long-term version of Node.js for your user. A marked block in ~/.bashrc, and in ~/.zshrc when zsh is installed, loads nvm. Running the script again replaces only that block.",
+      "description": "Installs nvm and Node.js for your user. The version is the default one you have now in nvm, or else the newest long-term version. A marked block in ~/.bashrc, and in ~/.zshrc when zsh is installed, loads nvm. Running the script again replaces only that block.",
       "path": "scripts/setup/node.sh",
       "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/node.sh",
       "platforms": [
         "Linux"
       ],
       "runAs": "user",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/node.sh | sh -s --",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/node.sh | sh -s -- {args}",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/node.sh | sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/node.sh | sh -s -- {args}",
       "notes": [
         "Run it as your own user, without sudo.",
         "Run it after Shell Profile if you use zsh.",
+        "If Node.js is here from another source, such as apt, the script names it and asks before it installs a second one. With --defaults it only warns. pnpm from its own installer stays as it is.",
         "On an update, your global npm packages come along in their newest versions. Only those whose files match the npm registry do. Linked packages and those from git or a file are named, so you can add them again yourself."
       ],
       "options": [
@@ -1109,8 +1209,8 @@
           "type": "string",
           "valueName": "<nodeVersion>",
           "group": "Setup",
-          "description": "Installs this Node.js version instead, such as 26.",
-          "default": "lts/* (the newest long-term version)",
+          "description": "Installs this Node.js version, such as 26. Without it, the default one you have now stays, or else the newest long-term version.",
+          "default": "the one you have now, else lts/*",
           "example": "26",
           "checks": [
             {
@@ -1188,8 +1288,8 @@
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/cloudflared.sh | sudo sh -s --",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/cloudflared.sh | sudo sh -s -- {args}",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/cloudflared.sh | sudo sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/cloudflared.sh | sudo sh -s -- {args}",
       "notes": [
         "This script takes no options."
       ],
@@ -1228,15 +1328,15 @@
     {
       "id": "login-messages",
       "name": "Login messages",
-      "description": "Shows a warning banner before login, and a summary of the system and its recent alerts after login. If /etc/ssh/sshrc already has other content, a dated copy is kept next to it.",
+      "description": "Shows a warning banner before login, and a summary of the system and its recent alerts after login. The script keeps a dated copy of a banner or an /etc/ssh/sshrc that it replaces.",
       "path": "scripts/setup/login-messages.sh",
       "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh",
       "platforms": [
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh | sudo sh -s --",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh | sudo sh -s -- {args}",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/login-messages.sh | sudo sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/login-messages.sh | sudo sh -s -- {args}",
       "notes": [
         "This script takes no options."
       ],
@@ -1282,13 +1382,13 @@
         "Linux"
       ],
       "runAs": "user",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode-tunnel.sh | sh -s --",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode-tunnel.sh | sh -s -- {args}",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/vscode-tunnel.sh | sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/vscode-tunnel.sh | sh -s -- {args}",
       "notes": [
         "Run it as your own user, without sudo.",
         "You sign in with GitHub or Microsoft, and answer Microsoft's licence question yourself.",
         "Whoever gets into your GitHub or Microsoft account can open this computer as your user through the tunnel.",
-        "The name of the tunnel is the host name, up to 20 characters. If the tunnel already runs, the script changes nothing."
+        "A tunnel you had before keeps its name. A new one gets the host name, up to 20 characters. If the tunnel already runs, the script changes nothing."
       ],
       "options": [
         {
@@ -1339,8 +1439,8 @@
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/remote-desktop.sh | sudo sh -s --",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/remote-desktop.sh | sudo sh -s -- {args}",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/remote-desktop.sh | sudo sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/remote-desktop.sh | sudo sh -s -- {args}",
       "notes": [
         "The desktop itself must already be installed.",
         "The script stops if the firewall is off, because xRDP listens on every interface.",
@@ -1384,7 +1484,7 @@
           "flag": "--defaults",
           "type": "boolean",
           "group": "Run",
-          "description": "Skips the questions and uses the default for everything you leave out. Stops if --user, --remote-desktop-session or --remote-desktop-interface is missing.",
+          "description": "Skips the questions. Uses the desktop and the interface of now for what you leave out. Stops if --user is missing, or if one of those two cannot be read.",
           "default": false
         },
         {
@@ -1428,8 +1528,8 @@
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/quiet-messages.sh | sudo sh -s --",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/quiet-messages.sh | sudo sh -s -- {args}",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/quiet-messages.sh | sudo sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/quiet-messages.sh | sudo sh -s -- {args}",
       "notes": [
         "On Arch this also hides the welcome text when you log in at the machine itself.",
         "Only Ubuntu shows package news. The other systems have none to hide."
@@ -1476,11 +1576,12 @@
         "Linux"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/auto-updates.sh | sudo sh -s --",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/auto-updates.sh | sudo sh -s -- {args}",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/auto-updates.sh | sudo sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/auto-updates.sh | sudo sh -s -- {args}",
       "notes": [
         "If the system was off at 03:00, it updates when it is on again. Running this script starts no update.",
-        "The system restarts by itself 20 minutes after the update has finished, only when an update needs it. All apps then stop for a short time. To stop a planned restart, run sudo shutdown -c.",
+        "What is set on the system already stays, also when you set it by hand: the update time, the restart, only security updates, and packages that are not removed. An option wins.",
+        "Unless you set something else, the system restarts by itself 20 minutes after the update has finished, only when an update needs it. All apps then stop for a short time. To stop a planned restart, run sudo shutdown -c.",
         "An update that runs in the day, such as after the system was off at night, also restarts the system in the day. With --auto-updates-reboot-at, it waits for the next time you gave.",
         "The settings are in /etc/apt/apt.conf.d/52auto-updates, /etc/dnf/automatic.conf or /etc/systemd/system/auto-updates.service.",
         "On apt systems, packages from added sources, such as Docker or Cloudflared, do not update by themselves.",
@@ -1492,7 +1593,7 @@
           "type": "string",
           "valueName": "<hour>:<minute>",
           "group": "Updates",
-          "description": "Restarts the system at this time instead of some minutes after the update, only when an update needs it.",
+          "description": "Restarts the system at this time instead of some minutes after the update, only when an update needs it. Without one of the three, what is set on the system now stays.",
           "default": "not used",
           "example": "04:30",
           "conflicts": [
@@ -1519,7 +1620,7 @@
           "type": "number",
           "valueName": "<minuteCount>",
           "group": "Updates",
-          "description": "Restarts the system this many minutes after the update has finished, only when an update needs it.",
+          "description": "Restarts the system this many minutes after the update has finished, only when an update needs it. Without one of the three, what is set on the system now stays.",
           "default": 20,
           "min": 1,
           "max": 1440,
@@ -1533,7 +1634,7 @@
           "flag": "--auto-updates-no-reboot",
           "type": "boolean",
           "group": "Updates",
-          "description": "Never restarts the system by itself.",
+          "description": "Never restarts the system by itself. Without one of the three, what is set on the system now stays.",
           "default": false,
           "conflicts": [
             "--auto-updates-reboot-at",

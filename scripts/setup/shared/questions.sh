@@ -2,7 +2,7 @@
 # Questions, lists to choose from, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.12.0
+# Version: 1.13.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
@@ -161,7 +161,7 @@ back_run() {
     fi
     for back_name in $2; do eval "back_was_$back_name=\${$back_name-}"; done
     while :; do
-        back=
+        back='' save_done=''
         "$1"
         [ -n "$back" ] || break
         for back_name in $2; do eval "$back_name=\$back_was_$back_name"; done
@@ -213,14 +213,101 @@ back_earlier() {
     return 1
 }
 
-# Usage: back_keep ANSWER. Keeps the answer to the question $back_name.
+# Usage: back_keep ANSWER. Keeps the answer to the question $back_name, and for the next run the one to a question with a $save_name.
 back_keep() {
+    # After the row Other, the value that is typed next is the one to save.
+    case $save_name:$1 in
+        :*|*:other) ;;
+        *) save_done=$save_done$save_name$back_tab$(save_allowed "$1")$back_nl ;;
+    esac
     [ -n "$back_key" ] || return 0
     back_done=$back_done$back_name$back_tab$1$back_nl
     if [ -n "$say_off" ]; then
         back_next=${back_next#*"$back_nl"}
     elif back_earlier; then
         back_later=${back_later%"$back_line$back_nl$back_rest"}$back_rest
+    fi
+}
+
+# Answers for the next run. A script gives a question a fixed short name with save_as, right before it. Its answer then goes into
+# <script>-answers.txt in the state folder, and a later run can have it as the default. Without a name nothing is saved. Never name a
+# question about root or password login, sudo without a password, Docker without sudo, a key or where one comes from, or one that
+# asks if the script may go on.
+save_as=          # The name of the next question.
+save_without=     # The rows of the next tick that are never saved and never read.
+save_name=        # The same two, for the question that is asked now.
+save_leave=
+save_used=        # 1 when $back_value is from the last run.
+save_done=        # The answers of this run. Each line has the name, a tab and the answer.
+save_lines=       # The ones of the last run, and when that was.
+save_time=
+save_from=        # $save_lines, once the user said yes to them.
+
+# Every question starts with this, so a name never counts for a later question.
+save_begin() {
+    save_name=$save_as save_leave=$save_without save_as='' save_without='' save_used=''
+}
+
+# Usage: save_allowed ANSWER. Prints it without the rows in $save_leave.
+save_allowed() {
+    if [ -z "$save_leave" ]; then printf '%s\n' "$1"; return 0; fi
+    printf '%s\n' "$1" | awk -v leave=" $save_leave " '
+        { gsub(/[|]/, " | "); for (i = 1; i <= NF; i++) if (!index(leave, " " $i " ")) kept = kept (kept == "" ? "" : " ") $i; print kept }'
+}
+
+# Reads the answers of the last run into $save_lines, which stays empty when there are none that can be used. With sudo the file is in a
+# folder of the user, so it is read as that user, and only a small plain file of that user counts. It is only text, and is never run.
+save_read() {
+    save_lines=
+    can_ask && [ -n "$state_file" ] || return 0
+    save_file=$state_dir/$state_script-answers.txt
+    # shellcheck disable=SC2016 # The inner shell expands these.
+    save_text=$(state_as sh -c '[ -f "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] && [ "$(wc -c <"$1")" -le 16384 ] &&
+        dd if="$1" bs=16384 count=1' sh "$save_file" 2>/dev/null </dev/null) || save_text=
+    save_time=${save_text%%"$back_nl"*}
+    if printf '%s\n' "$save_time" | grep -Eq '^[0-9]{2}-[A-Z][a-z]{2}-[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} UTC$' &&
+        ! has_control "$(printf '%s' "$save_text" | tr -d '\n\t')"; then
+        save_lines=$(printf '%s\n' "$save_text" | grep -E "^[a-z0-9-]+$back_tab") || :
+        save_lines=$save_lines${save_lines:+$back_nl}
+    fi
+    debug "Answers of the last run in '$save_file': $(if [ -n "$save_lines" ]; then echo "from '$save_time'"; else echo 'none that can be used'; fi)."
+}
+
+# Asks if the answers of the last run become the defaults. Call it only when there are $save_lines.
+save_offer() {
+    save_from=
+    ask_yes "Use your answers from the last run on '$save_time' as the defaults?" y
+    [ "$answer" -eq 0 ] || save_from=$save_lines
+}
+
+# Sets $back_value to the answer of the last run to the question $save_name. Returns 1 when there is none.
+save_find() {
+    [ -n "$save_name" ] || return 1
+    case $back_nl$save_from in *"$back_nl$save_name$back_tab"*) ;; *) return 1 ;; esac
+    back_value=$back_nl$save_from
+    back_value=${back_value#*"$back_nl$save_name$back_tab"}
+    back_value=$(save_allowed "${back_value%%"$back_nl"*}")
+    save_used=1
+    debug "Answer of the last run for '$save_name': $(quoted "$back_value")."
+}
+
+# Usage: save_dropped WHY. Says that the answer in $back_value cannot be the default. It says nothing about one of this run.
+save_dropped() {
+    [ -z "$save_used" ] || log "Your answer from the last run does not fit anymore, so it is not the default. $1"
+}
+
+# Writes the answers of this run for the next one. Call it once, after the user said yes to all of them. The new file takes the place of
+# the old one, so a link planted there is replaced and not followed.
+save_write() {
+    can_ask && [ -n "$state_file" ] && [ -n "$save_done" ] || return 0
+    save_file=$state_dir/$state_script-answers.txt
+    # shellcheck disable=SC2016 # The inner shell expands these.
+    if printf '%s\n%s' "$(utc_time)" "$save_done" | state_as sh -c 'umask 077
+[ ! -d "$1" ] && new=$(mktemp "$1.XXXXXX") || exit 1
+cat >"$new" && mv -f "$new" "$1" || { rm -f "$new"; exit 1; }' sh "$save_file" 2>/dev/null; then
+        log "Your answers are saved in '$save_file'. The next run can use them as the defaults."
+    else
+        warn "Could not save your answers in '$save_file', so the next run cannot use them."
     fi
 }
 
@@ -247,6 +334,7 @@ once() {
 
 # Usage: ask QUESTION DEFAULT CHECK. Asks again until CHECK finds nothing wrong. The reply goes into $answer.
 ask() {
+    save_begin
     ask_lines=$ask_show ask_show=
     [ -z "$back" ] || { answer=; return 0; }
     if ! can_ask; then
@@ -270,9 +358,11 @@ ask() {
     back_live
     [ -z "$ask_lines" ] || "$ask_lines"
     ask_default=$2 ask_none=
-    if back_earlier && [ -n "$back_value" ]; then
+    if { back_earlier || save_find; } && [ -n "$back_value" ]; then
         find_problem_busy "$3" "$back_value"
-        if [ -z "$problem" ]; then
+        if [ -n "$problem" ]; then
+            save_dropped "$problem"
+        else
             ask_default=$back_value
             # Enter keeps that answer. Where an empty one is fine too, that then needs a word.
             [ -n "$2" ] || find_problem "$3" ''
@@ -511,6 +601,7 @@ check_number() {
 # text behind the tab. HEADER is a line above the rows. A default that is the only entry is used right away. The log line
 # has only the first sentence of QUESTION.
 choose() {
+    save_begin
     [ -z "$back" ] || { answer=; return 0; }
     answer=$2
     can_ask || { not_asked "$1" "$answer"; return 0; }
@@ -528,11 +619,17 @@ choose() {
     if back_replay && [ -n "$(choose_row "$back_value")" ]; then
         answer=$back_value
         back_keep "$answer"
+        [ "$answer" != other ] || save_as=$save_name
         return 0
     fi
     back_live
-    if back_earlier; then
+    if back_earlier || save_find; then
         choose_earlier=$(choose_row "$back_value")
+        if [ -z "$choose_earlier" ] && [ -n "$save_used" ]; then
+            # The question after the row Other has it as the default then.
+            choose_earlier=$(choose_row other)
+            [ -n "$choose_earlier" ] || save_dropped "'$back_value' is not in the list."
+        fi
         choose_default=${choose_earlier:-$choose_default}
     fi
     debug "Choices for \"$1\": $(printf '%s\n' "$choose_values" | paste -sd , - | sed 's/,/, /g') (default: $(printf '%s\n' "$choose_values" | awk -v at="$choose_default" -v none="$none_text" 'NR == at { found = $0 } END { print (found == "" ? none : found) }'))"
@@ -556,8 +653,8 @@ choose() {
     done
     answer=$(printf '%s\n' "$choose_values" | awk -v at="$answer" 'NR == at')
     back_keep "$answer"
-    # With "other", the script asks for the value next.
-    [ "$answer" = other ] || log "${1%%. *}: $(choose_shown)"
+    # With "other", the script asks for the value next. That question then has the same name for the answers of the last run.
+    if [ "$answer" = other ]; then save_as=$save_name; else log "${1%%. *}: $(choose_shown)"; fi
 }
 
 # Prints the answer of choose for a log line.
@@ -740,6 +837,7 @@ table_fit() {
 # a setting such as a port. Their box says edit when ticked, and else keep. The box of every other row says on or off, and so does
 # its cell below the header Now, see tick_now.
 tick() {
+    save_begin
     [ -z "$back" ] || { answer=; return 0; }
     tick_on=" $2 "
     tick_settings=${7+1}
@@ -762,16 +860,14 @@ tick() {
         else
             tick_ask=1
             back_live
-            if back_earlier; then
-                tick_on=' '
-                for tick_name in $tick_values; do
-                    # Ticked before, or only shown before, or new.
-                    case " ${back_value%%|*} : ${back_value#*|}: $2 " in
-                        *" $tick_name "*:*:*) tick_on="$tick_on$tick_name " ;;
-                        *:*" $tick_name "*:*) ;;
-                        *" $tick_name "*) tick_on="$tick_on$tick_name " ;;
-                    esac
-                done
+            if back_earlier || save_find; then
+                tick_before "$tick_values" "$2"
+                [ -z "$save_used" ] || find_problem "$4" "${tick_on# }"
+                # Such as when an option of this run needs a row that was not ticked then.
+                if [ -n "$save_used" ] && [ -n "$problem" ]; then
+                    save_dropped "$problem"
+                    tick_on=" $2 "
+                fi
             fi
             # shellcheck disable=SC2086 # Without the spaces around it.
             debug "Choices for \"$1\": ${tick_offered% } (ticked at the start, if in the list: $(set -f; set -- $tick_on; echo "${*:-$none_text}"))"
@@ -807,6 +903,20 @@ tick() {
     done
     ! can_ask || back_keep "$answer|$tick_offered"
     ! can_ask || debug "Ticked, on or edit for \"$1\": ${answer:-$none_text}"
+}
+
+# Usage: tick_before VALUES TICKED. Sets $tick_on to the rows that were ticked in $back_value. A row that was not shown then starts as in
+# TICKED, and one that is not in VALUES is left out.
+tick_before() {
+    tick_on=' '
+    for tick_name in $1; do
+        # Ticked before, or only shown before, or new.
+        case " ${back_value%%|*} : ${back_value#*|} : $2 " in
+            *" $tick_name "*:*:*) tick_on="$tick_on$tick_name " ;;
+            *:*" $tick_name "*:*) ;;
+            *" $tick_name "*) tick_on="$tick_on$tick_name " ;;
+        esac
+    done
 }
 
 # Sets $tick_size to the rows and columns of the terminal, and $tick_width to the columns that a table can use.

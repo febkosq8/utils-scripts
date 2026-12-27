@@ -50,12 +50,14 @@ TITLES = {
     "network": "SSH, firewall and remote access",
     "tools": "Developer tools",
     "proxmox": "Proxmox container",
+    "sync": "Machine sync",
 }
 STEPS = {
     "base": "common questions keys base-system create-user login-messages login-summary shell-profile auto-updates quiet-messages latest-git",
     "network": "harden-ssh add-keys firewall fail2ban tailscale cloudflared remote-desktop",
     "tools": "gpg git node docker vscode-tunnel",
     "proxmox": "ubuntu-container",
+    "sync": "sync-machine",
 }
 STEPS = {step: names.split() for step, names in STEPS.items()}
 NO_CASES = {"login-summary"}  # Only installed by login-messages; it has no cases of its own.

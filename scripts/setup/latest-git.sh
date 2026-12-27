@@ -1,11 +1,11 @@
 #!/bin/sh
 # Installs the newest Git from a source that the system trusts, such as the Git team's own one for Ubuntu.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/latest-git.sh | sudo sh -s -- [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/latest-git.sh | sudo sh -s -- [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.4'
+version='1.5.5'
 title='Latest Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs the newest Git from a source that the system trusts, such as the Git team'\''s own one for Ubuntu.'
@@ -58,8 +58,8 @@ load_shared() {
     for load_name in "$@"; do
         load_at=$((load_at + 1))
         # The script itself can come in through stdin, so curl must not read that.
-        load_error=$(curl -q -fsS --proto '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
-            "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shared/$load_name" 2>&1 </dev/null) ||
+        load_error=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
+            "https://github.com/febkosq8/utils-scripts/releases/latest/download/$load_name" 2>&1 </dev/null) ||
             load_fail "$(printf '%s\n' "${load_error:-curl failed.}" | head -n 1)"
         [ "$(tail -n 1 "$load_dir/$load_name" 2>/dev/null)" = "# <--Febkosq8 $load_name - end-->" ] ||
             load_fail "the file is not complete."

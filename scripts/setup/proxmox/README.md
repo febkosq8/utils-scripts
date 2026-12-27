@@ -9,36 +9,36 @@ This folder has scripts that run on a Proxmox host.
 
 | Script | What it does |
 | --- | --- |
-| [Ubuntu container](#ubuntu-container) | Creates an Ubuntu container and sets it up |
+| [Ubuntu container](#ubuntu-container) | Creates an Ubuntu container and sets it up, or sets up an existing one again |
 
 ## Ubuntu Container
 
 **Interactive mode** - asks for the settings.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh -s --
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ubuntu-container.sh | sh -s --
 ```
 
 **Examples with CLI flags**
 
 ```sh
 # Show more detail while it runs
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh -s -- --verbose
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ubuntu-container.sh | sh -s -- --verbose
 ```
 
 ```sh
 # Take the public SSH keys from a file on the host
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh -s -- --user <userName> --add-file-public-ssh-keys <pathToPublicKeys>
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ubuntu-container.sh | sh -s -- --user <userName> --add-file-public-ssh-keys <pathToPublicKeys>
 ```
 
 ```sh
 # Take the public SSH keys from a text file on the web
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh -s -- --user <userName> --add-url-public-ssh-keys <urlToPublicKeys>
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ubuntu-container.sh | sh -s -- --user <userName> --add-url-public-ssh-keys <urlToPublicKeys>
 ```
 
 ```sh
 # Ask nothing and use the defaults
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh -s -- --defaults --user <userName> --add-file-public-ssh-keys <pathToPublicKeys>
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ubuntu-container.sh | sh -s -- --defaults --user <userName> --add-file-public-ssh-keys <pathToPublicKeys>
 ```
 
 Creates an Ubuntu container, starts it, and runs the [Linux setup](../README.md) scripts inside it. Before creating anything, it shows every setting and asks you to confirm.
@@ -58,11 +58,20 @@ Add `--defaults` to skip the questions and use the default for everything you le
 
 The script also writes a note on the container's Summary page in Proxmox, with its host name as the title, the important details and a command to make another one like it, without a fixed address and without a MAC address you chose. While the setup runs, or if it stopped, the note says so.
 
-At the start it reads from GitHub if the newest commit of these scripts passed its tests, and if they failed it asks if you want to go on, or stops when it cannot ask.
-
 A run has 7 stages, and the last row of the terminal shows the stage, the step and the time.
 
-The script never changes a container that already exists. If the setup stops halfway, the container is kept, and the last lines show the command that removes it. Keep the window open until the run ends, as closing it stops the setup.
+The script never creates over, removes, resizes or restarts a container that already exists, and never changes its Proxmox settings. If the setup stops halfway, the container is kept, and the last lines show the command that removes it. Keep the window open until the run ends, as closing it stops the setup.
+
+### Set up an existing container again
+
+Give the ID of a container on this host, and the script asks if it should set it up again. If you say yes, it runs [Machine sync](../README.md#machine-sync) inside the container, which asks its own questions.
+
+```sh
+# Set up an existing container again
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ubuntu-container.sh | sh -s -- --id <containerId>
+```
+
+If the container is stopped, the script asks before it starts it. Only `--user`, `--setup-again`, `--defaults`, `--verbose`, `--state-dir` and `--no-state-file` work with an existing container. For a VM, run Machine sync inside the VM. For a container on another node, run the script on that node.
 
 ### Container options
 
@@ -95,6 +104,8 @@ The container always has nesting on, because Ubuntu needs it.
 ### Log options
 
 Each run writes a state file on the host, and each step writes its own inside the container. The last lines name both places. See [State files](../README.md#state-files).
+
+For a new container, your answers are saved on the host as the defaults for the next one. The ID, host name, IP address, gateway, MAC address and the choice for a privileged container are not saved. See [Answers of the last run](../README.md#answers-of-the-last-run).
 
 | Option | Meaning | Default |
 | --- | --- | --- |
@@ -156,7 +167,7 @@ Each run writes a state file on the host, and each step writes its own inside th
 | `--git-add-private-gpg-key <pathToPrivateGpgKey>` | Copies the private GPG key in this file from the host to the user's keyring, and signs every commit with it. The host needs GnuPG. Includes `--git`. | `<none>` |
 | `--git-use-github-ssh` | Git uses SSH for every GitHub address. The user then needs an SSH key that GitHub knows, for example from `--add-private-ssh-key`. Needs `--git`. | On with `--git` and `--add-private-ssh-key`, or else off |
 | `--no-git-use-github-ssh` | Git uses each GitHub address as it is. | Off |
-| `--ignore-failed-tests` | Goes on without a question when the tests of the newest commit failed or were cancelled. The warning still shows. | Off |
+| `--setup-again` | Sets up the existing container of `--id` again without asking first. Needed with `--defaults` or without a terminal. | Off |
 | `--defaults` | Skips the questions and uses the defaults. | Off |
 | `-h`, `--help` | Shows the script name, version and options, then stops. | Off |
 

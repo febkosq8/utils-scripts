@@ -241,7 +241,7 @@ check all-typed "the container has the chosen network" \
     called_like "--net0 name=eth0,bridge=vmbr1,ip=192.168.1.9/24,gw=192.168.1.1,tag=50,hwaddr=02:00:00:00:00:1A --unprivileged 1"
 check all-typed "only the ticked steps run, in order" equals \
 "base-system.sh create-user.sh latest-git.sh git.sh harden-ssh.sh fail2ban.sh shell-profile.sh docker.sh node.sh login-messages.sh \
-quiet-messages.sh auto-updates.sh" "$(grep -Eo "setup/[a-z0-9/-]+\.sh" "$runs/all-typed/calls" | sed 's#.*/##' | paste -sd ' ' -)"
+quiet-messages.sh auto-updates.sh" "$(grep -Eo "download/[a-z0-9-]+\.sh" "$runs/all-typed/calls" | sed 's#.*/##' | paste -sd ' ' -)"
 check all-typed "node.sh gets no option for pnpm" called_like "node.sh --defaults$"
 check all-typed "harden-ssh.sh gets the SSH port" called_like "harden-ssh.sh --defaults --ssh-port 2222 "
 check all-typed "harden-ssh.sh gets the blocked forwarding" called_like "harden-ssh.sh .* --ssh-block-forwarding$"
@@ -815,6 +815,8 @@ back_answers=(
     '' '' '' '' '' '' n
     $' \e[B ' '' y     # SSH settings: root and password login off
 )
+# Without the answers of the run before, as those would be offered first.
+rm "$state_folder/ubuntu-container-answers.txt"
 answer_script back ubuntu-container.sh "$(join_answers "${back_answers[@]}")" $required_options $given_options
 results_of back > "$test_folder/results"
 

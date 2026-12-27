@@ -1,6 +1,6 @@
 #!/bin/sh
 # Adds this repository's SSH keys to a marked block in ~/.ssh/authorized_keys without duplicates.
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh | sh -s --
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/add-keys.sh | sh -s --
 set -eu
 
 # Prints the time in UTC, such as 25-Dec-2026 17:05:04 UTC.
@@ -19,7 +19,9 @@ log_error() {
 umask 077
 key_file=$(mktemp)
 trap 'rm -f "$key_file"' 0
-keys_url='https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/ssh-keys.pub'
+keys_url='https://github.com/febkosq8/utils-scripts/releases/latest/download/ssh-keys.pub'
+# The start and end lines of the block have this address in them. It must stay as it is, or a rerun does not find an older block.
+marker_url='https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/ssh-keys.pub'
 
 log "Downloading public keys from GitHub."
 if ! curl -fsSL "$keys_url" -o "$key_file"; then
@@ -43,9 +45,9 @@ END { print count + 0 }' "$key_file")
 ssh_dir="${HOME}/.ssh"
 authorized_keys="${ssh_dir}/authorized_keys"
 begin_marker_prefix='# <-- BEGIN '
-begin_marker_suffix=" keys from $keys_url -->"
+begin_marker_suffix=" keys from $marker_url -->"
 begin_marker="${begin_marker_prefix}${key_count}${begin_marker_suffix}"
-end_marker_prefix="# <-- END keys from $keys_url | Last sync: "
+end_marker_prefix="# <-- END keys from $marker_url | Last sync: "
 
 # Prints the number of the user who owns a file. For a link that is the owner of the link itself.
 owner_of() {

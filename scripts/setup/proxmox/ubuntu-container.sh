@@ -1,12 +1,12 @@
 #!/bin/sh
 # Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh -s -- --user <userName> [options] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ubuntu-container.sh | sh -s -- --user <userName> [options] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # Run it as root on the Proxmox host. Every option is listed in the README next to this script.
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.19.0'
+version='1.20.0'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
@@ -29,12 +29,15 @@ usage='ubuntu-container.sh --user <userName> [--id <containerId>] [--hostname <h
   [--docker] [--docker-without-sudo|--no-docker-without-sudo] [--node] [--node-version <nodeVersion>] [--pnpm|--no-pnpm] [--pm2]
   [--cloudflared] [--vscode-tunnel] [--zsh|--no-zsh]
   [--git|--no-git] [--git-name <gitName>] [--git-email <gitEmail>] [--git-add-private-gpg-key <pathToPrivateGpgKey>]
-  [--git-use-github-ssh|--no-git-use-github-ssh] [--ignore-failed-tests] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
+  [--git-use-github-ssh|--no-git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
+ubuntu-container.sh --id <containerId> --setup-again [--user <userName>] [--defaults] [--verbose]
+  [--state-dir <pathToStateFolder>] [--no-state-file]
+  --setup-again sets up a container that is already there again, with sync-machine.sh inside it, and does not ask if that is right.
   --ip uses /24 when the bits are left out.
   --gateway can be left out when another container or this host already uses a gateway in the same network.
   --add-febkosq8-public-ssh-keys lets Febkosq8 log in as the user, with the SSH keys Febkosq8 owns.'
 
-base_url='https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup'
+base_url='https://github.com/febkosq8/utils-scripts/releases/latest/download'
 skippable='harden-ssh firewall fail2ban shell-profile login-messages quiet-messages auto-updates'
 temp_sudo=/etc/sudoers.d/99-ubuntu-container-setup
 # Holds the private SSH keys inside the container until create-user.sh has copied them.
@@ -92,8 +95,8 @@ load_shared() {
     for load_name in "$@"; do
         load_at=$((load_at + 1))
         # The script itself can come in through stdin, so curl must not read that.
-        load_error=$(curl -q -fsS --proto '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
-            "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shared/$load_name" 2>&1 </dev/null) ||
+        load_error=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
+            "https://github.com/febkosq8/utils-scripts/releases/latest/download/$load_name" 2>&1 </dev/null) ||
             load_fail "$(printf '%s\n' "${load_error:-curl failed.}" | head -n 1)"
         [ "$(tail -n 1 "$load_dir/$load_name" 2>/dev/null)" = "# <--Febkosq8 $load_name - end-->" ] ||
             load_fail "the file is not complete."
@@ -146,10 +149,46 @@ option_hint() {
     can_ask || printf ' The option is %s.' "$1"
 }
 
+# Usage: guest_find ID. Looks for the guest that has this ID. Sets $guest_is to container, to vm, or to elsewhere for a container on
+# $guest_node, another node of the cluster. Sets $guest_name and $guest_system too. Returns 1 when there is no such guest.
+guest_find() {
+    guest_is='' guest_name='' guest_system='' guest_node=''
+    in_range "$1" 100 999999999 || return 1
+    for guest_config in "/etc/pve/lxc/$1.conf" "/etc/pve/qemu-server/$1.conf" /etc/pve/nodes/*/lxc/"$1.conf" /etc/pve/nodes/*/qemu-server/"$1.conf"; do
+        [ -e "$guest_config" ] || continue
+        case $guest_config in
+            */qemu-server/*) guest_is=vm ;;
+            */nodes/*) guest_is=elsewhere guest_node=${guest_config%/lxc/*} guest_node=${guest_node##*/} ;;
+            *) guest_is=container ;;
+        esac
+        # Snapshots and pending changes follow the first [section]. The name is text from others, so it is cleaned.
+        guest_name=$(sed -n '/^\[/q; s/^hostname: //p; s/^name: //p' "$guest_config" 2>/dev/null | tr -cd 'A-Za-z0-9._-')
+        guest_name=${guest_name:-$none_text}
+        guest_system=$(sed -n '/^\[/q; s/^ostype: //p' "$guest_config" 2>/dev/null | tr -cd 'A-Za-z0-9._-')
+        return 0
+    done
+    return 1
+}
+
 # The checks. Each one prints what is wrong with the value, or nothing.
+
+# A container of this host is fine too, as it can be set up again. So look with guest_find before anything is created.
 check_id() {
     if ! in_range "$1" 100 999999999; then
         printf "Not a valid container ID: '%s'. Use a number from 100 to 999999999.\n" "$1"
+    elif guest_find "$1"; then
+        case $guest_is in
+            vm) printf "ID '%s' is the VM '%s', and this script only sets up containers. To set up that VM again, run this script inside it: %s/sync-machine.sh\n" "$1" "$guest_name" "$base_url" ;;
+            elsewhere) printf "Container '%s' ('%s') is on the node '%s'. To set it up again, run this script on that node. Or choose another ID.\n" "$1" "$guest_name" "$guest_node" ;;
+            *)
+                if [ -n "$new_only" ]; then
+                    printf "Container '%s' ('%s') already exists, and these options are only for a new container: %s. Leave them out, or choose another ID.\n" "$1" "$guest_name" "$new_only"
+                elif [ "$setup_again" -eq 0 ] && ! can_ask; then
+                    printf "Container '%s' ('%s') already exists. To set it up again, add --setup-again. Or choose another ID.\n" "$1" "$guest_name"
+                fi ;;
+        esac
+    elif [ "$setup_again" -eq 1 ]; then
+        printf "There is no container '%s' to set up again. Give the ID of one on %s, or leave out --setup-again.\n" "$1" "$this_host"
     elif ! pvesh get /cluster/nextid --vmid "$1" >/dev/null 2>&1; then
         printf "ID '%s' is already in use. Choose another.\n" "$1"
     fi
@@ -413,6 +452,7 @@ ask_ssh_port() {
         tolower($1) == "port" && $2 != 22 && !seen[$2]++ { print $2 "\tThis " host }')
     table_rows 'Port|Used by' "$entries
 Other	-"
+    save_as='ssh-port'
     choose_table "SSH port of the container" 22 "$(row_values)" "$table_head"
     [ "$answer" != other ] || ask "SSH port of the container" 22 check_ssh_port
 }
@@ -652,32 +692,33 @@ settings_set() {
             harden-ssh:Root:*) allow_root=$on ;;
             harden-ssh:Password:*) allow_password=$on ;;
             harden-ssh:SSH:1) ask_ssh_port; ssh_port=$answer ;;
-            harden-ssh:Login:1) ask "Login tries per connection, from 1 to 10. Each key your SSH program offers counts as one" 3 check_tries; max_tries=$answer ;;
+            harden-ssh:Login:1) save_as='login-tries'; ask "Login tries per connection, from 1 to 10. Each key your SSH program offers counts as one" 3 check_tries; max_tries=$answer ;;
             harden-ssh:Block:*) block_forwarding=$on ;;
             harden-ssh:X11:1)
                 # Both can be on. The safe one wins.
                 if [ -z "$block_forwarding" ]; then allow_x11=1; else log "SSH forwarding is blocked, so X11 forwarding stays off."; fi ;;
-            firewall:Extra:1) ask "Ports that other devices can reach, such as 80 for a website. Put commas between them, and /udp behind a UDP one, such as 80,443,51820/udp. Leave empty for none" '' check_open_ports; open_ports=$answer ;;
+            firewall:Extra:1) save_as='open-ports'; ask "Ports that other devices can reach, such as 80 for a website. Put commas between them, and /udp behind a UDP one, such as 80,443,51820/udp. Leave empty for none" '' check_open_ports; open_ports=$answer ;;
             firewall:SSH:) interfaces=' eth0' ;;
             firewall:Forward:*) forward=$on ;;
-            fail2ban:Failed:1) ask "Failed logins before a ban" 3 check_failed_logins; ban_after=$answer ;;
-            fail2ban:Ban:1) ask "Ban time, such as 30m, 1h or 7d" 1h check_duration; ban_time=$answer ;;
+            fail2ban:Failed:1) save_as='failed-logins'; ask "Failed logins before a ban" 3 check_failed_logins; ban_after=$answer ;;
+            fail2ban:Ban:1) save_as='ban-time'; ask "Ban time, such as 30m, 1h or 7d" 1h check_duration; ban_time=$answer ;;
             fail2ban:Host:) never_ban_host='' never_ban_host_on=0 ;;
             fail2ban:Others:1)
                 also=
                 [ -z "$never_ban_host" ] || also='. They come on top of this Proxmox host'
+                save_as='never-ban'
                 ask "Addresses to never ban, separated by spaces$also. Leave empty for none" '' check_addresses; never_ban=$answer ;;
-            tailscale:Subnet:1) ask "Networks to share, separated by commas. Leave empty for none" '' check_routes; routes=$answer ;;
+            tailscale:Subnet:1) save_as=routes; ask "Networks to share, separated by commas. Leave empty for none" '' check_routes; routes=$answer ;;
             tailscale:Exit:*) exit_node=$on ;;
             tailscale:Accept:*) accept_routes=$on ;;
             docker:Docker:*) docker_no_sudo=${on:-0} ;;
-            node:Version:1) ask "Node.js version. lts/* is the newest long-term version" 'lts/*' check_version; node_version=$answer ;;
+            node:Version:1) save_as='node-version'; ask "Node.js version. lts/* is the newest long-term version" 'lts/*' check_version; node_version=$answer ;;
             node:pnpm:*) pnpm=${on:-0} ;;
             node:PM2:*) pm2=$on ;;
             git:Name:) git_name=$profile_name ;;
-            git:Name:1) ask "Name for Git commits" "$profile_name" check_git_name; git_name=$answer ;;
+            git:Name:1) save_as='git-name'; ask "Name for Git commits" "$profile_name" check_git_name; git_name=$answer ;;
             git:Email:) git_email=$profile_email ;;
-            git:Email:1) ask_git_email "Email for Git commits" "$profile_email"; git_email=$answer ;;
+            git:Email:1) save_as='git-email'; ask_git_email "Email for Git commits" "$profile_email"; git_email=$answer ;;
             git:GitHub:*) github_ssh=${on:-0} ;;
             shell-profile:zsh:*) zsh=${on:-0} ;;
             auto-updates:Restart:) no_reboot=1 ;;
@@ -685,9 +726,9 @@ settings_set() {
                 # Both can say edit. A fixed time at night is the safe one, so that wins.
                 case " $3 " in
                     *' Fixed '*) log "The restart has a fixed time, so it does not wait some minutes after the update." ;;
-                    *) ask "Minutes to wait after the update, from 1 to 1440" 20 check_minutes; reboot_after=$answer ;;
+                    *) save_as='reboot-after'; ask "Minutes to wait after the update, from 1 to 1440" 20 check_minutes; reboot_after=$answer ;;
                 esac ;;
-            auto-updates:Fixed:1) ask "Time to restart if an update needs it, as <hour>:<minute>${timezone:+ in '$timezone' time}" 03:45 check_time; reboot_at=$answer ;;
+            auto-updates:Fixed:1) save_as='reboot-at'; ask "Time to restart if an update needs it, as <hour>:<minute>${timezone:+ in '$timezone' time}" 03:45 check_time; reboot_at=$answer ;;
         esac
     done
 }
@@ -718,6 +759,12 @@ ask_settings() {
         settings_debug 'at the start'
         settings_at=$((settings_at + 1))
         table_rows 'Setting|Now|What it does' "${settings_rows%?}"
+        # What gives away power is never saved for the next run: root login, password login and Docker without sudo.
+        case $script in
+            docker) save_as= ;;
+            harden-ssh) save_as='settings-harden-ssh' save_without='Root Password' ;;
+            *) save_as=settings-$script ;;
+        esac
         tick "$settings_title ($settings_at of $settings_count)" "$settings_on" "$table_body" \
             "$settings_check" "$table_head" "$settings_words" "${settings_edits# }"
         settings_set "$script" "$settings_words" "$answer"
@@ -967,6 +1014,7 @@ choose_ubuntu() {
     else
         debug "Default Ubuntu version: the newest one, as Proxmox has no long-term one."
     fi
+    save_as=ubuntu
     choose_table "Ubuntu version of the container" "${newest_lts:-$(printf '%s\n' "$versions" | tail -n 1)}" "$table_body" "$table_head"
 }
 
@@ -1138,13 +1186,14 @@ ask_vlan() {
     else
         debug "Same bridge as before, so the VLANs are not looked up again."
     fi
+    save_as='vlan-use'
     if [ -n "$guests" ]; then ask_yes "Use a VLAN for the container?" y; else ask_yes "Use a VLAN for the container?" n; fi
     if [ "$answer" -eq 0 ]; then
         answer=
         [ -n "$back" ] || log "VLAN of the container: $none_text"
         return 0
     fi
-    answer=other
+    answer=other save_as=vlan
     if [ -n "$guests" ]; then
         table_rows 'VLAN|Used by|State|IP|Type' "$guests
 Other	-	-	-	-"
@@ -1786,9 +1835,9 @@ metadata_rows() {
     done | paste -sd , - | sed 's/,/, /g')"
 }
 
-# Usage: script_link PATH. Prints the file name of a script as a link to it on GitHub, for the note. PATH is the one behind $base_url.
+# Usage: script_link PATH. Prints the file name of a script as a link to it on GitHub, for the note. PATH is the one in scripts/setup.
 script_link() {
-    source_link "$repo/blob/${base_url#*/utils-scripts/}/$1" "${1##*/}"
+    source_link "$repo/blob/main/scripts/setup/$1" "${1##*/}"
 }
 
 # Usage: root_step SCRIPT ARGS... Downloads a setup script inside the container and runs it as root.
@@ -1872,7 +1921,7 @@ restart_container() {
         log "Waiting until container '$id' answers and has network again. This can take up to '2m 0s'."
         wait_t0=$(date +%s)
         # The file is gone after the restart, so this never takes the container from before it for the new one.
-        until ! in_container test -f /var/run/reboot-required >/dev/null 2>&1 && in_container getent hosts raw.githubusercontent.com >/dev/null 2>&1; do
+        until ! in_container test -f /var/run/reboot-required >/dev/null 2>&1 && in_container getent hosts github.com >/dev/null 2>&1; do
             [ $(($(date +%s) - wait_t0)) -lt 120 ] || { restart_failed=1; break; }
             sleep 2
         done
@@ -2000,7 +2049,7 @@ EOF
     [ "$state_off" -eq 0 ] || set -- "$@" --no-state-file
     # The Notes box fits about 68 characters, and one longer line makes the whole note wider than the box.
     # So the address is split too. Its next lines start at the left edge, as a space there would break it.
-    printf 'curl -fsSL %s/\\\n%s/\\\nproxmox/ubuntu-container.sh | sh -s --' \
+    printf 'curl -fsSL %s/\\\n%s/\\\nubuntu-container.sh | sh -s --' \
         "${base_url%%/febkosq8/*}" "febkosq8/${base_url#*/febkosq8/}"
     # An option goes on a new line when the line has 40 characters or more. The first option always does.
     note_width=40
@@ -2269,18 +2318,6 @@ ask_user() {
     block_end
 }
 
-# Usage: on_terminal COMMAND... Runs a command that the user works with. It gets the terminal itself, so what it prints and what
-# the user types is not in the state file.
-on_terminal() {
-    was_copying=$state_copying
-    state_stop
-    line_before=
-    "$@"
-    on_code=$?
-    [ "$was_copying" -eq 0 ] || state_resume
-    return "$on_code"
-}
-
 # Usage: item_text ITEM.
 item_text() {
     case $1 in
@@ -2495,65 +2532,10 @@ cleanup() {
     fi
 }
 
-# Says if the newest test run of the main branch on GitHub passed. Only a failed one asks if the setup goes on. $tests_shown is the
-# text for the summary, or empty when the tests passed. GitHub can still give out an older copy of a script for some minutes, so
-# this is about the newest commit and not about this copy.
-tests_check() {
-    tests_dir=$(mktemp -d)
-    : >"$tests_dir/answer"
-    set -- curl -q -s -g --proto '=https' --connect-timeout 3 --max-time 5 --max-filesize 131072 -o "$tests_dir/answer" -w '%{http_code}' \
-        "https://api.github.com/repos/${repo#https://github.com/}/actions/runs?branch=main&event=push&per_page=1"
-    show_read "$@"
-    busy_start 'Looking at the newest test run on GitHub...'
-    code=$(ulimit -f 256; "$@" 2>/dev/null) || code="curl error $?"
-    busy_stop
-    # profile_field reads $profile, and takes the last field with a name. The fields of the run itself come before those of its actor.
-    tests_answer=$(LC_ALL=C tr -d '\000-\037\177' <"$tests_dir/answer")
-    rm -rf "$tests_dir"
-    profile=${tests_answer%%'"node_id"'*}
-    tests_run=$(profile_field id)
-    profile=${tests_answer%%'"actor"'*}
-    tests_commit=$(profile_field head_sha)
-    # Only these words count, and only a commit and a number that look right, as the answer is text from outside.
-    case $code:$(profile_field status):$(profile_field conclusion) in
-        200:completed:success) tests_result=passed ;;
-        200:completed:failure|200:completed:timed_out|200:completed:startup_failure) tests_result=failed ;;
-        200:completed:cancelled) tests_result='were cancelled' ;;
-        200:queued:*|200:in_progress:*|200:waiting:*|200:pending:*|200:requested:*) tests_result=running ;;
-        *) tests_result=unknown ;;
-    esac
-    case $tests_run in ''|*[!0-9]*) tests_result=unknown ;; esac
-    case $tests_commit in *[!0-9a-f]*) tests_result=unknown ;; esac
-    [ "${#tests_commit}" -eq 40 ] || tests_result=unknown
-    if [ "$tests_result" = unknown ]; then
-        debug "GitHub answered with '$code', and the answer has no test run that can be used."
-        log "It is not known if the newest commit on main passed its tests, as GitHub gave no usable answer."
-        tests_shown='not known'
-        return 0
-    fi
-    tests_commit=$(printf '%.7s' "$tests_commit")
-    debug "GitHub answered with '$code'. Test run '$tests_run' of commit '$tests_commit' counts as '$tests_result'."
-    tests_url="$repo/actions/runs/$tests_run"
-    case $tests_result in
-        passed) tests_shown=''; success "The tests passed for the newest commit on main, '$tests_commit'."; return 0 ;;
-        running) tests_shown="still running for commit '$tests_commit'"; warn "The tests are still running for the newest commit on main, '$tests_commit'."; return 0 ;;
-    esac
-    tests_shown="${tests_result#were } for commit '$tests_commit'"
-    warn "The tests ${tests_result} for the newest commit on main, '$tests_commit'. Details: $tests_url"
-    if [ "$ignore_tests" -eq 1 ]; then
-        log "The setup goes on because of --ignore-failed-tests."
-    elif can_ask; then
-        ask_yes "Continue anyway, although the tests $tests_result for commit '$tests_commit'?" n
-        [ "$answer" -eq 1 ] || { state_no=1; exit 1; }
-    else
-        fail "The tests $tests_result for the newest commit on main, '$tests_commit'. Nothing was created. To go on anyway, add --ignore-failed-tests."
-    fi
-}
-
 main() {
     load_shared common.sh questions.sh keys.sh gpg.sh
     start_masked "$@"
-    defaults=0 ignore_tests=0
+    defaults=0
     id='' hostname='' ubuntu='' template_storage='' storage='' disk='' cores='' memory='' swap=''
     bridge='' vlan='' mac_address='' ip='' gateway='' privileged='' onboot=''
     user='' key_file='' file_keys='' github_user='' add_github=0 github='' github_keys='' url_from='' url='' url_keys='' add_febkosq8_ssh_keys='' private_keys='' passwordless='' timezone='' ssh_port='' allow_root='' allow_password='' skip=''
@@ -2562,7 +2544,13 @@ main() {
     git_flag='' node_flag=''
     max_tries='' block_forwarding='' allow_x11='' open_ports='' interfaces='' forward='' ban_after='' ban_time='' never_ban=''
     routes='' exit_node='' accept_routes='' reboot_at='' reboot_after='' no_reboot='' never_ban_host='' never_ban_host_on=1 turned_off=''
+    # The given options that make no sense for a container that is already there.
+    new_only='' setup_again=0 again=0
     while [ $# -gt 0 ]; do
+        case $1 in
+            --id|--user|--setup-again|--defaults|--verbose|--state-dir|--no-state-file) ;;
+            *) case ", $new_only," in *", $1,"*) ;; *) new_only="$new_only${new_only:+, }$1" ;; esac ;;
+        esac
         case $1 in
             --id|--hostname|--ubuntu|--template-storage|--storage|--disk|--cores|--memory|--swap|--bridge|--vlan|--mac-address|--ip|--gateway|--dns|--github-user|--add-file-public-ssh-keys|--add-url-public-ssh-keys|--add-private-ssh-key|--user|--timezone|--ssh-port|--skip|--ssh-max-login-tries|--firewall-allow-ports|--firewall-interface|--fail2ban-never-ban|--fail2ban-ban-after-failed-logins|--fail2ban-ban-duration|--tailscale-routes|--auto-updates-reboot-at|--auto-updates-reboot-after|--node-version|--git-name|--git-email|--git-add-private-gpg-key)
                 [ $# -ge 2 ] || fail "$1 needs a value."
@@ -2634,7 +2622,7 @@ main() {
             --zsh) zsh=1; shift ;;
             --no-passwordless-sudo|--no-docker-without-sudo|--no-pnpm|--no-zsh|--no-git|--no-git-use-github-ssh) turned_off="$turned_off $1"; shift ;;
             --no-fail2ban-never-ban-host) never_ban_host_on=0; shift ;;
-            --ignore-failed-tests) ignore_tests=1; shift ;;
+            --setup-again) setup_again=1; shift ;;
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
@@ -2646,8 +2634,12 @@ main() {
         esac
     done
 
-    state_left='Nothing was created.'
-    stage_count=7 step_begun='' stage_number=0 stage_name='' stage_table='' status_pid='' state_hook=run_ended
+    state_left='Nothing was created.' stage_count=7 existing=0
+    # An ID that is taken needs no templates, storages or bridges, and a problem with those must not stop the run.
+    if [ "$setup_again" -eq 1 ] || guest_find "$id"; then
+        state_left='Nothing was changed.' stage_count=2 existing=1
+    fi
+    step_begun='' stage_number=0 stage_name='' stage_table='' status_pid='' state_hook=run_ended
     stage_start Checks
     machine_start
     machine_root "on the Proxmox host"
@@ -2664,7 +2656,7 @@ main() {
         fi
     fi
     # The other checks need these tools.
-    if [ "$machine_ok" -eq 1 ]; then
+    if [ "$machine_ok" -eq 1 ] && [ "$existing" -eq 0 ]; then
         machine_check "which Ubuntu templates does Proxmox have"
         show_command pveam update
         busy_start 'Updating the list of templates...'
@@ -2717,7 +2709,17 @@ main() {
         fi
     fi
     machine_end
-    tests_check
+    if [ "$existing" -eq 1 ]; then
+        [ -n "$id" ] || can_ask || fail "--setup-again needs the ID of the container. The option is --id <containerId>."
+        check_given check_id "$id"
+        [ -n "$id" ] || { ask "Container ID" '' check_id; id=$answer; }
+        again_ask
+        [ "$again" -eq 1 ] || { state_no=1; exit 1; }
+        set_up_again
+        return 0
+    fi
+    # The ID of --id was free before the checks above. check_id takes a container that is there, so it would not stop this.
+    ! guest_find "$id" || fail "ID '$id' was taken in the meantime. Nothing was created."
 
     # A long-term version has an even year and .04.
     lts_versions=$(printf '%s\n' "$versions" | awk -F. '$1 % 2 == 0 && $2 == "04"')
@@ -2803,21 +2805,117 @@ main() {
     stage_start Questions
     can_ask || log "There is nothing to ask in this run."
     back_hook=gpg_drop
+    save_read
     # After going back, the questions start again with these as they are now, so that nothing of a dropped answer stays. Every
     # variable that ask_questions changes and that has a value before it must be here.
-    back_run ask_questions 'id hostname ubuntu template_storage storage disk cores memory swap bridge vlan mac_address ip gateway privileged onboot
+    back_run ask_questions 'id again hostname ubuntu template_storage storage disk cores memory swap bridge vlan mac_address ip gateway privileged onboot
         github_user profile_name profile_email github_email user_default user skip git tailscale docker node cloudflared vscode_tunnel
         key_file github github_keys url url_keys add_febkosq8_ssh_keys private_keys gpg_file gpg_id gpg_name passwordless timezone
         never_ban_host never_ban_host_on never_ban ssh_port allow_root allow_password max_tries block_forwarding allow_x11
         open_ports interfaces forward ban_after ban_time routes exit_node accept_routes docker_no_sudo node_version pnpm pm2
         git_name git_email github_ssh zsh no_reboot reboot_after reboot_at'
-    create_container
+    if [ "$again" -eq 1 ]; then set_up_again; else create_container; fi
+}
+
+# Asks if the container that has the ID $id already is set up again. Sets $again to 1 for yes.
+again_ask() {
+    guest_find "$id" && [ "$guest_is" = container ] || fail "Container '$id' is no longer on $this_host. Nothing was changed."
+    if [ "$setup_again" -eq 1 ]; then
+        again=1
+        log "Container '$id' ('$guest_name') already exists. It is set up again because of --setup-again."
+    else
+        ask_yes "Container '$id' ('$guest_name') already exists. Set it up again?" n
+        again=$answer
+    fi
+}
+
+# What the shell in the container does to set it up again: URL ARGS... Unlike $step_run it sets no FEBKOSQ8_STEP, as people can be
+# logged in to this container, and then the warnings of the scripts matter.
+# shellcheck disable=SC2016 # The container's shell expands these.
+again_run='f=$(mktemp) || exit 1
+curl -fsSL "$1" -o "$f" || { rm -f "$f"; echo "Could not download $1" >&2; exit 1; }
+trap : INT; shift; sh "$f" "$@"; rc=$?; rm -f "$f"; exit $rc'
+
+# Usage: again_exec COMMAND... The same as in_container, but the command keeps the terminal, so it can ask questions.
+again_exec() {
+    (umask 022 && pct exec "$id" -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 "$@")
+}
+
+# Runs sync-machine.sh inside the container $id, which was there before this run. Never put anything here that changes the container
+# itself, and never call create_container or its exit trap for it, as that offers to remove the container.
+set_up_again() {
+    state_left='Nothing was changed.' stage_count=$((stage_number + 1))
+    stage_start 'Set up again'
+    todo_path
+    show_read pct status "$id"
+    again_state=$(pct status "$id" 2>/dev/null </dev/null) || :
+    again_state=${again_state#status: }
+    log "Container '$id' ('$guest_name'): system '${guest_system:-unknown}', state '${again_state:-unknown}'."
+    case $again_state in
+        running) ;;
+        stopped)
+            if ! can_ask; then
+                state_flush
+                block_start "$color_yellow" "Run this on $this_host to start container '$id' first"
+                block_command "${todo_sudo}pct start $id"
+                printf '%s\n' "The container is stopped, and this run cannot ask if it may start it. After that, run this script again."
+                block_end
+                fail "Container '$id' ('$guest_name') is stopped. $state_left"
+            fi
+            ask_yes "Container '$id' ('$guest_name') is stopped. Start it now?" n
+            [ "$answer" -eq 1 ] || { state_no=1; exit 1; }
+            state_left="Container '$id' was started. Nothing else was changed."
+            run pct start "$id" </dev/null || fail "Container '$id' did not start."
+            log "Waiting until container '$id' answers and has network. This can take up to '2m 0s'."
+            wait_t0=$(date +%s)
+            until in_container getent hosts github.com >/dev/null 2>&1; do
+                [ $(($(date +%s) - wait_t0)) -lt 120 ] || fail "Container '$id' has no working network or DNS. $state_left"
+                sleep 2
+            done ;;
+        *) fail "Could not read if container '$id' runs. $state_left" ;;
+    esac
+    in_container sh -c 'command -v curl' >/dev/null 2>&1 ||
+        fail "Container '$id' has no curl, or does not answer. Install curl in it, then run this script again. $state_left"
+    [ ! -e "$todo_file" ] || log "The to-do script '$todo_file' belongs to the first setup of the container. This run does not use or change it."
+
+    set --
+    [ -z "$user" ] || set -- "$@" --user "$user"
+    [ "$defaults" -eq 0 ] || set -- "$@" --defaults
+    [ "$verbose" -eq 0 ] || set -- "$@" --verbose
+    [ -z "$state_given_dir" ] || set -- "$@" --state-dir "$state_given_dir"
+    [ "$state_off" -eq 0 ] || set -- "$@" --no-state-file
+    log "Connecting to container '$id' ('$guest_name')."
+    show_step root sync-machine.sh "$@"
+    state_left="Container '$id' keeps what was done in it so far."
+    status_stop
+    again_code=0
+    if can_ask; then
+        debug "The script in the container has the terminal, so its output is only in its own state file."
+        on_terminal again_exec sh -c "$again_run" sh "$base_url/sync-machine.sh" "$@" || again_code=$?
+    else
+        in_container sh -c "$again_run" sh "$base_url/sync-machine.sh" "$@" || again_code=$?
+    fi
+    log "Back on $this_host."
+    if [ "$again_code" -ne 0 ]; then
+        # state_end has its own words for a run that was stopped.
+        case $again_code in
+            129|130|131|143) ;;
+            *) error "The setup in container '$id' ('$guest_name') ended with exit code '$again_code'. The lines above say why." ;;
+        esac
+        exit "$again_code"
+    fi
+    stage_end
+    success "Container '$id' ('$guest_name') is set up again."
 }
 
 # Asks for all that no option gave, shows the summary and asks if it is right. back_run runs it again after a $, so it then
 # returns before it does slow work or prints something itself.
 ask_questions() {
-    # Container questions.
+    [ -z "$save_lines" ] || save_offer
+    [ -z "$back" ] || return 0
+
+    # Container questions. The ones without a save_as are not saved for the next run: those that fit only this container, that give
+    # away power, or that are about keys.
     if [ -z "$id" ] && [ -z "${next_id+set}" ]; then
         busy_start 'Looking for a free container ID...'
         # When it fails, it runs again to show why. An error would be drawn into the spinner.
@@ -2826,7 +2924,16 @@ ask_questions() {
         show_read pvesh get /cluster/nextid
         debug "Next free container ID of Proxmox, the default: $(quoted "$next_id")."
     fi
-    given "Container ID" --id "$id" || { ask "Container ID" "$next_id" check_id; id=$answer; }
+    while ! given "Container ID" --id "$id"; do
+        ask "Container ID" "$next_id" check_id
+        [ -z "$back" ] || return 0
+        id=$answer
+        guest_find "$id" || break
+        # After a no, the ID is asked again.
+        again_ask
+        [ "$back$again" = 0 ] || return 0
+        id=
+    done
     given "Host name" --hostname "$hostname" || { ask "Host name" "$default_hostname" check_hostname; hostname=$answer; }
     if [ -z "$ubuntu" ] || [ -z "$template_storage" ] && [ -z "${downloaded+set}" ]; then
         busy_start 'Looking for downloaded templates...'
@@ -2844,6 +2951,7 @@ ask_questions() {
         debug "Template '$(template_of "$ubuntu")' is on these storages: $(quoted "$value")."
         debug "Default storage for the template: '$template_storage'. 'local' goes first, then the first of the list."
         if [ -z "$value" ]; then
+            save_as='template-storage'
             choose_storage "Storage to download the Ubuntu template to" "$template_storage" "$template_rows"; template_storage=$answer
         elif can_ask; then
             log "The template is already downloaded on '$template_storage'."
@@ -2852,16 +2960,18 @@ ask_questions() {
     given "Storage for the disk" --storage "$storage" || {
         value=$(most_free "$disk_rows")
         debug "Default storage for the disk: '$value'. It has the most free space, or it is 'local-lvm' or the first of equal ones."
+        save_as=storage
         choose_storage "Storage for the disk of the container" "$value" "$disk_rows"; storage=$answer
     }
-    given "Disk size in GB" --disk "$disk" || { ask "Disk size in GB" 15 check_disk; disk=$answer; }
-    given "CPU cores" --cores "$cores" || { ask "CPU cores" 2 check_cores; cores=$answer; }
-    given "Memory in MB" --memory "$memory" || { ask_size "Memory of the container in MB" 2048 check_memory; memory=$answer; }
-    given "Swap in MB" --swap "$swap" || { ask_size "Swap of the container in MB. 0 for none" 1024 check_swap; swap=$answer; }
+    given "Disk size in GB" --disk "$disk" || { save_as=disk; ask "Disk size in GB" 15 check_disk; disk=$answer; }
+    given "CPU cores" --cores "$cores" || { save_as=cores; ask "CPU cores" 2 check_cores; cores=$answer; }
+    given "Memory in MB" --memory "$memory" || { save_as=memory; ask_size "Memory of the container in MB" 2048 check_memory; memory=$answer; }
+    given "Swap in MB" --swap "$swap" || { save_as=swap; ask_size "Swap of the container in MB. 0 for none" 1024 check_swap; swap=$answer; }
     given "Network bridge" --bridge "$bridge" || {
         busy_start 'Looking at the network bridges...'; table_rows 'Bridge|Address|Used by' "$(bridge_rows)"; busy_stop
         value=$(pick_default "$bridges" vmbr0)
         debug "Default bridge: '$value'. 'vmbr0' goes first, then the first of the list."
+        save_as=bridge
         choose_table "Network bridge that connects the container" "$value" "$table_body" "$table_head"; bridge=$answer
     }
     given "VLAN" --vlan "$vlan" || { ask_vlan; vlan=$answer; }
@@ -2875,7 +2985,7 @@ ask_questions() {
         [ -n "$back" ] || gateway_warn
     fi
     given "Privileged container" --privileged "${privileged:+yes}" || { ask_yes "Make the container privileged? Root inside is then root on this host" n; privileged=$answer; }
-    given "Start when Proxmox starts" "$(flag_of start-on-boot "$onboot")" "$(yes_no "$onboot")" || { ask_yes "Start the container when Proxmox starts?" y; onboot=$answer; }
+    given "Start when Proxmox starts" "$(flag_of start-on-boot "$onboot")" "$(yes_no "$onboot")" || { save_as='start-on-boot'; ask_yes "Start the container when Proxmox starts?" y; onboot=$answer; }
     [ -z "$back" ] || return 0
 
     # Setup questions. The scripts to run come before the SSH keys and the settings, which depend on them.
@@ -2902,7 +3012,7 @@ ask_questions() {
     else
         debug "No GitHub name is looked for, as nobody can be asked if it is right."
     fi
-    given "User" --user "$user" || { ask "User to create inside the container" "$user_default" check_new_user; user=$answer; }
+    given "User" --user "$user" || { save_as=user; ask "User to create inside the container" "$user_default" check_new_user; user=$answer; }
     [ -z "$back" ] || return 0
     git_given=$git picks_offered='' picks_on='' entries=''
     for step in $skippable git tailscale docker node cloudflared vscode-tunnel; do
@@ -2938,6 +3048,7 @@ ask_questions() {
     done
     if [ -n "$entries" ]; then
         table_rows 'Script|What it does' "${entries%?}"
+        save_as=scripts
         tick "Scripts to run. Their settings come later" "${picks_on# }" "$table_body" check_picks "$table_head"
         [ -z "$back" ] || return 0
         set_picks "$answer"
@@ -3022,7 +3133,7 @@ ask_questions() {
     [ -z "$gpg_id" ] || warn "Anyone with root in the container gets the file of GPG key '$gpg_id'.$(if [ "$gpg_password" = yes ]; then echo ' Its password still protects it.'; else echo ' It has no password, so they can sign as you.'; fi)"
     # On by default, as the owner of this repository chose for these containers. create-user.sh by itself keeps it off.
     given "Sudo without a password" "$(flag_of passwordless-sudo "$passwordless")" "$(yes_no "$passwordless")" || { ask_yes "Let '$user' use sudo without a password?" y; passwordless=$answer; }
-    given "Time zone" --timezone "$timezone" || { ask "Time zone" "$host_timezone" check_timezone; timezone=$answer; }
+    given "Time zone" --timezone "$timezone" || { save_as=timezone; ask "Time zone" "$host_timezone" check_timezone; timezone=$answer; }
     [ -z "$back" ] || return 0
 
     # The GitHub account fills in what no option gave.
@@ -3109,11 +3220,12 @@ ask_questions() {
     given_rows summary_row
     summary_row 'Skipped steps' "$(note_list "$skip")"
     summary_row Extras "$(note_list "$extras")"
-    [ -z "$tests_shown" ] || summary_row 'Script tests' "$tests_shown"
     line_before='' file_gap=''
     if can_ask; then
         ask_yes "Create the container?" y
-        [ -n "$back" ] || [ "$answer" -eq 1 ] || { state_no=1; exit 1; }
+        [ -z "$back" ] || return 0
+        [ "$answer" -eq 1 ] || { state_no=1; exit 1; }
+        save_write
     fi
 }
 
@@ -3165,6 +3277,8 @@ create_container() {
         debug "Public SSH keys for root of the container, each one once: '$(grep -c . "$work_dir/keys")'. The user gets the same ones."
         set -- "$@" --ssh-public-keys "$work_dir/keys"
     fi
+    # The questions and the download take time. $unfinished is still 0, so this stop does not offer to remove the container.
+    ! guest_find "$id" || fail "ID '$id' was taken in the meantime. Nothing was created."
     # Stopped at this point, Proxmox can have made the container already, or a part of it.
     state_left="Container '$id' may be there already. To check, run on $this_host: pct config $id"
     # With a umask of 077, Proxmox makes the container's /etc unreadable to its network service.
@@ -3187,8 +3301,8 @@ create_container() {
     stage_step network
     tries=0
     network_t0=$(date +%s)
-    debug "Waiting until the container can look up 'raw.githubusercontent.com', for up to '60' tries or '2m 0s'."
-    until in_container getent hosts raw.githubusercontent.com >/dev/null 2>&1; do
+    debug "Waiting until the container can look up 'github.com', for up to '60' tries or '2m 0s'."
+    until in_container getent hosts github.com >/dev/null 2>&1; do
         tries=$((tries + 1))
         [ "$tries" -ne 1 ] || debug "The first try got no answer. It is tried again every 2 seconds."
         # A lookup that gets no answer can take many seconds itself, so the time counts too.

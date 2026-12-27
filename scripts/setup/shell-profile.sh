@@ -1,17 +1,17 @@
 #!/bin/sh
 # Adds Febkosq8's shell settings to a marked block in the current user's .bashrc, and to .zshrc when asked.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shell-profile.sh | sh -s -- [--zsh] [--default-zsh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/shell-profile.sh | sh -s -- [--zsh] [--default-zsh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.3'
+version='1.6.0'
 title='Shell profile setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Adds Febkosq8'\''s shell settings to a marked block in the current user'\''s .bashrc, and to .zshrc when asked.'
 usage='shell-profile.sh [--zsh] [--default-zsh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
-files_url='https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup'
+files_url='https://github.com/febkosq8/utils-scripts/releases/latest/download'
 
 # The name in the log lines and of the state file.
 state_script='shell-profile'
@@ -60,8 +60,8 @@ load_shared() {
     for load_name in "$@"; do
         load_at=$((load_at + 1))
         # The script itself can come in through stdin, so curl must not read that.
-        load_error=$(curl -q -fsS --proto '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
-            "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shared/$load_name" 2>&1 </dev/null) ||
+        load_error=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
+            "https://github.com/febkosq8/utils-scripts/releases/latest/download/$load_name" 2>&1 </dev/null) ||
             load_fail "$(printf '%s\n' "${load_error:-curl failed.}" | head -n 1)"
         [ "$(tail -n 1 "$load_dir/$load_name" 2>/dev/null)" = "# <--Febkosq8 $load_name - end-->" ] ||
             load_fail "the file is not complete."
@@ -76,6 +76,43 @@ load_shared() {
     load_say SUCCESS "Loaded '$#' file$load_s in '$(took "$load_t0")'."
 }
 # <--Febkosq8 loader - end-->
+
+# Usage: has_block FILE NAME.
+has_block() {
+    grep -Fxqs -e "# <--Febkosq8 $2 - start-->" "$1"
+}
+
+# Usage: update_profile FILE SETTINGS NAME. The same as update_block, but node and pnpm keep working when only the old block loaded them.
+update_profile() {
+    # The part of FILE between the two lines of the old block, without comments.
+    node_lines=$(awk -v begin="# <--Febkosq8 $3 - start-->" -v end="# <--Febkosq8 $3 - end-->" '
+        $0 == begin { inside = 1 }
+        $0 == end { inside = 0 }
+        inside && !/^[ \t]*#/ && /nvm\.sh|PNPM_HOME/' "$1" 2>/dev/null) || :
+    update_block "$1" "$2" "$3"
+    if has_block "$1" node; then
+        debug "'$1' has the node block already."
+        return 0
+    elif [ -n "$node_lines" ]; then
+        log "The old '$3' block loaded nvm or pnpm, so '$1' gets the node block of node.sh for that."
+    elif [ "$3" = .zshrc ] && has_block "$HOME/.bashrc" node; then
+        log "Bash loads nvm and pnpm with the node block, so '$1' gets it too."
+    else
+        debug "The old '$3' block in '$1' loaded no nvm or pnpm, so there is no node block to add."
+        return 0
+    fi
+    node_block >"$work_dir/node-block"
+    update_block "$1" "$work_dir/node-block" node
+    # The node block only knows the usual folders.
+    pnpm_home=$HOME/.local/share/pnpm
+    case $node_lines in
+        *nvm.sh*) [ -s "$HOME/.nvm/nvm.sh" ] || warn "nvm is not in '$HOME/.nvm', so a new terminal may not find it. Your old lines are in '$block_backup'." ;;
+    esac
+    case $node_lines in
+        *PNPM_HOME*) [ ! -e "$pnpm_home/pnpm" ] || [ -e "$pnpm_home/bin/pnpm" ] ||
+            warn "pnpm is not in '$pnpm_home/bin', so a new terminal may not find it. Your old lines are in '$block_backup'." ;;
+    esac
+}
 
 main() {
     load_shared common.sh questions.sh
@@ -102,10 +139,10 @@ main() {
     if [ -z "$zsh" ]; then
         # After an earlier run with zsh, a no would leave its old settings in place.
         zsh_now=n
-        ! can_ask || ! grep -qs '^# <--Febkosq8 \.zshrc - start-->' "$HOME/.zshrc" || zsh_now=y
-        if [ "$zsh_now" = y ]; then
+        if has_block "$HOME/.zshrc" .zshrc; then
+            zsh_now=y
             debug "'$HOME/.zshrc' has the block of an earlier run, so yes is the default."
-        elif can_ask; then
+        else
             debug "'$HOME/.zshrc' has no block of an earlier run, so no is the default."
         fi
         ask_yes "Also set up zsh? It is a shell like Bash that suggests commands as you type" "$zsh_now"
@@ -140,12 +177,13 @@ main() {
         # RHEL-like systems only have the two plugins in EPEL. The zsh settings also work without them.
         if ! install_packages zsh zsh-autosuggestions zsh-syntax-highlighting; then
             warn "Could not install zsh with its plugins. Trying zsh alone."
-            install_packages zsh
+            # Without sudo, a zsh that is there already still gets its settings.
+            install_packages zsh || { command -v zsh >/dev/null 2>&1 && warn "Could not install or update zsh. The one that is here stays."; }
         fi
     fi
 
-    update_block "$HOME/.bashrc" "$work_dir/bashrc.bash" .bashrc
-    [ "$zsh" -eq 0 ] || update_block "$HOME/.zshrc" "$work_dir/zshrc.zsh" .zshrc
+    update_profile "$HOME/.bashrc" "$work_dir/bashrc.bash" .bashrc
+    [ "$zsh" -eq 0 ] || update_profile "$HOME/.zshrc" "$work_dir/zshrc.zsh" .zshrc
 
     if [ "$default_zsh" -eq 1 ]; then
         run sudo usermod -s "$(command -v zsh)" "$(id -un)"

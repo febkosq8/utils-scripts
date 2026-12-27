@@ -1,11 +1,13 @@
 # Adds Febkosq8's public SSH keys to the current user's authorized_keys without duplicates.
-# Usage: irm 'https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.ps1' | iex
+# Usage: irm 'https://github.com/febkosq8/utils-scripts/releases/latest/download/add-keys.ps1' | iex
 [CmdletBinding()]
 param()
 
 $ErrorActionPreference = 'Stop'
 
-$keysUrl = 'https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/ssh-keys.pub'
+$keysUrl = 'https://github.com/febkosq8/utils-scripts/releases/latest/download/ssh-keys.pub'
+# The start and end lines of the block have this address in them. It must stay as it is, or a rerun does not find an older block.
+$markerUrl = 'https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/ssh-keys.pub'
 $sshDirectory = Join-Path $HOME '.ssh'
 $authorizedKeysPath = Join-Path $sshDirectory 'authorized_keys'
 $downloadPath = [System.IO.Path]::GetTempFileName()
@@ -38,9 +40,9 @@ try {
     }
 
     $beginMarkerPrefix = '# <-- BEGIN '
-    $beginMarkerSuffix = " keys from $keysUrl -->"
+    $beginMarkerSuffix = " keys from $markerUrl -->"
     $beginMarker = "$beginMarkerPrefix$($keysToAdd.Count)$beginMarkerSuffix"
-    $endMarkerPrefix = "# <-- END keys from $keysUrl | Last sync: "
+    $endMarkerPrefix = "# <-- END keys from $markerUrl | Last sync: "
 
     $remainingLines = [System.Collections.Generic.List[string]]::new()
     $managedLines = [System.Collections.Generic.List[string]]::new()

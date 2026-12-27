@@ -19,8 +19,9 @@ This repository is a public collection of utilities and scripts for setup, maint
 - Keep platform variants, shared files, and documentation together in the category folder; use the same task-oriented basename with platform-specific extensions when possible.
 - Use clear, descriptive filenames.
 - Include a brief purpose and usage section in script comments or nearby documentation.
-- Document downloading and running the current script from the repository's `main` branch as the default and only invocation; do not add local-checkout invocation instructions unless explicitly requested.
-- Use raw GitHub URLs that point to this repository's `main` branch for scripts and their public companion files.
+- Document downloading and running the script from the latest release as the default and only invocation; do not add local-checkout invocation instructions unless explicitly requested.
+- Download scripts and their public companion files from `https://github.com/febkosq8/utils-scripts/releases/latest/download/<fileName>`, never from `main`. That address redirects, so `curl` needs `-L`, and `--proto-redir '=https'` where it has `--proto '=https'`.
+- `.github/workflows/release.yml` makes a release each time the tests pass for a push to `main`. It attaches every file under `scripts/`, except `README.md` and `options.json`. A release has no folders, so give each file a name that no other file under `scripts/` has, with only letters, digits, dots, `-` and `_`.
 - Validate arguments and fail with useful errors.
 - Avoid unrelated changes and side effects outside the script's stated purpose.
 - Clean up temporary files created during execution.
@@ -31,13 +32,15 @@ This repository is a public collection of utilities and scripts for setup, maint
 - A script in `scripts/setup/` works on `apt`, `dnf` and `pacman` systems, or says in its machine checks why it cannot. Use only packages from a source the system trusts, and call `enable_epel` before you install a package that RHEL-like systems only have in EPEL.
 - `awk` code must run in `mawk`, `gawk` and the `awk` of macOS. Never name a variable after a `gawk` keyword, such as `include`, `load`, `func` or `namespace`.
 - Each script has the same loader block. `main` starts with `load_shared` and the files it needs, in that order. Change the block in all scripts at once.
-- The loader downloads from `main`, never from a local folder. Keep the last line of a shared file as it is, because the loader checks it.
+- A new script in `scripts/setup/` is also a step of `sync-machine.sh`: add its name to `all_steps` in the place where it must run, and to `user_steps` when it must run without root. Add its check to `look_around`, in the same order. The check only looks for a mark or a command, never for a setting. Then add it to `--steps` in `options.json`. Its `usage` must have `[--defaults]` exactly when it takes that, as `sync-machine.sh` reads it there.
+- The loader downloads from the latest release, never from a local folder. Keep the last line of a shared file as it is, because the loader checks it.
 - Raise `# Version:` in a shared file when you change it, and `version` in a script when you change that.
 - A function in a shared file replaces one with the same name in a script, so do not reuse a name. Only `say_as` is there twice on purpose, as `common.sh` adds the colors.
 - Print a color only with the `$color_...` values of `common.sh`. They are empty without a terminal, and their codes never reach the state file.
 - An option that turns off what is on by default has the name of the option that turns it on, with `--no-` in front. Both together are an error.
 - State files go in the home folder of the user who ran the script, also with `sudo`. Root never writes, links or deletes there itself, as a planted link could hit any file: use `state_as`. For any other file in a user's home folder, use `user_write` or `runuser`.
-- `proxmox/ubuntu-container.sh` never waits for a person after the user confirms. Something only the user can do goes in its to-do script with `todo_add`, which root runs, so it stays in a folder that only root can change and holds no secret. That script has `common.sh` inside, so it works offline.
+- To save an answer for the next run, set `save_as=<name>` right before the question. Never do that for root or password login, sudo without a password, Docker without sudo, a key or its source, or a question that asks if the script may go on. For such a row in a `tick` table, use `save_without`. Do not change a name later, as old files have it.
+- `proxmox/ubuntu-container.sh` never waits for a person after the user confirms. The exception is an existing container: `sync-machine.sh` runs inside it on the terminal and asks its own questions. Something only the user can do goes in its to-do script with `todo_add`, which root runs, so it stays in a folder that only root can change and holds no secret. That script has `common.sh` inside, so it works offline.
 - What the user must do on Proxmox goes in a block of its own with `block_start`, `block_command` and `block_end`, never only in a log line: first the command, then what it does. Name the machine with `$this_host`.
 - Put an empty line between two parts of the output with `gap`, never with `printf '\n'`, so there are never two in a row. After text that is printed without `say`, first set `line_before='' file_gap=''`.
 - Show an error with `error`, or with `fail` when the script must stop, never with `say ERROR`: errors take another way to the state file, and these two keep the lines in order. Never call them, or `gap`, in `$()`, in a pipe or with the output sent elsewhere.
@@ -75,6 +78,7 @@ Each script folder has an `options.json` that follows `options.schema.json` at t
 - List every script in the folder and every option its argument parser accepts, except `-h`/`--help`.
 - Update it in the same change whenever a script's options, defaults, run command or README wording change.
 - Keep `baseCommand` and `commandTemplate` the same as the README's run command; `{args}` is where the chosen options go.
+- Keep `url` on `raw.githubusercontent.com` and `main`. The builder only opens it for reading, and a release address would save the file instead of showing it.
 - When an option belongs to another one, give it `requires`, also when the script turns the other one on by itself. When a choice such as a skipped step makes options useless, list them in its `disables`. The builder then turns those fields off, with a tag that says what they need.
 - When an option is required only if nothing else gives its value, list those other flags in its `requiredWithout`.
 - When a script needs at least one of several options, add them to its `needsOneOf`. When one choice needs another option, use `choiceRequires`, and `mustInclude` for a choice that must always be there.

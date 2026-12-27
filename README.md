@@ -31,13 +31,16 @@ Go to **[utils-scripts.febkosq8.me](https://utils-scripts.febkosq8.me)**, pick a
 | Task | Platforms | Description |
 | --- | --- | --- |
 | [Linux setup](./scripts/setup/README.md) | Linux | Sets up a Linux system step by step: updates, user, SSH, firewall, shell, and developer tools. Works with `apt`, `dnf` and `pacman`. |
-| [Proxmox setup](./scripts/setup/proxmox/README.md) | Proxmox | Creates an Ubuntu container and runs the Linux setup inside it. |
+| [Machine sync](./scripts/setup/README.md#machine-sync) | Linux | Sets a machine up again: finds what is set up and runs the newest version of each setup script you tick. Works with `apt`, `dnf` and `pacman`. |
+| [Proxmox setup](./scripts/setup/proxmox/README.md) | Proxmox | Creates an Ubuntu container and runs the Linux setup inside it, or sets up an existing one again. |
 
 ## Using a script
 
-Use its documented command, or one from the [utils-scripts builder](https://utils-scripts.febkosq8.me), to download and run the current version from the repository's `main` branch. Each script's index entry links to its usage instructions.
+Use its documented command, or one from the [utils-scripts builder](https://utils-scripts.febkosq8.me), to download and run the script from the [latest release](https://github.com/febkosq8/utils-scripts/releases/latest). Each script's index entry links to its usage instructions.
 
-The setup scripts share code in [`scripts/setup/shared/`](./scripts/setup/shared). Each one downloads the parts it needs when it starts.
+A new release comes out by itself each time the tests pass for a push to `main`. So a command always runs the newest version that passed.
+
+The setup scripts share code in [`scripts/setup/shared/`](./scripts/setup/shared). Each one downloads the parts it needs from the latest release when it starts.
 
 > [!TIP]
 > Every setup script takes `--verbose` to show more detail. See [Log options](./scripts/setup/README.md#log-options).
@@ -45,8 +48,8 @@ The setup scripts share code in [`scripts/setup/shared/`](./scripts/setup/shared
 ## Adding a script
 
 1. Place it under the appropriate category, such as `scripts/ssh/`, `scripts/setup/`, or `scripts/maintenance/`.
-2. Keep platform variants, shared files, and task documentation together in that category folder; use matching filenames with platform-specific extensions.
-3. Add usage notes and prerequisites to the task README, with a download-and-run command for the current `main` version.
+2. Keep platform variants, shared files, and task documentation together in that category folder; use matching filenames with platform-specific extensions. No two files under `scripts/` may have the same name, as a release has no folders.
+3. Add usage notes and prerequisites to the task README, with a command that downloads and runs the latest release.
 4. Add the script and its options to the folder's `options.json`, so the utils-scripts builder shows it.
 5. Add the task to the matching category in the Script index.
 
@@ -72,6 +75,8 @@ GitHub Actions runs the same cases on every push to `main` and on every pull req
 # Check the areas
 bash tests/run.sh --check-steps
 ```
+
+When all of them pass for a push to `main`, a second action, `Release`, puts every file under `scripts/` in a new release, except `README.md` and `options.json`. The name of a release is its time in UTC.
 
 ## License
 

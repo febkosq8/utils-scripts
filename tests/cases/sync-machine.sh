@@ -1,0 +1,287 @@
+#!/bin/bash
+# Test cases: setting a machine up again. Run them with tests/run.sh --step sync or tests/run.sh sync-machine.
+#
+# See the section Tests in AGENTS.md for how to write a case, and tests/lib/checks.sh for an example. A block starts with a "#@ name" line
+# that names the scripts it covers. It has a shell and a fake system of its own, so it uses nothing from another block.
+# What is above the first block is loaded before each of them.
+
+all_steps=$(sed -n "s/^all_steps='\(.*\)'$/\1/p" "$SETUP_FOLDER/sync-machine.sh")
+home_folder=$test_folder/root/home/me
+
+# Usage: fake_users [USER...]. The machine has root and these normal users.
+fake_users() {
+    printf '%s\n' "root:x:0:0::$test_folder/root/home/root:/bin/sh" > "$test_folder/users"
+    for user_name in "$@"; do
+        echo "$user_name:x:1000:1000::$test_folder/root/home/$user_name:/bin/bash" >> "$test_folder/users"
+    done
+    fake getent '
+        [ "$1" = passwd ] || { echo "${2:-sudo}:x:9:"; exit; }
+        [ $# -gt 1 ] || { cat "$TEST_FOLDER/users"; exit; }
+        # The owner of the test folder, for --state-dir.
+        case $2 in [0-9]*) echo "me:x:$2:$2::/:/bin/sh"; exit ;; esac
+        grep "^$2:" "$TEST_FOLDER/users"'
+}
+
+# Usage: fake_step STEP [COMMANDS]. The download of STEP is then the real script with another main. That one writes down its options and
+# what it got from the environment, and then runs COMMANDS.
+fake_step() {
+    {
+        sed '$d' "$SETUP_FOLDER/$1.sh"
+        echo "main() {"
+        echo "    echo \"$1 options: \$*\" >> '$test_folder/calls'"
+        echo "    echo \"$1 got: \${SUDO_USER-no caller} \${NVM_DIR-no nvm} \$HOME\" >> '$test_folder/calls'"
+        echo "    ${2:-:}"
+        echo "}"
+        echo 'main "$@"'
+    } > "$test_folder/steps/$1.sh"
+}
+
+# The address of each step gives what fake_step made. With flag.no-download.STEP.sh the download fails.
+fake_all_steps() {
+    mkdir -p "$test_folder/steps"
+    # The sh of macOS is an old bash that cannot read every script. The other tests use dash too.
+    fake sh 'exec dash "$@"'
+    for step_name in $all_steps; do fake_step "$step_name"; done
+    fake curl '
+        case "$*" in */common.sh*|*/questions.sh*|*/keys.sh*|*/gpg.sh*) . "$STORE/bin/curl.fake"; exit ;; esac
+        while [ "$1" != -o ]; do shift; done
+        [ ! -f "$TEST_FOLDER/flag.no-download.${3##*/}" ] || { echo "curl: (22) error: 404" >&2; exit 22; }
+        cat "$TEST_FOLDER/steps/${3##*/}" > "$2"'
+}
+
+# Usage: steps_run RUN. The steps that ran, in order, on one line.
+steps_run() {
+    sed -n 's/ options: .*//p' "$runs/$1/calls" | paste -sd ' ' -
+}
+
+# Usage: options_of RUN STEP. The options that a step got.
+options_of() {
+    sed -n "s/^$2 options: //p" "$runs/$1/calls"
+}
+
+# Usage: check_step_options STEP... Gives each real script the options that sync-machine.sh has for it, and behind those one that it must
+# refuse. A script stops at the first option that it does not know, so that must be the last one.
+check_step_options() {
+    local step_name wrong_option step_options
+    reset_system
+    fake_users me
+    fake_all_steps
+    test_case "sync-machine: these scripts know the options they get: $*"
+    run_script options sync-machine.sh --defaults --verbose --state-dir "$test_folder/logs" --user me \
+        --steps "$(printf '%s\n' "$*" | tr ' ' ,)"
+    check options "all of them run" has_exit_code 0
+    for step_name in "$@"; do
+        read -r -a step_options <<< "$(options_of options "$step_name")"
+        # One that does not get --defaults must be one that refuses it.
+        case " ${step_options[*]} " in *' --defaults '*) wrong_option=--no-such-option ;; *) wrong_option=--defaults ;; esac
+        run_script "real-$step_name" "$step_name.sh" "${step_options[@]}" "$wrong_option"
+        check "real-$step_name" "$step_name refuses only $wrong_option" shows "Unknown option: '$wrong_option'"
+    done
+}
+
+# Usage: find_steps RUN. Prints what the table would show, as STEP: FOUND, NOTE, and which steps start ticked.
+find_steps() {
+    run_function "$1" sync-machine.sh "
+        user=me user_home='$home_folder' user_shell=/bin/sh
+        look_around
+        printf '%s' \"\$rows\" | awk -F '\t' '{ print \$1 \": \" \$2 (\$4 == \"\" ? \"\" : \", \" \$4) }'
+        echo \"Ticked: \$ticked\""
+}
+
+#@ sync-machine
+reset_system
+fake_users me
+own_fakes
+rm "$test_folder"/bin/{sshd,ufw,docker,cloudflared,fail2ban-client}
+test_case "sync-machine: on a bare machine without an SSH server only base-system starts ticked"
+find_steps bare
+check bare "each step is not found, with the reason why it is not ticked" equals \
+"base-system: Cannot tell, Updates all packages
+create-user: Found, not ours, Makes or changes a user
+latest-git: Not found
+git: Not found
+tailscale: Not found
+harden-ssh: Not found, Needs an SSH server
+firewall: Not found, Needs an SSH server
+fail2ban: Not found, Needs an SSH server
+shell-profile: Not found
+node: Not found
+docker: Not found
+cloudflared: Not found
+login-messages: Not found, Needs an SSH server
+vscode-tunnel: Not found
+remote-desktop: Not found, Needs UFW on
+quiet-messages: Not found
+auto-updates: Not found
+Ticked: base-system" "$(cat "$runs/bare/output")"
+
+#@ sync-machine
+reset_system
+fake_users me
+etc_folder=$test_folder/root/etc
+mkdir -p "$etc_folder/apt/sources.list.d" "$home_folder/.local/bin"
+touch "$etc_folder/sudoers.d/90-me" "$etc_folder/ssh/sshd_config.d/00-harden-ssh.conf" "$etc_folder/fail2ban/jail.d/zz-sshd.local" \
+    "$etc_folder/ssh/sshd_config.d/10-login-messages.conf" "$etc_folder/apt/apt.conf.d/52auto-updates" "$home_folder/.local/bin/code"
+echo '# Written by latest-git.sh' > "$etc_folder/apt/sources.list.d/debian-backports.sources"
+echo '# Written by tailscale.sh from here' > "$etc_folder/sysctl.d/99-tailscale.conf"
+echo '# Written by cloudflared.sh from here' > "$etc_folder/apt/sources.list.d/cloudflared.list"
+echo '#session optional pam_motd.so' > "$etc_folder/pam.d/sshd"
+printf '# <--Febkosq8 %s - start-->\n' .bashrc node > "$home_folder/.bashrc"
+HOME=$home_folder git config --global user.name me
+touch "$test_folder/flag.firewall-on"
+printf "ufw %s comment 'fus: %s'\n" 'allow 22/tcp' 'SSH over eth0' 'allow 3389/tcp' 'Remote Desktop over eth0' \
+    > "$test_folder/flag.firewall-rules"
+test_case "sync-machine: every step that our scripts set up is found and starts ticked"
+find_steps ours
+check ours "the marks of our scripts are found" equals \
+"base-system: Cannot tell, Updates all packages
+create-user: By our script
+latest-git: By our script
+git: Found
+tailscale: By our script
+harden-ssh: By our script, Turns off root, password login
+firewall: By our script
+fail2ban: By our script
+shell-profile: Found
+node: By our script
+docker: Found
+cloudflared: By our script
+login-messages: By our script
+vscode-tunnel: By our script
+remote-desktop: By our script
+quiet-messages: Found
+auto-updates: By our script
+Ticked: $all_steps" "$(cat "$runs/ours/output")"
+
+test_case "sync-machine: a firewall that is off is not ticked, also when our script made its rules"
+rm "$test_folder/flag.firewall-on"
+find_steps firewall-off
+check firewall-off "the row says why" shows '^firewall: By our script, UFW is off$'
+check firewall-off "the firewall has no tick" not shows '^Ticked: .* firewall '
+
+#@ sync-machine
+reset_system
+fake_users me
+etc_folder=$test_folder/root/etc
+printf 'Port 2222\nBanner /etc/issue.net\n' >> "$etc_folder/ssh/sshd_config"
+touch "$etc_folder/fail2ban/jail.local" "$test_folder/flag.firewall-on"
+echo 'ufw allow 2222/tcp' > "$test_folder/flag.firewall-rules"
+fake apt-config "echo 'APT::Periodic::Unattended-Upgrade \"1\";'"
+fake tailscale ':'
+fake xrdp ':'
+fake node ':'
+test_case "sync-machine: what was set up by hand is found and starts ticked, but not Node.js from elsewhere"
+find_steps by-hand
+check by-hand "SSH with an own port" shows '^harden-ssh: Found, not ours'
+check by-hand "an own firewall rule" shows '^firewall: Found, not ours$'
+check by-hand "own Fail2Ban settings" shows '^fail2ban: Found, not ours$'
+check by-hand "an own banner" shows '^login-messages: Found, not ours$'
+check by-hand "updates of the system itself" shows '^auto-updates: Found, not ours$'
+check by-hand "Node.js without nvm" shows '^node: Found, not ours, Node.js is from elsewhere$'
+check by-hand "create-user and node have no tick" shows \
+    '^Ticked: base-system tailscale harden-ssh firewall fail2ban docker cloudflared login-messages remote-desktop auto-updates$'
+
+#@ sync-machine
+reset_system
+fake_users me
+fake_all_steps
+mkdir "$test_folder/temporary"
+test_case "sync-machine: --defaults runs the steps in a fixed order, as root or as the user"
+TMPDIR=$test_folder/temporary NVM_DIR=/root/.nvm SUDO_USER=me run_script every-step sync-machine.sh --defaults --verbose \
+    --state-dir "$test_folder/logs" --steps "auto-updates,$(printf '%s\n' "$all_steps" | sed 's/ auto-updates$//; s/ /,/g')"
+check every-step "exit code 0" has_exit_code 0
+check every-step "every step runs once, in our order" equals "$all_steps" "$(steps_run every-step)"
+check every-step "a root step keeps the sudo caller" called_like '^firewall got: me '
+check every-step "a user step gets nothing from root" called "git got: no caller no nvm $home_folder"
+check every-step "a user step gets no state folder of root" not called_like '^git options: .*--state-dir'
+check every-step "a root step gets the state folder" called_like '^firewall options: .*--state-dir'
+check every-step "the sign-in of the tunnel waits" called_like '^vscode-tunnel options: .*--vscode-tunnel-sign-in-later'
+check every-step "a warning that SSH logins with a password end" shows 'WARN.*turns root login and password login off'
+check every-step "a line about tmux and the way back" shows "WARN.*tmux attach"
+check every-step "no temporary file stays" equals '' "$(ls "$test_folder/temporary")"
+
+# In three blocks, as those run side by side. Together they are every step.
+#@ sync-machine
+# shellcheck disable=SC2046 # One word for each step.
+check_step_options $(printf '%s\n' $all_steps | awk 'NR % 3 == 0')
+
+#@ sync-machine
+# shellcheck disable=SC2046 # One word for each step.
+check_step_options $(printf '%s\n' $all_steps | awk 'NR % 3 == 1')
+
+#@ sync-machine
+# shellcheck disable=SC2046 # One word for each step.
+check_step_options $(printf '%s\n' $all_steps | awk 'NR % 3 == 2')
+
+#@ sync-machine
+reset_system
+fake_users me
+fake_all_steps
+fake_step git 'exit 7'
+touch "$test_folder/flag.no-download.tailscale.sh"
+sed -i.whole '$d' "$test_folder/steps/docker.sh"
+test_case "sync-machine: a step that fails or cannot be downloaded does not stop the others"
+SUDO_USER=me run_script failures sync-machine.sh --defaults --no-state-file --steps git,tailscale,docker,cloudflared
+check failures "exit code 1" has_exit_code 1
+check failures "only whole scripts run, and the last one too" equals 'git cloudflared' "$(steps_run failures)"
+check failures "the table has the failed step" shows "^git  *Failed  *[0-9ms ]*  Exit code '7'$"
+check failures "the table has the step without a download" shows '^tailscale  *Failed .*No download$'
+check failures "the table has the step that went well" shows '^cloudflared  *Done '
+check failures "a command for only the failed steps" shows \
+    'sync-machine.sh | sudo sh -s -- --steps git,tailscale,docker --user me --defaults --no-state-file$'
+check failures "the steps leave no state file either" equals '--defaults --no-state-file' "$(options_of failures git)"
+
+#@ sync-machine
+reset_system
+fake_users me ubuntu
+fake_all_steps
+arrow_down=$'\e[B'
+test_case "sync-machine: the questions choose the user and the steps, and lead back to the table"
+# The second user. Then only base-system, back to the table, and latest-git with it.
+answer_script asked sync-machine.sh "2|c |\$|$arrow_down$arrow_down |"
+check asked "exit code 0" has_exit_code 0
+check asked "the ticked steps run" equals 'base-system latest-git' "$(steps_run asked)"
+check asked "the steps get no --defaults" equals '' "$(options_of asked base-system)"
+
+test_case "sync-machine: Ctrl-C in a step stops all of it"
+fake_step latest-git "printf '==> Ready: '; read -r reply </dev/tty"
+SUDO_USER=me answer_script stopped sync-machine.sh $'|\x03' --steps base-system,latest-git,docker
+check stopped "exit code 130" has_exit_code 130
+check stopped "the step after it does not run" equals 'base-system latest-git' "$(steps_run stopped)"
+check stopped "the table says which one was stopped" shows '^latest-git  *Stopped'
+check stopped "the table says which one did not run" shows '^docker  *Not run'
+check stopped "a line says where it stopped" shows 'You stopped this with Ctrl-C .*step 2 of 3 (latest-git)'
+check stopped "a command for the steps that are left" shows '--steps latest-git,docker'
+
+test_case "sync-machine: no as the last answer changes nothing"
+answer_script refused sync-machine.sh 'n' --steps docker
+check refused "exit code 1" has_exit_code 1
+check refused "the last line says that nothing was changed" shows 'You stopped this .*Nothing was changed\.$'
+check refused "no step runs" equals '' "$(steps_run refused)"
+
+#@ sync-machine
+reset_system
+fake_users me ubuntu
+fake_all_steps
+test_case "sync-machine: a wrong option stops it before any step runs"
+run_script unknown-step sync-machine.sh --defaults --steps docker,no-such-step
+check unknown-step "exit code 1" has_exit_code 1
+check unknown-step "an error that names the step" shows "ERROR.*There is no step 'no-such-step'"
+check unknown-step "no step runs" equals '' "$(steps_run unknown-step)"
+run_script unknown-user sync-machine.sh --defaults --user nobody-here
+check unknown-user "an error for a user who does not exist" shows "ERROR.*User 'nobody-here' does not exist"
+run_script two-users sync-machine.sh --defaults
+check two-users "an error when the user is not clear" shows 'ERROR.*more than one normal user: me ubuntu\. .*--user'
+check two-users "no step runs then" equals '' "$(steps_run two-users)"
+
+test_case "sync-machine: --help shows the options"
+run_script help sync-machine.sh --help
+check help "exit code 0" has_exit_code 0
+check help "the options are there" shows '^Usage: sync-machine.sh .*--steps <stepName>,<stepName>.*--user <userName>'
+
+test_case "sync-machine: it does not run on a Proxmox host"
+fake pveversion ':'
+run_script proxmox-host sync-machine.sh --defaults --user me
+check proxmox-host "exit code 1" has_exit_code 1
+check proxmox-host "an error that says so" shows 'ERROR.*this is a Proxmox host'
+check proxmox-host "no step runs" equals '' "$(steps_run proxmox-host)"

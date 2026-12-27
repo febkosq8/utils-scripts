@@ -1,11 +1,11 @@
 #!/bin/sh
 # Installs Git if it is missing and sets the current user's name, email and preferences.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh -s -- [--github-user <githubNameOrUrl>] [--git-name <gitName>] [--git-email <gitEmail>] [--git-gpg-signing-key <gpgKeyId>|--git-add-private-gpg-key <pathToPrivateGpgKey>] [--git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/git.sh | sh -s -- [--github-user <githubNameOrUrl>] [--git-name <gitName>] [--git-email <gitEmail>] [--git-gpg-signing-key <gpgKeyId>|--git-add-private-gpg-key <pathToPrivateGpgKey>] [--git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.10.0'
+version='1.11.0'
 title='Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Git if it is missing and sets the current user'\''s name, email and preferences.'
@@ -58,8 +58,8 @@ load_shared() {
     for load_name in "$@"; do
         load_at=$((load_at + 1))
         # The script itself can come in through stdin, so curl must not read that.
-        load_error=$(curl -q -fsS --proto '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
-            "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shared/$load_name" 2>&1 </dev/null) ||
+        load_error=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
+            "https://github.com/febkosq8/utils-scripts/releases/latest/download/$load_name" 2>&1 </dev/null) ||
             load_fail "$(printf '%s\n' "${load_error:-curl failed.}" | head -n 1)"
         [ "$(tail -n 1 "$load_dir/$load_name" 2>/dev/null)" = "# <--Febkosq8 $load_name - end-->" ] ||
             load_fail "the file is not complete."
@@ -144,8 +144,10 @@ Keep	The '$sign_format' key that Git signs with now"
                 key_now=$(signing_row "$key_used" | cut -f 1)
             else
                 warn "Git signs your commits now, but that cannot work. $problem"
-                # Only an answer changes what is set.
-                can_ask || key_now=Keep
+                # Only another answer changes what is set.
+                key_now=Keep
+                key_rows="
+Keep	The key that Git signs with now: '$key_used'"
             fi
         fi
     else
@@ -187,6 +189,11 @@ File	Import a private key from a file"
         *) signing_key=$answer ;;
     esac
     [ "$signs_now" != true ] || [ -n "$signing$signing_key$gpg_file" ] || signing=off
+}
+
+# Usage: has_github_rule ADDRESS. Whether Git turns addresses that start with ADDRESS into SSH ones for GitHub.
+has_github_rule() {
+    git config --global --get-all url.git@github.com:.insteadOf 2>/dev/null | grep -Fxq -e "$1"
 }
 
 # Installs GnuPG when it is missing, as only gpg can read a GPG key.
@@ -310,10 +317,10 @@ EOF
     [ -z "$gpg_id" ] || gpg_mail_check
     if [ -n "$github_ssh" ]; then
         from_flag "Use SSH for every GitHub address" --git-use-github-ssh yes
-    elif can_ask && git config --global --get-all url.git@github.com:.insteadOf >/dev/null 2>&1; then
+    elif has_github_rule https://github.com/; then
         github_ssh=1
         log "Git uses SSH for every GitHub address already."
-    elif can_ask; then
+    else
         debug "Git has no setting yet that turns GitHub addresses into SSH ones."
     fi
     [ -n "$github_ssh" ] || { ask_yes "Use SSH for every GitHub address? Git then uses your SSH key, which GitHub must know" n; github_ssh=$answer; }
@@ -323,8 +330,13 @@ EOF
 
     run git config --global user.name "$git_name"
     run git config --global user.email "$git_email"
-    run git config --global pull.rebase false
-    success "Name and email set. Pull merges instead of rebasing."
+    pull_now=$(git config --global pull.rebase 2>/dev/null) || :
+    if [ -z "$pull_now" ]; then
+        run git config --global pull.rebase false
+        success "Name and email set. Pull merges instead of rebasing."
+    else
+        success "Name and email set. Your own setting 'pull.rebase' stays '$pull_now'."
+    fi
 
     if [ -n "$gpg_file" ]; then
         # With --batch, gpg never asks for the password of the key. A key that is there already is fine.
@@ -342,7 +354,12 @@ EOF
         success "Git no longer signs your commits."
     elif [ -n "$signing_key" ]; then
         run git config --global gpg.format openpgp
-        run git config --global gpg.program "$(command -v gpg)"
+        gpg_program=$(git config --global gpg.program 2>/dev/null) || :
+        if [ -z "$gpg_program" ]; then
+            run git config --global gpg.program "$(command -v gpg)"
+        else
+            debug "The program that signs stays '$gpg_program', as it is set already."
+        fi
         run git config --global user.signingkey "$signing_key"
         run git config --global commit.gpgsign true
         success "Commits are signed with key '$signing_key'."
@@ -353,9 +370,10 @@ EOF
     fi
 
     if [ "$github_ssh" -eq 1 ]; then
-        # Both addresses share one setting name, so the second one must be added, not set.
-        run git config --global --replace-all url.git@github.com:.insteadOf https://github.com/
-        run git config --global --add url.git@github.com:.insteadOf http://github.com/
+        # Both addresses share one setting name, together with any of your own, such as a short form. So they are added, not set.
+        for web_address in https://github.com/ http://github.com/; do
+            has_github_rule "$web_address" || run git config --global --add url.git@github.com:.insteadOf "$web_address"
+        done
         success "GitHub web addresses now use SSH."
     fi
     success "Installed: $(git --version)"

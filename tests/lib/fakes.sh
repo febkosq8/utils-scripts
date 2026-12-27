@@ -41,14 +41,6 @@ fake_from_file() {
     fake "$1" "$(cat "$TESTS_FOLDER/fakes/$1")"
 }
 
-# Usage: test_run_answer STATUS CONCLUSION [COMMIT]. What GitHub says about the newest test run. CONCLUSION is JSON, so with its quotes.
-test_run_answer() {
-    printf '{\n "total_count": 2, "workflow_runs": [ {\n "id": 123, "name": "Tests", "node_id": "x", "head_sha": "%s",' \
-        "${3-abc1234567890123456789012345678901234567}"
-    printf ' "display_title": "a, \\"status\\": \\"queued\\", b",\n "status": "%s", "conclusion": %s,' "$1" "$2"
-    printf ' "actor": { "login": "a", "id": 9, "status": "queued" } } ] }\n'
-}
-
 # Builds $STORE, which every part uses. run.py starts one bash for this, before the parts, with BUILD_STORE set.
 build_store() {
     mkdir -p "$STORE/tools" "$STORE/bin" "$STORE/bin-proxmox" "$STORE/bin-node"
@@ -59,7 +51,6 @@ build_store() {
     ssh-keygen -q -t ed25519 -N '' -f "$STORE/hostkey"
     printf '#!/bin/bash\n. "$0.fake"\n' > "$STORE/fake"
     chmod +x "$STORE/fake"
-    test_run_answer completed '"success"' > "$STORE/newest-test-run"
 
     fake_folder=$STORE/bin
     fake_from_file curl

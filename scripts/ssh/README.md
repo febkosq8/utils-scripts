@@ -18,24 +18,24 @@ Adds Febkosq8's public SSH keys to the current user's OpenSSH `authorized_keys` 
 - Prerequisites: `sh`, `awk`, `curl`, and `mktemp`.
 - When `authorized_keys` is a link, as for root on Proxmox, the link stays and the file it leads to gets the keys. The link, that file and `.ssh` must belong to the user who runs the script. In a Proxmox cluster all nodes share that file, so the keys work for root on every node.
 
-Download and run the current script from `main`:
+Download and run the script from the latest release:
 
 **Run** - asks nothing and takes no options.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh | sh -s --
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/add-keys.sh | sh -s --
 ```
 
 ## Windows
 
 - Prerequisites: Windows PowerShell 5.1 or later and Windows OpenSSH.
 
-Download and run the current script from `main`:
+Download and run the script from the latest release:
 
 **Run** - asks nothing and takes no options.
 
 ```powershell
-irm "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.ps1" | iex
+irm "https://github.com/febkosq8/utils-scripts/releases/latest/download/add-keys.ps1" | iex
 ```
 
 The PowerShell variant maintains a marked block in `.ssh\authorized_keys`.

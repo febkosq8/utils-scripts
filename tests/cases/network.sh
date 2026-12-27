@@ -316,7 +316,7 @@ run_script password-login harden-ssh.sh --ssh-port 2222 --user me --ssh-allow-pa
 check password-login "exit code 0" has_exit_code 0
 check password-login "passwords are on, and root stays out" has_settings "$ssh_settings" 'PermitRootLogin no' \
     'PasswordAuthentication yes' 'KbdInteractiveAuthentication no' 'AllowUsers me'
-check password-login "only X11 forwarding is on, and the tries are back at 3" has_settings "$ssh_settings" 'MaxAuthTries 3' \
+check password-login "only X11 forwarding is on, and the tries stay at 10" has_settings "$ssh_settings" 'MaxAuthTries 10' \
     'DisableForwarding no' 'X11Forwarding yes'
 check password-login "one warning about passwords" shows_times 1 "$password_warning"
 
@@ -330,8 +330,8 @@ run_script no-flags harden-ssh.sh --ssh-port 2222 --user me
 check no-flags "exit code 0" has_exit_code 0
 check no-flags "both logins are off" has_settings "$ssh_settings" 'PermitRootLogin no' 'PasswordAuthentication no' \
     'KbdInteractiveAuthentication no' 'AllowUsers me'
-check no-flags "the tries and forwarding are at their defaults" has_settings "$ssh_settings" 'MaxAuthTries 3' \
-    'DisableForwarding no' 'X11Forwarding no'
+check no-flags "the tries and forwarding stay as they are" has_settings "$ssh_settings" 'MaxAuthTries 10' \
+    'DisableForwarding no' 'X11Forwarding yes'
 check no-flags "no warning about passwords" shows_times 0 "$password_warning"
 
 test_case "login and forwarding flags: bad values are refused"
@@ -405,6 +405,8 @@ echo "$public_key" | tee "$test_folder/root/home/First.Last/.ssh/authorized_keys
 fake getent '
     [ $# = 1 ] || { echo "$2:x:1:1::$TEST_FOLDER/root/home/$2:/bin/sh"; exit; }
     for user in root "a*b" First.Last; do echo "$user:x:1000:1000::$TEST_FOLDER/root/home/$user:/bin/sh"; done'
+# Its AllowUsers names someone else, and the only user with a key would then be asked about.
+rm "$ssh_settings"
 answer_script name-with-dot harden-ssh.sh '|||'
 check name-with-dot "exit code 0" has_exit_code 0
 check name-with-dot "it is the only one offered" shows "User 'First.Last' may log in, as the only one"
@@ -418,7 +420,7 @@ write_old_ssh_settings 'Port 2200' 'PermitRootLogin yes' 'PasswordAuthentication
 limit_warning="WARN.*address limit in your AllowUsers line is not kept: 'me@192\.0\.2\.5'"
 
 test_case "old SSH settings file: with no, it stays and the clash is refused"
-answer_script keep-file harden-ssh.sh '|| |||'
+answer_script keep-file harden-ssh.sh '|||||'
 check_ssh_not_changed keep-file
 check keep-file "a line that can clash is in the table" shows "^2  *PermitRootLogin"
 check keep-file "the banner is in the table too" shows "^6  *Banner"
@@ -441,7 +443,7 @@ check reset-file "it has the mode of the old one" equals 0600 "$(file_mode "$mai
 check reset-file "the old one is saved" cmp "$main_ssh_settings".*.bak "$test_folder/old-main-settings"
 check reset-file "only root can read the copy" equals 0600 "$(file_mode "$main_ssh_settings".*.bak)"
 check reset-file "the port of now is the default" shows "SSH port to use. Enter keeps the one it uses now \[2200\]: "
-check reset-file "the old port and user are kept" has_settings "$ssh_settings" 'Port 2200' 'AllowUsers me' 'MaxAuthTries 3'
+check reset-file "the old port, user and tries are kept" has_settings "$ssh_settings" 'Port 2200' 'AllowUsers me' 'MaxAuthTries 6'
 check reset-file "the real sshd finds no error in the settings" "$STORE/bin/sshd" -t
 
 #@ harden-ssh
@@ -521,12 +523,12 @@ check_both_files_back reset-refused
 
 #@ harden-ssh
 reset_system
-write_old_ssh_settings 'MaxAuthTries 6' 'AllowUsers me'
+write_old_ssh_settings 'PermitRootLogin yes' 'AllowUsers me'
 
 test_case "old SSH settings file on a system without a default one"
-answer_script no-default-file harden-ssh.sh '2222|| |||'
+answer_script no-default-file harden-ssh.sh '2222|||||'
 check_ssh_not_changed no-default-file
-check no-default-file "a line that can clash is in the table" shows "^1  *MaxAuthTries"
+check no-default-file "a line that can clash is in the table" shows "^1  *PermitRootLogin"
 check no-default-file "the banner is in the table too" shows "^3  *Banner"
 check_row_notes no-default-notes "the notes say what can clash and what can stay" \
     $'1 Can clash\n2 Can clash\n3 Can stay\n4 Can stay\n5 Can stay\n6 Can clash, not at the top'
@@ -803,16 +805,15 @@ check rules-by-hand "one is the rule for SSH" shows "Your own rule 'limit in on 
 
 #@ firewall
 reset_system
+touch "$test_folder/flag.firewall-on"
 add_firewall_rule 'allow in on eth1 to any port 22 proto tcp' 'fus: SSH over eth1 on port 22'
 add_firewall_rule 'allow in on nope0 to any port 22 proto tcp' 'fus: SSH over nope0 on port 22'
 
 test_case "firewall: a rerun with --defaults keeps the interfaces of the earlier run"
 run_script defaults-rerun firewall.sh --defaults
 check defaults-rerun "exit code 0" has_exit_code 0
-check defaults-rerun "eth1 stays open next to eth0, and only the rule of an interface that is gone goes" \
-    equals "allow in on eth0 to any port 22 proto tcp
-allow in on eth1 to any port 22 proto tcp
-delete allow in on nope0 to any port 22 proto tcp" "$(firewall_changes defaults-rerun)"
+check defaults-rerun "eth1 stays open, eth0 stays closed, and only the rule of an interface that is gone goes" \
+    equals "delete allow in on nope0 to any port 22 proto tcp" "$(firewall_changes defaults-rerun)"
 
 # Only eth1 starts ticked, so the two numbers tick eth0 and untick eth1.
 test_case "ask: firewall, numbers on a simple terminal"
@@ -827,7 +828,7 @@ delete allow in on nope0 to any port 22 proto tcp" "$(firewall_changes numbers)"
 #@ firewall
 # The earlier run opened SSH and two ports on eth1 only. The rule for SSH on eth0 is made by hand.
 reset_system
-touch "$test_folder/flag.tailscale"
+touch "$test_folder/flag.tailscale" "$test_folder/flag.firewall-on"
 add_firewall_rule 'allow in on eth0 to any port 22 proto tcp'
 add_firewall_rule 'allow in on eth1 to any port 22 proto tcp' 'fus: SSH over eth1 on port 22'
 add_firewall_rule 'allow in on eth1 to any port 5432 proto tcp' 'fus: Extra port 5432/tcp over eth1'
@@ -837,18 +838,23 @@ add_firewall_rule 'route allow in on tailscale0 out on eth0' 'fus: Forward Tails
 test_case "ask: firewall, Enter on a rerun opens nothing new"
 answer_script only-enter firewall.sh '||'
 check only-enter "exit code 0" has_exit_code 0
-check only-enter "eth1, its ports and the forwarding stay, eth0 and tailscale0 get nothing, and no rule goes" \
-    equals "allow in on eth1 to any port 22 proto tcp
-allow in on eth1 to any port 5432 proto tcp
-allow in on eth1 to any port 51820 proto udp
-route allow in on tailscale0 out on eth0" "$(firewall_changes only-enter)"
+rules_that_stay="allow in on eth1 to any port 5432 proto tcp
+allow in on eth1 to any port 51820 proto udp"
+check only-enter "eth1 and its ports stay, eth0 and tailscale0 get nothing, and no rule goes, also not the one for forwarding" \
+    equals "$rules_that_stay" "$(firewall_changes only-enter)"
+
+test_case "firewall: --defaults on a rerun opens and closes nothing"
+run_script with-defaults firewall.sh --defaults
+check with-defaults "exit code 0" has_exit_code 0
+check with-defaults "it does the same as Enter on each question" equals "$rules_that_stay" "$(firewall_changes with-defaults)"
+check with-defaults "your own rule is counted and named" \
+    shows "UFW rules of your own: '1'\. They all stay: 'allow in on eth0 to any port 22 proto tcp'\."
 
 test_case "ask: firewall, none clears the ports"
 answer_script none firewall.sh '|none|n'
 check none "exit code 0" has_exit_code 0
 check none "only SSH on eth1 stays" \
-    equals "allow in on eth1 to any port 22 proto tcp
-delete allow in on eth1 to any port 5432 proto tcp
+    equals "delete allow in on eth1 to any port 5432 proto tcp
 delete allow in on eth1 to any port 51820 proto udp
 route delete allow in on tailscale0 out on eth0" "$(firewall_changes none)"
 
@@ -872,8 +878,8 @@ ufw allow in on eth0 from 192.0.2.0/24 to any port 22 proto tcp
 ufw allow in on eth0 to any port 22 proto udp
 EOF
     )."'
-check open-now "with an extra port, an SSH rule by hand does not count" shows "^A limit for SSH .*: eth1\.$"
-check open-now "a note that starts with 'SSH over' but has no mark is a rule by hand too" shows "^A note like ours, .*: eth1\.$"
+check open-now "an SSH rule by hand counts, and an extra port does not" shows "^A limit for SSH .*: eth0\.$"
+check open-now "a note that starts with 'SSH over' but has no mark is a rule by hand too" shows "^A note like ours, .*: eth0\.$"
 check open-now "a range with the SSH port counts, and a rule for one network or for UDP does not" shows "^A list of ports.*: eth1\.$"
 
 #@ harden-ssh common
@@ -988,7 +994,8 @@ check stopped-in-table "a line says Ctrl-C" shows "\[WARN\] \[core\] You stopped
 check stopped-in-table "no line says Failed" not shows Failed
 check stopped-in-table "the terminal has its old settings" shows "^TTY SAME"
 check stopped-in-table "the cursor is there again" shows "$escape\[?25h"
-check stopped-in-table "UFW only showed its rules" equals "" "$(grep ufw "$runs/stopped-in-table/calls" | grep -vxF "ufw show added")"
+check stopped-in-table "UFW only showed its rules and its state" \
+    equals "" "$(grep ufw "$runs/stopped-in-table/calls" | grep -vxF -e "ufw show added" -e "ufw status verbose")"
 
 #@ fail2ban firewall
 # Rocky gets EPEL from its own package, RHEL has none and uses the web address, and Fedora does not need it.
@@ -1275,6 +1282,9 @@ printf 'ssh-ed25519 AAAAone one\nssh-ed25519 AAAAtwo two\n' > "$test_folder/keys
 echo 'ssh-rsa AAAAown own' > "$authorized_keys"
 run_script first add-keys.sh
 check first "exit code 0" has_exit_code 0
+old_address=https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/ssh-keys.pub
+check first "the start line is the one of older versions, so a rerun finds their block" \
+    grep -Fxq "# <-- BEGIN 2 keys from $old_address -->" "$authorized_keys"
 echo 'ssh-rsa AAAAlate late' >> "$authorized_keys"
 keys_before=$(sed 's/Last sync.*//' "$authorized_keys")
 # The time as older versions wrote it.

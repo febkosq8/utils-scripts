@@ -2,7 +2,7 @@
 # Log lines, errors, run time and the state file. Also two helpers that keep files and firewall rules clean.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.12.0
+# Version: 1.13.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Lines look like [25-Dec-2026 17:05:04 UTC] [LEVEL] [script] message, with [core] for the shared parts. The loader block in
@@ -521,6 +521,18 @@ state_resume() {
     fi
 }
 
+# Usage: on_terminal COMMAND... Runs a command that the user works with, and returns its exit code. It gets the terminal itself, so
+# what it prints and what the user types is not in the state file. Call it only when there is a terminal, and never in $() or a pipe.
+on_terminal() {
+    on_copying=$state_copying
+    state_stop
+    line_before='' file_gap=''
+    on_code=0
+    "$@" </dev/tty >/dev/tty 2>&1 || on_code=$?
+    [ "$on_copying" -eq 0 ] || state_resume
+    return "$on_code"
+}
+
 # Usage: state_end [EXIT_CODE]. Runs on exit: prints the run time and closes the state file.
 state_end() {
     state_rc=${1:-$?}
@@ -719,7 +731,27 @@ user_write() {
 cat >"$new" && chmod "$2" "$new" && mv -f "$new" "$1" || { rm -f "$new"; exit 1; }' sh "$2" "$3"
 }
 
-# Usage: update_block FILE SETTINGS NAME. Replaces the marked block in FILE, or adds it at the end.
+# Prints the block that loads nvm and pnpm in a new shell. node.sh adds it, and shell-profile.sh when an older block had those lines.
+node_block() {
+    cat <<'EOF'
+# <--Febkosq8 node - start-->
+export NVM_DIR="$HOME/.nvm"
+[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+[ -s "$NVM_DIR/bash_completion" ] && . "$NVM_DIR/bash_completion"
+export PNPM_HOME="$HOME/.local/share/pnpm"
+case ":$PATH:" in
+  *":$PNPM_HOME/bin:"*) ;;
+  *) export PATH="$PNPM_HOME/bin:$PATH" ;;
+esac
+# <--Febkosq8 node - end-->
+EOF
+}
+
+# The files that update_block saved a copy of in this run, one per line.
+block_saved=
+
+# Usage: update_block FILE SETTINGS NAME. Replaces the marked block in FILE, or adds it at the end. When it replaces other text, FILE is
+# saved first, once per run, as someone could have changed the block by hand. The name of that copy is then in $block_backup.
 update_block() {
     begin="# <--Febkosq8 $3 - start-->"
     end="# <--Febkosq8 $3 - end-->"
@@ -746,6 +778,13 @@ update_block() {
         debug "The '$3' block in '$1' is right already, so the text stays the same."
     elif grep -Fxq -e "$begin" "$1"; then
         debug "The '$3' block in '$1' is replaced, in the same place."
+        if ! printf '%s\n' "$block_saved" | grep -Fxq -e "$1"; then
+            block_backup="$1.$(state_stamp).bak"
+            run cp -p "$1" "$block_backup" || fail "Could not save '$1' as '$block_backup', so it was not changed."
+            log "Old '$1' saved as '$block_backup'."
+            block_saved="$block_saved
+$1"
+        fi
     else
         debug "'$1' has no '$3' block yet, so it goes at the end."
     fi
@@ -848,19 +887,23 @@ port_is_open() {
 }
 
 # Usage: add_rule RULE NOTE. RULE is written the way "ufw show added" prints it. The same rule made by hand stays as it is, as
-# ufw would replace its comment. One with limit or log counts as the same too, as it opens the same.
+# ufw would replace its comment. One with limit or log counts as the same too, as it opens the same. So does one with deny or reject, as
+# ufw would replace that with ours.
 add_rule() {
     show_read ufw show added
-    by_hand=$(ufw show added | ufw_rows |
-        awk -F '\t' -v rule="$1" -v mark="$ufw_mark" '!found && $1 == rule && index($5, mark) != 1 { print $2; found = 1 }')
-    if [ -n "$by_hand" ]; then
-        log "Your own rule '$by_hand' is there already. It stays as it is."
-    else
-        debug "You have no rule of your own that does the same."
-        # The rule is plain words, so splitting it is safe.
-        # shellcheck disable=SC2086
-        run ufw $1 comment "$ufw_mark$2"
-    fi
+    by_hand=$(ufw show added | ufw_rows | awk -F '\t' -v rule="$1" -v mark="$ufw_mark" '
+        { same = $1; sub(/^(deny|reject) /, "allow ", same); sub(/^route (deny|reject) /, "route allow ", same) }
+        !found && same == rule && index($5, mark) != 1 { print $2; found = 1 }')
+    case $by_hand in
+        '')
+            debug "You have no rule of your own for the same."
+            # The rule is plain words, so splitting it is safe.
+            # shellcheck disable=SC2086
+            run ufw $1 comment "$ufw_mark$2" ;;
+        deny*|reject*|'route deny'*|'route reject'*)
+            warn "Your own rule '$by_hand' closes this. It stays as it is, so nothing opens here. To open it, remove that rule first." ;;
+        *) log "Your own rule '$by_hand' is there already. It stays as it is." ;;
+    esac
 }
 
 # Usage: remove_old_rules PREFIX KEPT. Looks at the rules from these scripts whose note starts with PREFIX.

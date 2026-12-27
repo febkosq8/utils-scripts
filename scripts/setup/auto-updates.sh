@@ -1,11 +1,11 @@
 #!/bin/sh
 # Turns on daily automatic updates at 03:00, server time. The system restarts 20 minutes after the update, only when an update needs it.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/auto-updates.sh | sudo sh -s -- [--auto-updates-reboot-at <hour>:<minute> | --auto-updates-reboot-after <minuteCount> | --auto-updates-no-reboot] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/auto-updates.sh | sudo sh -s -- [--auto-updates-reboot-at <hour>:<minute> | --auto-updates-reboot-after <minuteCount> | --auto-updates-no-reboot] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.8.5'
+version='1.9.0'
 title='Automatic updates setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on daily automatic updates at 03:00, server time. The system restarts 20 minutes after the update, only when an update needs it.'
@@ -58,8 +58,8 @@ load_shared() {
     for load_name in "$@"; do
         load_at=$((load_at + 1))
         # The script itself can come in through stdin, so curl must not read that.
-        load_error=$(curl -q -fsS --proto '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
-            "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shared/$load_name" 2>&1 </dev/null) ||
+        load_error=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
+            "https://github.com/febkosq8/utils-scripts/releases/latest/download/$load_name" 2>&1 </dev/null) ||
             load_fail "$(printf '%s\n' "${load_error:-curl failed.}" | head -n 1)"
         [ "$(tail -n 1 "$load_dir/$load_name" 2>/dev/null)" = "# <--Febkosq8 $load_name - end-->" ] ||
             load_fail "the file is not complete."
@@ -75,16 +75,187 @@ load_shared() {
 }
 # <--Febkosq8 loader - end-->
 
+# Usage: is_no VALUE. Succeeds for each word that apt takes as a no.
+is_no() {
+    case $(printf '%s\n' "$1" | tr '[:upper:]' '[:lower:]') in no|false|without|off|disable|0) return 0 ;; esac
+    return 1
+}
+
+# Usage: apt_value NAME. Prints the value of Unattended-Upgrade::NAME that is in force, from $apt_now. Apt takes a name in any case.
+apt_value() {
+    printf '%s\n' "$apt_now" | awk -v name="Unattended-Upgrade::$1" '
+        tolower($1) == tolower(name) { sub(/^[^ ]+ "/, ""); sub(/";$/, ""); value = $0 }
+        END { print value }'
+}
+
+# Reads the settings in force on apt systems. The file of the package has all of these behind //, so a value here was set on purpose. Only
+# its list of sources is in use, and that one has just the security updates. So the list counts only when the file was changed, or
+# when another file has one.
+settings_apt() {
+    show_read apt-config dump
+    apt_now=$(apt-config dump 2>/dev/null) || debug "Apt could not show its settings, so the usual defaults are used."
+    time_now=$(apt_value Automatic-Reboot-Time)
+    value_now=$(apt_value Automatic-Reboot)
+    if [ -z "$value_now" ]; then
+        :
+    elif is_no "$value_now"; then
+        restart_now=n
+    else
+        # Without a time, unattended-upgrades restarts at once.
+        restart_now=y time_now=${time_now:-now}
+    fi
+    debug "In force in apt: Automatic-Reboot $(quoted "$value_now"), Automatic-Reboot-Time $(quoted "$time_now")."
+
+    unused_packages=true unused_kernels=true
+    ! is_no "$(apt_value Remove-Unused-Dependencies)" || unused_packages=false
+    ! is_no "$(apt_value Remove-Unused-Kernel-Packages)" || unused_kernels=false
+    [ "$unused_packages$unused_kernels" = truetrue ] ||
+        log "Your apt settings say no to removing unused packages or kernels. That stays as it is."
+    debug "Remove unused packages: $unused_packages. Remove unused kernels: $unused_kernels. Only a no in the apt settings turns one off."
+
+    # Prints normal when a source in the list has the normal updates, and security when none has.
+    sources_now=$(printf '%s\n' "$apt_now" | awk '
+        { line = tolower($0) }
+        line ~ /^unattended-upgrade::(allowed-origins|origins-pattern)::/ {
+            kind = kind == "normal" || line ~ /-updates|"\*:|(origin|o|site)=(\*|kali)/ ? "normal" : "security"
+        }
+        END { print kind }')
+    package_settings=/etc/apt/apt.conf.d/50unattended-upgrades
+    package_copy=/usr/share/unattended-upgrades/50unattended-upgrades
+    sources_from=
+    for file in /etc/apt/apt.conf /etc/apt/apt.conf.d/*; do
+        case ${file##*/} in
+            50unattended-upgrades) [ -f "$package_copy" ] && ! cmp -s "$package_settings" "$package_copy" || continue ;;
+            52auto-updates|apt.conf) ;;
+            *.conf) ;;
+            # Apt does not read a file with another end, such as .bak.
+            *.*) continue ;;
+        esac
+        # Our own file leaves the list out when only security updates were wanted.
+        [ "${file##*/}" != 52auto-updates ] || [ ! -f "$file" ] || sources_from=$file
+        ! grep -Eiqs '^[[:space:]]*Unattended-Upgrade::(Allowed-Origins|Origins-Pattern)' "$file" || sources_from=$file
+    done
+    [ "$sources_now" != security ] || [ -z "$sources_from" ] || security_only=1
+    debug "Updates in force: $(quoted "$sources_now"). File that chose them: $(quoted "$sources_from"). The untouched file of the package does not count."
+}
+
+# Usage: dnf_value KEY. Prints the value of KEY in the [commands] of $dnf_file, without quotes around it.
+dnf_value() {
+    awk -v key="$1" '
+        /^[ \t]*\[/ { in_commands = /^[ \t]*\[commands\]/; next }
+        in_commands && match($0, /=/) {
+            name = substr($0, 1, RSTART - 1)
+            gsub(/[ \t]/, "", name)
+            if (name != key) next
+            value = substr($0, RSTART + 1)
+            gsub(/^[ \t]+|[ \t]+$/, "", value)
+            if (value ~ /^".*"$/) value = substr(value, 2, length(value) - 2)
+        }
+        END { print value }' "$dnf_file"
+}
+
+# Reads the settings in force on dnf systems.
+settings_dnf() {
+    if [ ! -f "$dnf_file" ]; then
+        debug "There is no '$dnf_file', so the usual defaults are used."
+        return 0
+    fi
+    dnf_ours=0
+    ! is_ours "$dnf_file" || dnf_ours=1
+    show_read rpm -Vf "$dnf_file"
+    # rpm shows a 5 as the third sign when the text of a file is not the one of its package.
+    if [ "$dnf_ours" -eq 0 ] && rpm -qf "$dnf_file" >/dev/null 2>&1 && ! rpm -Vf "$dnf_file" 2>/dev/null | grep -q "^..5.* $dnf_file\$"; then
+        debug "'$dnf_file' is the untouched file of the package, so nothing in it counts as chosen."
+        return 0
+    fi
+    # Everything below [commands], such as mail settings.
+    dnf_sections=$(awk '/^[ \t]*\[/ { other = !/^[ \t]*\[commands\]/ } other' "$dnf_file")
+    [ "$(dnf_value upgrade_type)" != security ] || security_only=1
+    value_now=$(dnf_value reboot)
+    command_now=$(dnf_value reboot_command)
+    case $value_now in
+        when-needed|when-changed) restart_now=y ;;
+        never) restart_now=n ;;
+        # An earlier run of this script writes no such line for no restart.
+        '') [ "$dnf_ours" -eq 0 ] || restart_now=n ;;
+    esac
+    time_now=$(printf '%s\n' "$command_now" | sed -n 's/^[^ ]*shutdown -r \([^ ]*\).*/\1/p')
+    if [ -n "$time_now" ]; then
+        command_now=
+    elif [ -n "$command_now" ]; then
+        time_now=$command_now
+    elif [ "$restart_now" = y ]; then
+        # What dnf-automatic does without a command.
+        time_now=+5
+    fi
+    [ "$value_now" != when-changed ] || dnf_reboot=when-changed
+    debug "In force in '$dnf_file': reboot $(quoted "$value_now"), restart time or command $(quoted "$time_now"), only security updates: $security_only."
+}
+
+# Reads the settings in force on Arch, from a service with the name of ours.
+settings_pacman() {
+    if [ ! -f "$arch_service" ]; then
+        debug "There is no '$arch_service', so the usual defaults are used."
+        log "This adds a timer of its own. If you have another timer that installs updates, turn that one off."
+        return 0
+    fi
+    time_now=$(sed -n "s/^Exec.*shutdown -r \([^ '\"]*\).*/\1/p" "$arch_service" | tail -n 1)
+    if [ -n "$time_now" ] || grep -Eq '^Exec.*(shutdown|reboot)' "$arch_service"; then restart_now=y; else restart_now=n; fi
+    debug "In force in '$arch_service': restart '$restart_now', time $(quoted "$time_now")."
+}
+
+# Usage: is_ours FILE. Succeeds when an earlier run wrote FILE. Only the start of its first line counts, as earlier versions wrote no
+# address behind it.
+is_ours() {
+    [ -f "$1" ] && head -n 1 "$1" | grep -Eq '^(#|//) Written by auto-updates\.sh'
+}
+
+# Usage: save_copy FILE. Saves a copy of a FILE that this script did not write, before it is replaced.
+save_copy() {
+    if [ ! -f "$1" ]; then
+        debug "There is no '$1' yet, so no copy is saved."
+    elif is_ours "$1"; then
+        debug "'$1' is from an earlier run of this script, so no copy of it is saved."
+    else
+        backup="$1.$(state_stamp).bak"
+        run cp -p "$1" "$backup"
+        warn "Old '$1' saved as '$backup'."
+    fi
+}
+
+# Usage: read_timer TIMER TIME. Sets $timer_lines to the OnCalendar and RandomizedDelaySec lines for TIMER, and $updates_when to words for
+# them. When a file in /etc sets the time of TIMER, that time and its delay stay. Else it is every day at TIME.
+read_timer() {
+    timer_times='' timer_delay=''
+    show_read systemctl show "$1" -p FragmentPath -p DropInPaths -p TimersCalendar -p RandomizedDelayUSec
+    timer_shown=$(systemctl show "$1" -p FragmentPath -p DropInPaths -p TimersCalendar -p RandomizedDelayUSec 2>/dev/null) || :
+    if printf '%s\n' "$timer_shown" | grep -Eq "^(FragmentPath|DropInPaths)=(.* )?/etc/systemd/system/$1"; then
+        # Such as TimersCalendar={ OnCalendar=*-*-* 03:00:00 ; next_elapse=... }, with a line for each time. The seconds go when they are 00.
+        timer_times=$(printf '%s\n' "$timer_shown" |
+            sed -n 's/^TimersCalendar={ OnCalendar=\(.*\) ; next_elapse=.*/\1/p' | sed 's/^\(\*-\*-\* [0-9]*:[0-9]*\):00$/\1/')
+        timer_delay=$(printf '%s\n' "$timer_shown" | sed -n 's/^RandomizedDelayUSec=//p')
+    fi
+    debug "Time of '$1' that a file in /etc sets: $(quoted "$timer_times"), with a delay of $(quoted "$timer_delay"). With $none_text, it becomes '$2'."
+    [ -n "$timer_times" ] || { timer_times="*-*-* $2" timer_delay=15m; }
+    timer_lines="$(printf '%s\n' "$timer_times" | sed 's/^/OnCalendar=/')
+RandomizedDelaySec=${timer_delay:-15m}"
+    updates_when=$(printf '%s\n' "$timer_times" | sed -n 's/^\*-\*-\* \([0-9]*:[0-9]*\)$/\1/p')
+    if [ "$timer_times" = "*-*-* $updates_when" ]; then updates_when="every day at '$updates_when'"; else updates_when="at these times: $(quoted "$timer_times")"; fi
+    [ "$timer_times" = "*-*-* $2" ] || log "The timer '$1' runs $updates_when now. That stays as it is."
+}
+
+# Usage: set_timer TIMER TIME.
 set_timer() {
+    read_timer "$1" "$2"
+    save_copy "/etc/systemd/system/$1.d/override.conf"
     run mkdir -p "/etc/systemd/system/$1.d"
     show_write "/etc/systemd/system/$1.d/override.conf"
     cat > "/etc/systemd/system/$1.d/override.conf" <<EOF
 # Written by auto-updates.sh from $repo
-# Running it again replaces this file.
+# Running it again replaces this file, but keeps the times in it.
 [Timer]
 OnCalendar=
-OnCalendar=*-*-* $2
-RandomizedDelaySec=15m
+$timer_lines
 Persistent=true
 EOF
 }
@@ -118,6 +289,8 @@ updates_apt() {
         *) origins='Allowed-Origins { "${distro_id}:${distro_codename}-updates"; }' ;;
     esac
     debug "System ID: $(quoted "$os_id"). Updates next to the security ones come from: $origins"
+    origins="Unattended-Upgrade::$origins;"
+    [ "$security_only" -eq 0 ] || origins='// Only security updates, as this system had it that way.'
     if [ -f /etc/apt/apt.conf.d/52auto-updates ]; then debug "The settings file of an earlier run is replaced."; else debug "There is no settings file of an earlier run."; fi
 
     # This file is read after the packaged settings, so those stay untouched.
@@ -128,9 +301,9 @@ updates_apt() {
 // Running it again replaces this file.
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
-Unattended-Upgrade::$origins;
-Unattended-Upgrade::Remove-Unused-Dependencies "true";
-Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+$origins
+Unattended-Upgrade::Remove-Unused-Dependencies "$unused_packages";
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "$unused_kernels";
 Unattended-Upgrade::Automatic-Reboot "$reboot";
 Unattended-Upgrade::Automatic-Reboot-Time "${reboot_when:-+20}";
 EOF
@@ -158,24 +331,17 @@ updates_dnf() {
     fi
     debug "Timer of dnf-automatic on this system: '$timer'. Restart when needed: $reboot."
 
-    dnf_file=/etc/dnf/automatic.conf
-    # Only the start of the line counts, as earlier versions wrote no address behind it.
-    if [ -f "$dnf_file" ] && ! head -n 1 "$dnf_file" | grep -q '^# Written by auto-updates\.sh'; then
-        backup="$dnf_file.$(state_stamp).bak"
-        run cp -p "$dnf_file" "$backup"
-        warn "Old '$dnf_file' saved as '$backup'."
-    elif [ -f "$dnf_file" ]; then
-        debug "'$dnf_file' is from an earlier run of this script, so no copy of it is saved."
-    else
-        debug "There is no '$dnf_file' yet, so no copy is saved."
-    fi
+    save_copy "$dnf_file"
     show_write "$dnf_file"
+    upgrade_type=default
+    [ "$security_only" -eq 0 ] || upgrade_type=security
     # The timer already waits a random time. Without random_sleep = 0, dnf 4 adds up to 5 minutes to that.
     {
-        printf '# Written by auto-updates.sh from %s\n# Running it again replaces this file.\n' "$repo"
-        printf '[commands]\nupgrade_type = default\nrandom_sleep = 0\ndownload_updates = yes\napply_updates = yes\n'
-        [ "$reboot" = false ] || printf 'reboot = when-needed\nreboot_command = shutdown -r %s\n' "$reboot_when"
-        printf '\n[emitters]\nemit_via = stdio\n'
+        printf '# Written by auto-updates.sh from %s\n# Running it again replaces the part [commands]. The other parts stay.\n' "$repo"
+        printf '[commands]\nupgrade_type = %s\nrandom_sleep = 0\ndownload_updates = yes\napply_updates = yes\n' "$upgrade_type"
+        [ "$reboot" = false ] || printf 'reboot = %s\nreboot_command = %s\n' "$dnf_reboot" "${reboot_command:-shutdown -r $reboot_when}"
+        printf '\n%s\n' "${dnf_sections:-[emitters]
+emit_via = stdio}"
     } > "$dnf_file"
 
     set_timer "$timer" 03:00
@@ -189,8 +355,10 @@ updates_pacman() {
     # A kernel update removes the modules of the running kernel. A container never had them, so it never restarts.
     # In a service file, $$ stands for one $.
     [ "$reboot" = false ] || update="/bin/sh -c 'kernel=/usr/lib/modules/\$\$(uname -r)/kernel; had=0; [ ! -d \"\$\$kernel\" ] || had=1; $update || exit 1; [ \"\$\$had\" = 0 ] || [ -d \"\$\$kernel\" ] || shutdown -r $reboot_when'"
-    show_write /etc/systemd/system/auto-updates.service
-    cat > /etc/systemd/system/auto-updates.service <<EOF
+    read_timer auto-updates.timer 03:00
+    save_copy "$arch_service"
+    show_write "$arch_service"
+    cat > "$arch_service" <<EOF
 # Written by auto-updates.sh from $repo
 # Running it again replaces this file.
 [Unit]
@@ -202,16 +370,16 @@ After=network-online.target
 Type=oneshot
 ExecStart=$update
 EOF
+    save_copy /etc/systemd/system/auto-updates.timer
     show_write /etc/systemd/system/auto-updates.timer
     cat > /etc/systemd/system/auto-updates.timer <<EOF
 # Written by auto-updates.sh from $repo
-# Running it again replaces this file.
+# Running it again replaces this file, but keeps the times in it.
 [Unit]
 Description=Install all updates every day
 
 [Timer]
-OnCalendar=*-*-* 03:00
-RandomizedDelaySec=15m
+$timer_lines
 Persistent=true
 
 [Install]
@@ -257,31 +425,45 @@ main() {
     esac
     check_given check_time "$reboot_at"
     check_given check_minutes "$reboot_after"
+
+    # What is set on this machine now, also by hand. These are the defaults of the questions.
+    dnf_file=/etc/dnf/automatic.conf
+    arch_service=/etc/systemd/system/auto-updates.service
+    restart_now='' time_now='' command_now='' security_only=0 dnf_sections='' dnf_reboot=when-needed reboot_command=''
+    if command -v apt-get >/dev/null 2>&1; then
+        settings_apt
+    elif command -v dnf >/dev/null 2>&1; then
+        settings_dnf
+    else
+        settings_pacman
+    fi
+    if [ "$security_only" -eq 1 ]; then
+        ask_yes "Only security updates install by themselves now. Install the normal updates too?" n
+        if [ "$answer" -eq 1 ]; then security_only=0; else log "Only security updates install by themselves. That stays as it is."; fi
+    fi
+
     if [ -z "$reboot_at$reboot_after$reboot" ]; then
         by_clock='At a clock time'
         by_minutes='Some minutes after the update has finished'
-        restart_now=y when_now=$by_minutes at_now=03:45 after_now=20
-        earlier_file=
-        # The defaults are what an earlier run set.
-        for file in /etc/apt/apt.conf.d/52auto-updates /etc/dnf/automatic.conf /etc/systemd/system/auto-updates.service; do
-            can_ask && grep -qs 'Written by auto-updates.sh' "$file" || continue
-            time_now=$(sed -n "s/.*Automatic-Reboot-Time \"\(.*\)\".*/\1/p; s/.*shutdown -r \([^ ']*\).*/\1/p" "$file")
-            ! grep -q 'Automatic-Reboot "false"' "$file" || time_now=
-            earlier_file=$file
-            debug "Restart time that an earlier run set in '$file': $(quoted "$time_now"). It is the default, and $none_text means no restart."
-            case $time_now in
-                '') restart_now=n ;;
-                +*) when_now=$by_minutes after_now=${time_now#+} ;;
-                *) when_now=$by_clock at_now=$time_now ;;
-            esac
-        done
-        [ -n "$earlier_file" ] || ! can_ask || debug "Found no settings of an earlier run, so the usual defaults are used."
-        ask_yes "Restart if an update needs it, at a time you choose next? Apps then stop for a short time" "$restart_now"
+        by_now=
+        when_now=$by_minutes at_now=03:45 after_now=20
+        case $time_now in
+            '') debug "No restart time is set on this machine, so the default is '$after_now' minutes after the update." ;;
+            +*) if [ -z "$(check_minutes "${time_now#+}")" ]; then after_now=${time_now#+}; else by_now="As it is set now: '$time_now'"; fi ;;
+            *) if [ -z "$(check_time "$time_now")" ]; then when_now=$by_clock at_now=$time_now; else by_now="As it is set now: '$time_now'"; fi ;;
+        esac
+        when_now=${by_now:-$when_now}
+        debug "Default for a restart: '${restart_now:-y}', $(if [ -n "$restart_now" ]; then echo 'as it is set on this machine'; else echo 'as nothing on this machine sets it'; fi). When: $when_now."
+        ask_yes "Restart if an update needs it, at a time you choose next? Apps then stop for a short time" "${restart_now:-y}"
         if [ "$answer" -eq 0 ]; then
             reboot=false
         else
-            choose "When to restart if an update needs it" "$when_now" "$(printf '%s\t%s\n' "$by_minutes" "$by_minutes" "$by_clock" "$by_clock")" 'When'
-            if [ "$answer" = "$by_clock" ]; then
+            [ -z "$by_now" ] || set -- "$by_now" "$by_now"
+            choose "When to restart if an update needs it" "$when_now" "$(printf '%s\t%s\n' "$by_minutes" "$by_minutes" "$by_clock" "$by_clock" "$@")" 'When'
+            if [ -n "$by_now" ] && [ "$answer" = "$by_now" ]; then
+                reboot_when=$time_now reboot_command=$command_now
+                log "The restart time '$time_now' is none that this script sets itself. It stays as it is."
+            elif [ "$answer" = "$by_clock" ]; then
                 ask "Time to restart if an update needs it, in '$(date +%Z)' time" "$at_now" check_time
                 reboot_at=$answer
             else
@@ -290,9 +472,11 @@ main() {
             fi
         fi
     elif [ -n "$reboot_at" ]; then
+        dnf_reboot=when-needed
         from_flag "Restart if an update needs it" --auto-updates-reboot-at yes
         from_flag "Time to restart" --auto-updates-reboot-at "$reboot_at"
     elif [ -n "$reboot_after" ]; then
+        dnf_reboot=when-needed
         from_flag "Restart if an update needs it" --auto-updates-reboot-after yes
         from_flag "Minutes to wait after the update" --auto-updates-reboot-after "$reboot_after"
     else
@@ -300,7 +484,7 @@ main() {
     fi
     if [ "$reboot" != false ]; then
         reboot=true
-        reboot_when=${reboot_at:-+$reboot_after}
+        reboot_when=${reboot_when:-${reboot_at:-+$reboot_after}}
     fi
     debug "Restart when needed: $reboot. Time for the shutdown command: ${reboot_when:-$none_text}."
 
@@ -313,11 +497,15 @@ main() {
     fi
 
     if [ "$reboot" = true ]; then
-        reboot_text="at '$reboot_at'"
-        [ -n "$reboot_at" ] || reboot_text="'$reboot_after' min after the update has finished"
-        success "Updates install every day at 03:00. The system restarts $reboot_text, only when an update needs it."
+        reboot_text="with '$reboot_when', as it was set before"
+        [ -z "$reboot_at" ] || reboot_text="at '$reboot_at'"
+        [ -z "$reboot_after" ] || reboot_text="'$reboot_after' min after the update has finished"
+        reboot_if='only when an update needs it'
+        [ "$dnf_reboot" = when-needed ] || reboot_if="after every update, as 'reboot = $dnf_reboot' was set before"
+        success "Updates install $updates_when. The system restarts $reboot_text, $reboot_if."
         log "To stop a planned restart, run: sudo shutdown -c"
     else
+        success "Updates install $updates_when."
         warn "The system does not restart by itself. Some updates only work after a restart."
     fi
     ! command -v apt-get >/dev/null 2>&1 ||

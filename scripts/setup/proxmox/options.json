@@ -15,15 +15,15 @@
         "Proxmox"
       ],
       "runAs": "root",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh -s --",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh | sh -s -- {args}",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ubuntu-container.sh | sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ubuntu-container.sh | sh -s -- {args}",
       "notes": [
         "Run it as root on the Proxmox host.",
         "Before creating anything, it shows every setting and asks you to confirm.",
         "It writes a note on the container's Summary page in Proxmox, with its host name as the title, the important details and a command to make another one like it, without a fixed address and without a MAC address you chose. While the setup runs, or if it stopped, the note says so.",
         "First you tick the scripts to run. Then each of them that has something to set shows one table of settings. A setting from the command line is not asked again.",
         "At the end it updates every package in the container, and restarts the container if that needs it.",
-        "It never changes a container that already exists.",
+        "It never creates over, removes, resizes or restarts a container that already exists. It can set one up again with sync-machine.sh, after asking.",
         "It never waits for you after you confirm. What is left, such as the Tailscale sign-in and the passwords, goes in a to-do script that you start with one line."
       ],
       "needsOneOf": [
@@ -1064,17 +1064,20 @@
           ]
         },
         {
-          "flag": "--ignore-failed-tests",
+          "flag": "--setup-again",
           "type": "boolean",
           "group": "Run",
-          "description": "Goes on without a question when the tests of the newest commit failed or were cancelled. The warning still shows.",
+          "description": "Sets up the existing container of --id again without asking first. Options for a new container and its steps do not work with it.",
+          "requires": [
+            "--id"
+          ],
           "default": false
         },
         {
           "flag": "--defaults",
           "type": "boolean",
           "group": "Run",
-          "description": "Asks no questions and uses the default for everything left out. Stops if --user is missing.",
+          "description": "Asks no questions and uses the default for everything left out. Stops if --user is missing. Answers of the last run are not used.",
           "default": false
         },
         {
@@ -1100,7 +1103,7 @@
           "flag": "--no-state-file",
           "type": "boolean",
           "group": "Run",
-          "description": "Leaves no state files or other logs, on the host or inside the container. If a run fails, there is then nothing to look at afterwards.",
+          "description": "Leaves no state files or other logs, on the host or inside the container. If a run fails, there is then nothing to look at afterwards. Answers are not saved or used.",
           "default": false,
           "conflicts": [
             "--state-dir"

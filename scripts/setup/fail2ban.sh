@@ -1,11 +1,11 @@
 #!/bin/sh
 # Installs Fail2Ban and bans addresses with too many failed SSH logins. By default for one hour, after three in ten minutes.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/fail2ban.sh | sudo sh -s -- [--fail2ban-never-ban <addressOrRange>] [--fail2ban-ban-after-failed-logins <failedLoginCount>] [--fail2ban-ban-duration <banDuration>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/fail2ban.sh | sudo sh -s -- [--fail2ban-never-ban <addressOrRange>] [--fail2ban-ban-after-failed-logins <failedLoginCount>] [--fail2ban-ban-duration <banDuration>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.3'
+version='1.8.0'
 title='Fail2ban setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Fail2Ban and bans addresses with too many failed SSH logins. By default for one hour, after three in ten minutes.'
@@ -60,8 +60,8 @@ load_shared() {
     for load_name in "$@"; do
         load_at=$((load_at + 1))
         # The script itself can come in through stdin, so curl must not read that.
-        load_error=$(curl -q -fsS --proto '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
-            "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shared/$load_name" 2>&1 </dev/null) ||
+        load_error=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
+            "https://github.com/febkosq8/utils-scripts/releases/latest/download/$load_name" 2>&1 </dev/null) ||
             load_fail "$(printf '%s\n' "${load_error:-curl failed.}" | head -n 1)"
         [ "$(tail -n 1 "$load_dir/$load_name" 2>/dev/null)" = "# <--Febkosq8 $load_name - end-->" ] ||
             load_fail "the file is not complete."
@@ -84,6 +84,44 @@ check_failed_logins() {
 check_duration() {
     printf '%s\n' "$1" | grep -Eq '^[1-9][0-9]{0,4}[mhd]$' ||
         printf "Not a ban time: '%s'. Use a number with m, h or d, such as 30m, 1h or 7d.\n" "$1"
+}
+
+# Usage: setting_now NAME. Prints what Fail2Ban uses for SSH now: from the service, or from its settings files when the service is off.
+# "get" shows the addresses as a drawn list, and -d shows each setting as a list such as ['set', 'sshd', 'bantime', '1h'].
+setting_now() {
+    now=
+    if command -v fail2ban-client >/dev/null 2>&1; then
+        now=$(fail2ban-client get sshd "$1" 2>/dev/null | sed -n 's/^[|`]- //p; /^-*[0-9][0-9.]*$/p') || :
+        [ -n "$now" ] || now=$(fail2ban-client -d 2>/dev/null | awk -v name="$1" '
+            { gsub(/[][",\047]+/, " "); gsub(/ +/, " "); sub(/^ /, ""); sub(/ $/, "") }
+            $1 == "set" && $2 == "sshd" && ($3 == name || $3 == "add" name) { sub(/^[^ ]+ [^ ]+ [^ ]+ ?/, ""); print }') || :
+    fi
+    # Such as when Fail2Ban was removed.
+    [ -n "$now" ] || [ ! -f "$config_file" ] || now=$(sed -n "s/^$1 = //p" "$config_file")
+    [ -z "$now" ] || printf '%s\n' "$now" | paste -sd ' ' -
+}
+
+# Usage: set_on_purpose NAME VALUE PACKAGE_VALUE. Succeeds when VALUE is not the one that the package comes with, or a file next to the
+# ones of the package sets it.
+set_on_purpose() {
+    [ -n "$2" ] || return 1
+    [ "$2" = "$3" ] || return 0
+    for file in /etc/fail2ban/jail.local /etc/fail2ban/jail.d/*; do
+        [ ! -f "$file" ] || ! grep -Eq "^$1[[:space:]]*[=:]" "$file" || return 0
+    done
+    return 1
+}
+
+# Usage: time_text TIME. Prints a number of seconds with m, h or d when it fits. Anything else stays as it is.
+time_text() {
+    case $1 in
+        ''|0*|*[!0-9]*) printf '%s\n' "$1" ;;
+        *)
+            if [ $(($1 % 86400)) -eq 0 ]; then echo "$(($1 / 86400))d"
+            elif [ $(($1 % 3600)) -eq 0 ]; then echo "$(($1 / 3600))h"
+            elif [ $(($1 % 60)) -eq 0 ]; then echo "$(($1 / 60))m"
+            else printf '%s\n' "$1"; fi ;;
+    esac
 }
 
 main() {
@@ -117,17 +155,28 @@ main() {
     check_given check_addresses "${extra# }"
     check_given check_failed_logins "$failed_logins"
     check_given check_duration "$duration"
-    # The defaults of the questions are what an earlier run set.
-    never_now='' failed_now='' ban_now=''
-    if can_ask && [ -f "$config_file" ]; then
-        never_now=$(sed -n 's/^ignoreip = //p' "$config_file" | tr ' ' '\n' | grep -vxF -e "$(printf '%s\n' "$ignore" | tr ' ' '\n')" | paste -sd ' ' -)
-        failed_now=$(sed -n 's/^maxretry = //p' "$config_file")
-        ban_now=$(sed -n 's/^bantime = //p' "$config_file")
-        debug "An earlier run set in '$config_file': never ban $(quoted "$never_now"), failed logins $(quoted "$failed_now"), ban time $(quoted "$ban_now"). These are the defaults."
-    elif can_ask; then
-        debug "There is no '$config_file' of an earlier run, so the usual defaults are used."
-    fi
+    # The defaults are what is in force now. A value that only comes with the package does not count.
+    show_read fail2ban-client get sshd ignoreip
+    never_now='' never_odd='' window=10m
+    # Fail2Ban can show 127.0.0.1/8 as 127.0.0.0/8.
+    for address in $(setting_now ignoreip); do
+        case " $ignore 127.0.0.0/8 127.0.0.1 " in *" $address "*) continue ;; esac
+        if [ -z "$(check_addresses "$address")" ]; then never_now="$never_now $address"; else never_odd="$never_odd $address"; fi
+    done
+    never_now=${never_now# }
+    failed_now=$(setting_now maxretry)
+    ban_now=$(time_text "$(setting_now bantime)")
+    window_now=$(time_text "$(setting_now findtime)")
+    debug "Fail2Ban now: never ban $(quoted "$never_now$never_odd"), failed logins $(quoted "$failed_now"), ban time $(quoted "$ban_now"), time window $(quoted "$window_now")."
+    set_on_purpose maxretry "$failed_now" 5 || failed_now=
+    set_on_purpose bantime "$ban_now" 10m || ban_now=
+    ! set_on_purpose findtime "$window_now" 10m || window=$window_now
+    debug "Defaults from that: failed logins $(quoted "$failed_now"), ban time $(quoted "$ban_now"). An empty one was not set on purpose or could not be read, so the usual default is used."
+    [ "$window" = 10m ] || log "Failed logins count together within '$window', as now."
     if [ -z "$extra" ]; then
+        # The question does not take these, such as a host name.
+        [ -z "$never_odd" ] || log "These stay on the list of addresses to never ban, as they are set now: $(quoted "${never_odd# }")."
+        ignore=$ignore$never_odd
         ask_kept "Addresses to never ban, next to this computer and Tailscale devices, separated by spaces" "$never_now" check_addresses
         extra=$answer
     else
@@ -135,12 +184,18 @@ main() {
     fi
     if [ -n "$failed_logins" ]; then
         from_flag "Failed logins before a ban" --fail2ban-ban-after-failed-logins "$failed_logins"
+    elif [ -n "$failed_now" ] && [ -n "$(check_failed_logins "$failed_now")" ]; then
+        failed_logins=$failed_now
+        log "Failed logins before a ban stay at '$failed_now', which the question does not take. To change that, use --fail2ban-ban-after-failed-logins <failedLoginCount>."
     else
         ask "Failed logins before a ban" "${failed_now:-3}" check_failed_logins
         failed_logins=$answer
     fi
     if [ -n "$duration" ]; then
         from_flag "Ban time" --fail2ban-ban-duration "$duration"
+    elif [ -n "$ban_now" ] && [ -n "$(check_duration "$ban_now")" ]; then
+        duration=$ban_now
+        log "The ban time stays at '$ban_now', which the question does not take. In Fail2Ban, a time below 0 is a ban without an end. To change that, use --fail2ban-ban-duration <banDuration>."
     else
         ask "Ban time, such as 30m, 1h or 7d" "${ban_now:-1h}" check_duration
         duration=$answer
@@ -151,7 +206,7 @@ main() {
     show_read sshd -T
     ports=$(sshd -T | awk 'tolower($1) == "port" { print $2 }' | sort -u | paste -sd, -)
     [ -n "$ports" ] || fail "Could not read the SSH port."
-    debug "SSH ports: $ports. Never ban: $ignore. Ban after '$failed_logins' failed logins, for '$duration'."
+    debug "SSH ports: $ports. Never ban: $ignore. Ban after '$failed_logins' failed logins within '$window', for '$duration'."
 
     log "Installing Fail2Ban."
     if command -v pacman >/dev/null 2>&1; then
@@ -184,7 +239,7 @@ port = $ports
 backend = systemd
 ignoreip = $ignore
 bantime = $duration
-findtime = 10m
+findtime = $window
 maxretry = $failed_logins
 banaction = nftables-multiport
 EOF

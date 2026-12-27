@@ -15,7 +15,7 @@ Every setting has an option. The script checks each answer at once, and asks aga
 
 > [!TIP]
 > - The script asks about most options you leave out. Enter picks the default. In `(y/N)` the default is the capital letter.
-> - It does not ask what it knows already or what has only one answer, but says what it uses. When you run it again, most defaults are what you set before.
+> - It does not ask what it knows already or what has only one answer, but says what it uses. Most defaults are what is set on the machine now, also when you set it by hand.
 > - A list takes one entry: `[Up/Down] Move`, `[Enter] Accept`. A number jumps to that row.
 > - A checkbox list takes several: `[Up/Down] Move`, `[Space] Select`, `[Enter] Accept`, `[A] Select all`, `[C] Clear all selection`.
 > - On a simple terminal you type the numbers instead. A checkbox list then also takes `all` or `none`.
@@ -49,7 +49,7 @@ Every script takes these:
 
 ## Shared files
 
-Code that several scripts need is in [`shared/`](./shared). A script first downloads the files it needs from this repository into a private temp folder, loads them and deletes them. If one is missing or incomplete, the script stops before it asks or changes anything.
+Code that several scripts need is in [`shared/`](./shared). A script first downloads the files it needs from the [latest release](https://github.com/febkosq8/utils-scripts/releases/latest) into a private temp folder, loads them and deletes them. If one is missing or incomplete, the script stops before it asks or changes anything.
 
 ## State files
 
@@ -59,7 +59,15 @@ Unless you give `--no-state-file`, each run writes a state file with everything 
 - Name: `<scriptName>-<dateAndTime>_UTC.log`, such as `firewall-25-Dec-2026_17-05-04_UTC.log`.
 - Kept: the last 10 runs of each script. Older ones are deleted.
 
+### Answers of the last run
+
+[Machine sync](#machine-sync) and a new [Proxmox container](./proxmox/README.md#ubuntu-container) save your answers in `<scriptName>-answers.txt`, in the folder of the state files. Only you can read it. The next run asks if it should use them as the defaults. You still see every question.
+
+Never saved: root or password login, sudo without a password, Docker without `sudo`, and anything about keys. Delete the file to forget the answers. With `--defaults`, `--no-state-file` or no terminal, the file is not read or written.
+
 ## Order
+
+To set up a machine again, or to bring an old one in line, use [Machine sync](#machine-sync). It runs these scripts for you.
 
 | # | Script | What it does | Run as |
 | --- | --- | --- | --- |
@@ -86,32 +94,91 @@ Unless you give `--no-state-file`, each run writes a state file with everything 
 
 On Arch, run [Base system](#base-system) first, also when you come back later. It updates the package list, which the other scripts need.
 
-## Base System
+## Machine Sync
 
-**Interactive mode** - asks for the settings.
+**Interactive mode** - shows what is set up here, and asks which steps to run.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/base-system.sh | sudo sh -s --
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/sync-machine.sh | sudo sh -s --
 ```
 
 **Examples with CLI flags**
 
 ```sh
 # Show more detail while it runs
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/base-system.sh | sudo sh -s -- --verbose
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/sync-machine.sh | sudo sh -s -- --verbose
+```
+
+```sh
+# Run only these two steps
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/sync-machine.sh | sudo sh -s -- --steps firewall,fail2ban
+```
+
+```sh
+# Ask nothing and run every step that starts ticked
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/sync-machine.sh | sudo sh -s -- --defaults
+```
+
+Brings a machine in line with the newest version of these scripts, also when it was set up by hand or with an older version. It looks at what is set up, shows all steps in a table, and runs the script of each ticked step in the order above. Each script asks its own questions. If a step fails, the others still run. At the end a table shows how each step went, with a command that runs only the ones that are not done.
+
+> [!CAUTION]
+> The step `harden-ssh` turns root login and password login off, unless you say yes to them. First make sure that you can log in with an SSH key. If you are connected over SSH, run this in `tmux` or on the console, as a step can cut the connection.
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--steps <stepName>,<stepName>` | Runs only these steps, without the table. A step has the name of its script without `.sh`. You can repeat it. | The steps that start ticked |
+| `--user <userName>` | The user for the steps that do not run as root. | The user who called `sudo`, or the only normal user |
+
+The steps `git`, `shell-profile`, `node` and `vscode-tunnel` run as your user, the others as root. It does not run on a Proxmox host. Run it inside each container or VM.
+
+What the table says:
+
+| Found | Meaning |
+| --- | --- |
+| By our script | One of these scripts set it up. |
+| Found, not ours | It is set up, but not by these scripts. |
+| Found | It is set up. The script leaves no mark, so nobody can tell by whom. |
+| Not found | It is not set up. |
+| Cannot tell | Only for `base-system`, which always starts ticked. |
+
+What is found starts ticked. These do not, also when they are found:
+
+| Step | Starts without a tick |
+| --- | --- |
+| `create-user` | Unless it made a user here before |
+| `harden-ssh`, `firewall`, `fail2ban`, `login-messages` | Without an SSH server |
+| `firewall` | When UFW is off |
+| `node` | When Node.js does not come from nvm in your home folder |
+| `vscode-tunnel` | When there is no normal user |
+
+With `--defaults`, Tailscale and VS Code Tunnel do not wait for a sign-in. With `--state-dir`, only the steps that run as root write their state file there.
+
+## Base System
+
+**Interactive mode** - asks for the settings.
+
+```sh
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/base-system.sh | sudo sh -s --
+```
+
+**Examples with CLI flags**
+
+```sh
+# Show more detail while it runs
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/base-system.sh | sudo sh -s -- --verbose
 ```
 
 ```sh
 # Set the time zone
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/base-system.sh | sudo sh -s -- --timezone Europe/London
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/base-system.sh | sudo sh -s -- --timezone Europe/London
 ```
 
 ```sh
 # Ask nothing and use the defaults
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/base-system.sh | sudo sh -s -- --defaults
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/base-system.sh | sudo sh -s -- --defaults
 ```
 
-Updates every installed package, installs `sudo`, `vim`, `ping`, `curl`, `wget`, `gnupg`, `htop`, `unzip`, `jq`, `rsync`, `tmux` and `dig`, and turns on time sync. Containers skip time sync, because their host does it. If your system does not offer one of `htop`, `unzip`, `jq`, `rsync`, `tmux` or `dig`, the script shows a warning and goes on without it.
+Updates every installed package, installs `sudo`, `vim`, `ping`, `curl`, `wget`, `gnupg`, `htop`, `unzip`, `jq`, `rsync`, `tmux` and `dig`, and turns on time sync. Containers skip time sync, because their host does it. If time sync was turned off on purpose, the script asks before it turns it on, and `--defaults` leaves it off. Another time program, such as `chrony`, stays as it is. If your system does not offer one of `htop`, `unzip`, `jq`, `rsync`, `tmux` or `dig`, the script shows a warning and goes on without it.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
@@ -122,26 +189,26 @@ Updates every installed package, installs `sudo`, `vim`, `ping`, `curl`, `wget`,
 **Interactive mode** - asks for the settings.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh | sudo sh -s --
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/create-user.sh | sudo sh -s --
 ```
 
 **Examples with CLI flags**
 
 ```sh
 # Show more detail while it runs
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh | sudo sh -s -- --verbose
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/create-user.sh | sudo sh -s -- --verbose
 ```
 
 ```sh
 # Take the public SSH keys from a text file on the web
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh | sudo sh -s -- --user <userName> --add-url-public-ssh-keys <urlToPublicKeys>
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/create-user.sh | sudo sh -s -- --user <userName> --add-url-public-ssh-keys <urlToPublicKeys>
 ```
 
-Creates the user, or updates it if it exists. The user can use `sudo` and read system logs. If `sudo` needs a password and the user has none, the script asks for one. If you ran [Harden SSH](#harden-ssh) before, run it again and choose the new user too, or SSH does not let that user in.
+Creates the user, or updates it if it exists. A new user can use `sudo` and read system logs. If an existing user cannot use `sudo` for everything, the script asks before it allows that, and `--defaults` does not. If `sudo` needs a password and the user has none, the script asks for one. If you ran [Harden SSH](#harden-ssh) before, run it again and choose the new user too, or SSH does not let that user in.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--user <userName>` | The user to create. It cannot be a name that the system itself uses, such as `www-data`. | `<none>`, required |
+| `--user <userName>` | The user to create or update. It cannot be a name that the system itself uses, such as `www-data`. | The user who ran `sudo`, else the only login user. Required if there is neither |
 | `--full-name <fullName>` | The full name of the user's account. It cannot have a colon, a comma or an equals sign. An existing user also gets it. | `<none>`, and an existing name stays |
 | `--github-user <githubNameOrUrl>` | The GitHub account for the option below, by name or `github.com` address. | `<none>` |
 | `--add-user-public-ssh-keys <existingUserName>` | Also accept the public SSH keys of this existing user. Keys that only run a command, have an end date or are of the old type `ssh-dss` are left out. | `<none>` |
@@ -149,7 +216,7 @@ Creates the user, or updates it if it exists. The user can use `sudo` and read s
 | `--add-url-public-ssh-keys <urlToPublicKeys>` | Also accept the public SSH keys in a text file on the web, one per line. The address must start with `https://` and open without a sign-in. | `<none>` |
 | `--add-febkosq8-public-ssh-keys` | Also accept Febkosq8's own public SSH keys, using the [SSH key setup](../ssh/README.md). Febkosq8 can then log in as this user. | Off |
 | `--add-private-ssh-key <pathToPrivateKey>` | Copies this private SSH key to the user's `~/.ssh`, so the user can sign in to other places, such as GitHub. Repeat it for a key of another type. | `<none>` |
-| `--passwordless-sudo` | `sudo` never asks for a password. | Off, and stays on when it is on already, also by a rule of a cloud image or a group |
+| `--passwordless-sudo` | `sudo` never asks for a password. An existing user who cannot use `sudo` for everything gets that too. | Off, and stays on when it is on already, also by a rule of a cloud image or a group |
 | `--no-passwordless-sudo` | `sudo` asks for a password again. Without one, the user cannot use `sudo`. You get a warning if another rule still wins. | Off |
 
 Public keys let someone log in here. The private key lets your user log in elsewhere. The private key is saved under the usual name for its type, such as `id_ed25519`, so there can be one of each type. The script stops if another key has that name.
@@ -181,14 +248,14 @@ sudo userdel <oldUserName>
 **Run** - asks nothing.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/latest-git.sh | sudo sh -s --
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/latest-git.sh | sudo sh -s --
 ```
 
 **Examples with CLI flags**
 
 ```sh
 # Show more detail while it runs
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/latest-git.sh | sudo sh -s -- --verbose
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/latest-git.sh | sudo sh -s -- --verbose
 ```
 
 Installs the newest Git from a source that your system trusts:
@@ -206,24 +273,24 @@ Installs the newest Git from a source that your system trusts:
 **Interactive mode** - asks for the settings.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh -s --
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/git.sh | sh -s --
 ```
 
 **Examples with CLI flags**
 
 ```sh
 # Show more detail while it runs
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh -s -- --verbose
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/git.sh | sh -s -- --verbose
 ```
 
 ```sh
 # Take the name and email from a GitHub account
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh -s -- --github-user <githubNameOrUrl>
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/git.sh | sh -s -- --github-user <githubNameOrUrl>
 ```
 
 ```sh
 # Import a private GPG key and sign every commit with it
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/git.sh | sh -s -- --git-add-private-gpg-key <pathToPrivateGpgKey>
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/git.sh | sh -s -- --git-add-private-gpg-key <pathToPrivateGpgKey>
 ```
 
 Installs Git if it is missing, and sets your name and email.
@@ -253,27 +320,29 @@ A key with a password keeps it. The script never asks for that password, but gpg
 
 A signing key or GitHub over SSH from an earlier run stays on when you leave the option out. To stop signing, choose `<none>` when the script asks for the key. A key that has expired, is revoked or is not made for signing is refused.
 
+Settings of your own stay: `pull.rebase`, `gpg.program` and other short forms for GitHub addresses. A signing key that cannot sign stays too, with a warning, unless you choose another one.
+
 ## Tailscale
 
 **Interactive mode** - asks for the settings.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/tailscale.sh | sudo sh -s --
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/tailscale.sh | sudo sh -s --
 ```
 
 **Examples with CLI flags**
 
 ```sh
 # Show more detail while it runs
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/tailscale.sh | sudo sh -s -- --verbose
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/tailscale.sh | sudo sh -s -- --verbose
 ```
 
 ```sh
 # Share a network with your other Tailscale devices
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/tailscale.sh | sudo sh -s -- --tailscale-routes <networkRange>
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/tailscale.sh | sudo sh -s -- --tailscale-routes <networkRange>
 ```
 
-Installs Tailscale, prints a sign-in link and turns on automatic updates.
+Installs Tailscale, prints a sign-in link and turns on automatic updates. On a device that is signed in already, Tailscale DNS and automatic updates stay off if you turned them off.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
@@ -304,54 +373,56 @@ sudo tailscale set --advertise-routes=
 **Interactive mode** - asks for the settings.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh -s --
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/harden-ssh.sh | sudo sh -s --
 ```
 
 **Examples with CLI flags**
 
 ```sh
 # Show more detail while it runs
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh -s -- --verbose
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/harden-ssh.sh | sudo sh -s -- --verbose
 ```
 
 ```sh
 # Set the port and the user who may log in
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh -s -- --ssh-port <sshPort> --user <userName>
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/harden-ssh.sh | sudo sh -s -- --ssh-port <sshPort> --user <userName>
 ```
 
 ```sh
 # Let two users log in
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh -s -- --ssh-port <sshPort> --user <userName> --user <userName>
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/harden-ssh.sh | sudo sh -s -- --ssh-port <sshPort> --user <userName> --user <userName>
 ```
 
 ```sh
 # Put the default SSH settings file of the system back first
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/harden-ssh.sh | sudo sh -s -- --ssh-port <sshPort> --user <userName> --ssh-reset-config
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/harden-ssh.sh | sudo sh -s -- --ssh-port <sshPort> --user <userName> --ssh-reset-config
 ```
 
 Moves SSH to your port, and turns off root logins and password logins, unless you allow them. Only the users you name can log in.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--ssh-port <sshPort>` | The SSH port. | `<none>`, required |
-| `--user <userName>` | A user who may log in. Repeat the option for more users: `--user <userName> --user <userName>`. | `<none>`, required. The list starts with the user who ran `sudo` ticked, and the users of an earlier run or of a file that is reset |
+| `--ssh-port <sshPort>` | The SSH port. | The port that a line in the SSH settings sets now. Without one, required with `--defaults` |
+| `--user <userName>` | A user who may log in. Repeat the option for more users: `--user <userName> --user <userName>`. | The users in AllowUsers now who have an SSH key. Without any, required with `--defaults`. In the list, the user who ran `sudo` starts ticked too |
 | `--ssh-allow-root-login` | Root can log in too, with an SSH key. With `--ssh-allow-password-login`, a password also works. | Off |
 | `--ssh-allow-password-login` | Users can log in with a password too. | Off |
-| `--ssh-max-login-tries <tryCount>` | How many login tries one connection gets, from 1 to 10. Each key your SSH program offers counts as a try, so raise it if you have many keys. | `3` |
-| `--ssh-block-forwarding` | Blocks tunnels, agent forwarding and X11 forwarding. VS Code Remote and ProxyJump through this server need forwarding, so they stop working. | Off |
-| `--ssh-allow-x11-forwarding` | Lets programs on this server show their windows on your own screen. Cannot be used with `--ssh-block-forwarding`. | Off |
+| `--ssh-max-login-tries <tryCount>` | How many login tries one connection gets, from 1 to 10. Each key your SSH program offers counts as a try, so raise it if you have many keys. | What you set before, else `3` |
+| `--ssh-block-forwarding` | Blocks tunnels, agent forwarding and X11 forwarding. VS Code Remote and ProxyJump through this server need forwarding, so they stop working. | What you set before, else off |
+| `--ssh-allow-x11-forwarding` | Lets programs on this server show their windows on your own screen. Cannot be used with `--ssh-block-forwarding`. | What you set before, else off |
 | `--ssh-reset-config` | Puts the default `/etc/ssh/sshd_config` of the system back, and saves a dated copy of yours next to it. Not on Fedora and RHEL, as they keep no default file. | Off. Asked if lines in your file can clash |
 
 > [!CAUTION]
 > With `--ssh-allow-password-login`, anyone who can reach the SSH port can try passwords.
 
-Root logins and password logins are off by default, also when you run the script again. With `--defaults`, every option you leave out goes back to its default. In the questions, the port, login tries and forwarding start with what is set now.
+Root logins and password logins are off by default, also when you run the script again. The port, users, login tries and forwarding start with what is set now, also when you set it by hand, and `--defaults` keeps them. It stops if it cannot tell the port or the users. A user in AllowUsers without an SSH key is named in a warning and cannot log in after this. The script also warns if you can log in now and cannot after this. No option turns forwarding settings off again, so use the questions for that.
+
+A user whom `DenyUsers` refuses by name stays out. For other lines that refuse users and that this run would drop, such as `AllowGroups`, `--defaults` stops and names them, and the questions start with no user ticked.
 
 The script stops before changing anything if a user has no SSH key, or if a firewall on the system blocks the port. A key with an end date, or one that only runs a command, does not count. With `--ssh-allow-password-login`, a user with a password needs no key.
 
 It also stops, with the old settings in place, if other SSH settings would keep a user out or let in more users, and names the lines to look at. If SSH does not come back on the new port, or if you stop the script before that, it puts the old settings back, also after a reset.
 
-If you changed `/etc/ssh/sshd_config` by hand, your lines can clash with the new settings. The script then shows them in a table and asks if it should put the default file back. A reset removes all of them, also a `Match` block or a `ListenAddress` that you want to keep. Files of others in `/etc/ssh/sshd_config.d` never change.
+If you changed `/etc/ssh/sshd_config` by hand, your lines can clash with the new settings. The script then shows them in a table and asks if it should put the default file back. A reset removes all of them, also a `Match` block or a `ListenAddress` that you want to keep. The port, users, login tries and forwarding are carried over. Without your `ListenAddress`, SSH may listen on every address, so the script warns about that. Files of others in `/etc/ssh/sshd_config.d` never change.
 
 After you change the port, run [Firewall](#firewall) and [Fail2Ban](#fail2ban) again if you use them.
 
@@ -365,30 +436,43 @@ The settings are in `/etc/ssh/sshd_config.d/00-harden-ssh.conf`. A reset is the 
 **Interactive mode** - asks for the settings.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/firewall.sh | sudo sh -s --
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/firewall.sh | sudo sh -s --
 ```
 
 **Examples with CLI flags**
 
 ```sh
 # Show more detail while it runs
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/firewall.sh | sudo sh -s -- --verbose
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/firewall.sh | sudo sh -s -- --verbose
 ```
 
 ```sh
 # Also open the ports of a web server
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/firewall.sh | sudo sh -s -- --firewall-allow-ports 80,443
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/firewall.sh | sudo sh -s -- --firewall-allow-ports 80,443
 ```
 
-Installs UFW, blocks incoming traffic and allows SSH. It reads the port from SSH itself, so run it after you change the port. By default it allows SSH on the main network interface, and on Tailscale if that is installed. On RHEL-like systems such as Rocky Linux, the script also adds EPEL, the extra package source of the Fedora project, because UFW comes from there.
+Installs UFW, blocks incoming traffic and allows SSH. It reads the port from SSH itself, so run it after you change the port. On a new machine it allows SSH on the main network interface, and on Tailscale if that is installed. If UFW is on already, it keeps the SSH rules of now, also when none lets SSH in. On RHEL-like systems such as Rocky Linux, the script also adds EPEL, the extra package source of the Fedora project, because UFW comes from there.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--firewall-interface <interfaceName>` | Allow SSH on this interface instead. Repeat it for more. | The main network interface, `tailscale0` if Tailscale is installed, and the interfaces of an earlier run |
-| `--firewall-allow-ports <port>,<port>` | Also opens these ports, such as `80,443,51820/udp`. A port is TCP, or UDP with `/udp` behind it. They open on the same interfaces as SSH. | `<none>` |
-| `--firewall-forward-tailscale` | Lets Tailscale devices reach the main network. `--tailscale-routes` and `--tailscale-exit-node` work without it, unless you turned off Tailscale's own firewall rules. | Off |
+| `--firewall-interface <interfaceName>` | Allow SSH on this interface instead. Repeat it for more. | What is open now. If UFW is off and has no SSH rule: the main network interface, and `tailscale0` if Tailscale is installed |
+| `--firewall-allow-ports <port>,<port>` | Also opens these ports, such as `80,443,51820/udp`. A port is TCP, or UDP with `/udp` behind it. They open on the same interfaces as SSH. | The ports of an earlier run |
+| `--firewall-forward-tailscale` | Lets Tailscale devices reach the main network. `--tailscale-routes` and `--tailscale-exit-node` work without it, unless you turned off Tailscale's own firewall rules. | As it is now, or else off |
 
-Running it again replaces the rules it added before, so an old port does not stay open. In the questions, only the interfaces of an earlier run, or with an SSH rule of your own, start ticked, so tick `tailscale0` yourself if you added Tailscale later. To close SSH on one, untick it, or name only the ones you want with `--firewall-interface`. To close a port from `--firewall-allow-ports` again, run the script with only the ports you want to keep. To close them all, answer `none`, or run it with `--defaults` and without the option. Other UFW rules stay. Allow any other service you use on another interface, such as the Proxmox dashboard, before you run this. For example:
+Running it again keeps what is open now, also with `--defaults`. If you moved SSH to another port, run it again. The new port opens on the same interfaces, and the old one closes. Your own UFW rules always stay, and the script names them. An SSH rule of your own for some addresses only stays the only one, unless you tick an interface.
+
+To change what is open:
+
+| Change | How |
+| --- | --- |
+| Allow SSH on Tailscale that you added later | Tick `tailscale0`, or name every interface you want with `--firewall-interface` |
+| Close SSH on an interface | Untick it, or name only the ones you want with `--firewall-interface` |
+| Close an extra port | Name only the ports to keep with `--firewall-allow-ports` |
+| Close all extra ports | Answer `none` when the script asks for the ports |
+
+If UFW is off, the script names the programs that would lose their port and asks before it turns UFW on. Without questions it turns UFW on and shows them as a warning. It never turns UFW on if that would close an SSH login of now. It stops and names the rule to remove or the option to use.
+
+Allow any other service you use on another interface, such as the Proxmox dashboard, before you run this. For example:
 
 ```sh
 # Allow the Proxmox dashboard
@@ -403,30 +487,30 @@ sudo ufw allow in on vmbr0 to any port 8006 proto tcp comment 'Proxmox dashboard
 **Interactive mode** - asks for the settings.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/fail2ban.sh | sudo sh -s --
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/fail2ban.sh | sudo sh -s --
 ```
 
 **Examples with CLI flags**
 
 ```sh
 # Show more detail while it runs
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/fail2ban.sh | sudo sh -s -- --verbose
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/fail2ban.sh | sudo sh -s -- --verbose
 ```
 
 ```sh
 # Never ban an address or range of your own
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/fail2ban.sh | sudo sh -s -- --fail2ban-never-ban <addressOrRange>
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/fail2ban.sh | sudo sh -s -- --fail2ban-never-ban <addressOrRange>
 ```
 
-Bans an address after too many failed SSH logins. By default that is one hour, after three failed logins. Only failed logins within 10 minutes count together. It reads the port from SSH, so run it again if you change the port. On RHEL-like systems, the script also adds the package source EPEL, because Fail2Ban comes from there.
+Bans an address after too many failed SSH logins. By default that is one hour, after three failed logins. Only failed logins within 10 minutes count together, or within the time that you set in Fail2Ban yourself. It reads the port from SSH, so run it again if you change the port. On RHEL-like systems, the script also adds the package source EPEL, because Fail2Ban comes from there.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--fail2ban-never-ban <addressOrRange>` | Never ban this address or range, such as `192.168.1.0/24`. Repeat it for more. This computer and Tailscale devices are never banned. | `<none>` |
-| `--fail2ban-ban-after-failed-logins <failedLoginCount>` | Ban after this many failed logins. | `3` |
-| `--fail2ban-ban-duration <banDuration>` | How long a ban lasts, such as `30m`, `1h` or `7d`. | `1h` |
+| `--fail2ban-never-ban <addressOrRange>` | Never ban this address or range, such as `192.168.1.0/24`. Repeat it for more. This computer and Tailscale devices are never banned. | What is set now, else `<none>` |
+| `--fail2ban-ban-after-failed-logins <failedLoginCount>` | Ban after this many failed logins. | What you set before, else `3` |
+| `--fail2ban-ban-duration <banDuration>` | How long a ban lasts, such as `30m`, `1h` or `7d`. | What you set before, else `1h` |
 
-When you run it again, the questions start with what is set now. With `--defaults`, every option you leave out goes back to its default.
+The settings start with what Fail2Ban uses now, also from your own `jail.local`, and `--defaults` keeps them. A value that the script does not take, such as a ban without an end or a host name, stays as it is.
 
 > [!NOTE]
 > [Harden SSH](#harden-ssh) also makes SSH end a connection after 3 wrong tries, or the number you set there. That is a separate limit, and it bans no one.
@@ -436,19 +520,19 @@ When you run it again, the questions start with what is set now. With `--default
 **Interactive mode** - asks for the settings.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shell-profile.sh | sh -s --
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/shell-profile.sh | sh -s --
 ```
 
 **Examples with CLI flags**
 
 ```sh
 # Show more detail while it runs
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shell-profile.sh | sh -s -- --verbose
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/shell-profile.sh | sh -s -- --verbose
 ```
 
 ```sh
 # Install zsh and make it the default shell
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shell-profile.sh | sh -s -- --default-zsh
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/shell-profile.sh | sh -s -- --default-zsh
 ```
 
 Adds the [Bash settings](./bashrc.bash) to `~/.bashrc`: longer history, Vim as the editor, GPG passwords asked in the terminal, and short commands such as `aup`. `aup` updates all packages and apps and cleans up, on any system with apt, dnf, pacman or Homebrew. It asks nothing except your sudo password, and never restarts the machine. The settings sit in a marked block, and running the script again replaces only that block.
@@ -458,6 +542,8 @@ Adds the [Bash settings](./bashrc.bash) to `~/.bashrc`: longer history, Vim as t
 | `--zsh` | Also installs zsh and adds the [zsh settings](./zshrc.zsh) to `~/.zshrc`. | Off |
 | `--default-zsh` | Does the same, and makes zsh your default shell. | Off |
 
+Running the script again updates the settings for zsh too, if they are there. If your old block loaded nvm or pnpm, the block of the Node.js script is added, so they keep working. When a block changes, your old file is first saved next to it, with the time in its name.
+
 If your system does not offer the two zsh plugins, for suggestions and colors, the script shows a warning and installs zsh without them. On RHEL-like systems they are in EPEL.
 
 ## Docker
@@ -465,19 +551,19 @@ If your system does not offer the two zsh plugins, for suggestions and colors, t
 **Interactive mode** - asks for the settings.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/docker.sh | sudo sh -s --
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/docker.sh | sudo sh -s --
 ```
 
 **Examples with CLI flags**
 
 ```sh
 # Show more detail while it runs
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/docker.sh | sudo sh -s -- --verbose
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/docker.sh | sudo sh -s -- --verbose
 ```
 
 ```sh
 # Let a user run Docker without sudo
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/docker.sh | sudo sh -s -- --user <userName>
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/docker.sh | sudo sh -s -- --user <userName>
 ```
 
 Installs and starts Docker.
@@ -494,25 +580,27 @@ Installs and starts Docker.
 **Interactive mode** - asks for the settings.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/node.sh | sh -s --
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/node.sh | sh -s --
 ```
 
 **Examples with CLI flags**
 
 ```sh
 # Show more detail while it runs
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/node.sh | sh -s -- --verbose
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/node.sh | sh -s -- --verbose
 ```
 
 ```sh
 # Also install pnpm and PM2
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/node.sh | sh -s -- --pnpm --pm2
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/node.sh | sh -s -- --pnpm --pm2
 ```
 
-Installs nvm and the newest long-term version of Node.js for your user. A marked block in `~/.bashrc`, and in `~/.zshrc` when zsh is installed, loads nvm. Running the script again replaces only that block. Each run also updates npm to the newest version that works with this Node.js version, and nvm if it is older than the one this script installs.
+Installs nvm and Node.js for your user. The version is the default one you have now in nvm, or else the newest long-term version. A marked block in `~/.bashrc`, and in `~/.zshrc` when zsh is installed, loads nvm. Running the script again replaces only that block. Each run also updates npm to the newest version that works with this Node.js version, and nvm if it is older than the one this script installs.
 
 > [!IMPORTANT]
 > If you use zsh, run this after [Shell Profile](#shell-profile).
+
+If Node.js is here from another source, such as apt, the script names it and asks before it installs a second one. With `--defaults` it only warns. pnpm from its own installer stays as it is.
 
 Each Node.js version has its own global npm packages. So the script shows the ones you have now, and installs their newest versions in the new Node.js version. Global packages of pnpm are updated too. Old Node.js versions stay. If PM2 starts at boot, it is set to use the new version, and the script shows how to move your running apps.
 
@@ -521,7 +609,7 @@ Each Node.js version has its own global npm packages. So the script shows the on
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--node-version <nodeVersion>` | Installs this Node.js version instead, such as `26`. | Newest LTS |
+| `--node-version <nodeVersion>` | Installs this Node.js version instead, such as `26`. | The one you have now, else `lts/*` |
 | `--node-skip-global-packages` | Does not bring your global packages along or update them. | Off |
 | `--pnpm` | Also installs pnpm. | Off |
 | `--pm2` | Also installs PM2 and starts it at boot. Run `pm2 save` after you start your apps. | Off |
@@ -531,14 +619,14 @@ Each Node.js version has its own global npm packages. So the script shows the on
 **Run** - asks nothing.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/cloudflared.sh | sudo sh -s --
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/cloudflared.sh | sudo sh -s --
 ```
 
 **Examples with CLI flags**
 
 ```sh
 # Show more detail while it runs
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/cloudflared.sh | sudo sh -s -- --verbose
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/cloudflared.sh | sudo sh -s -- --verbose
 ```
 
 Installs the program only. To sign in and make a tunnel, run `cloudflared tunnel login`.
@@ -548,41 +636,41 @@ Installs the program only. To sign in and make a tunnel, run `cloudflared tunnel
 **Run** - asks nothing.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh | sudo sh -s --
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/login-messages.sh | sudo sh -s --
 ```
 
 **Examples with CLI flags**
 
 ```sh
 # Show more detail while it runs
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh | sudo sh -s -- --verbose
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/login-messages.sh | sudo sh -s -- --verbose
 ```
 
-Shows a [warning banner](./login-banner.txt) before login, and a [summary](./login-summary.sh) of the system and its recent alerts after login. If `/etc/ssh/sshrc` already has other content, a dated copy is kept next to it. If a user may not read a log, the summary says so for that log.
+Shows a [warning banner](./login-banner.txt) before login, and a [summary](./login-summary.sh) of the system and its recent alerts after login. The script keeps a dated copy of a banner or an `/etc/ssh/sshrc` that it replaces. If a user may not read a log, the summary says so for that log.
 
 ## VS Code Tunnel
 
 **Interactive mode** - asks you to sign in.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode-tunnel.sh | sh -s --
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/vscode-tunnel.sh | sh -s --
 ```
 
 **Examples with CLI flags**
 
 ```sh
 # Show more detail while it runs
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode-tunnel.sh | sh -s -- --verbose
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/vscode-tunnel.sh | sh -s -- --verbose
 ```
 
 ```sh
 # Install it now and sign in later
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/vscode-tunnel.sh | sh -s -- --vscode-tunnel-sign-in-later
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/vscode-tunnel.sh | sh -s -- --vscode-tunnel-sign-in-later
 ```
 
 Sets up a [VS Code Tunnel](https://code.visualstudio.com/docs/remote/tunnels), so you can open this computer in VS Code or a browser from anywhere. It installs only Microsoft's small program for tunnels, not the editor, as `~/.local/bin/code`. The download must match Microsoft's SHA-256 checksum. A VS Code that is already installed stays as it is.
 
-You sign in with GitHub or Microsoft, and answer Microsoft's licence question yourself. The tunnel then runs as a service of your user and starts with the computer, also when you are not logged in. Its name is the host name, up to 20 characters. If the tunnel already runs, the script changes nothing. Without a terminal, it only installs the program and shows the commands for the rest.
+You sign in with GitHub or Microsoft, and answer Microsoft's licence question yourself. The tunnel then runs as a service of your user and starts with the computer, also when you are not logged in. A tunnel you had before keeps its name. A new one gets the host name, up to 20 characters. If the tunnel already runs, the script changes nothing. Without a terminal, it only installs the program and shows the commands for the rest.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
@@ -596,19 +684,19 @@ You sign in with GitHub or Microsoft, and answer Microsoft's licence question yo
 **Interactive mode** - asks for the settings.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/remote-desktop.sh | sudo sh -s --
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/remote-desktop.sh | sudo sh -s --
 ```
 
 **Examples with CLI flags**
 
 ```sh
 # Show more detail while it runs
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/remote-desktop.sh | sudo sh -s -- --verbose
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/remote-desktop.sh | sudo sh -s -- --verbose
 ```
 
 ```sh
 # Open an Xfce desktop to your Tailscale devices only
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/remote-desktop.sh | sudo sh -s -- --user <userName> --remote-desktop-session xfce --remote-desktop-interface tailscale0
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/remote-desktop.sh | sudo sh -s -- --user <userName> --remote-desktop-session xfce --remote-desktop-interface tailscale0
 ```
 
 Installs xRDP on `apt` and `dnf` systems, so you can open a new desktop session with Remote Desktop on port 3389. The desktop itself must already be installed. Running it again with another interface removes the old firewall rule. On RHEL-like systems, the script also adds the package source EPEL, because xRDP comes from there.
@@ -618,8 +706,8 @@ It does not work on Arch, which has xRDP only in the AUR. Arch does not check th
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `--user <userName>` | The user who opens the desktop. | `<none>`, required |
-| `--remote-desktop-session <desktopName>` | `xfce`, `gnome` or `kde`. | `<none>`, required |
-| `--remote-desktop-interface <interfaceName>` | The only network interface that may connect. | `<none>`, required |
+| `--remote-desktop-session <desktopName>` | `xfce`, `gnome` or `kde`. | The desktop in `.xsession`, else required |
+| `--remote-desktop-interface <interfaceName>` | The only network interface that may connect. | The interface where port 3389 is open now, else required |
 
 > [!WARNING]
 > Everyone on the network you pick sees the login screen, so `tailscale0` is the safest choice.
@@ -631,14 +719,14 @@ The script stops if the firewall is off, because xRDP listens on every interface
 **Run** - asks nothing.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/quiet-messages.sh | sudo sh -s --
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/quiet-messages.sh | sudo sh -s --
 ```
 
 **Examples with CLI flags**
 
 ```sh
 # Show more detail while it runs
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/quiet-messages.sh | sudo sh -s -- --verbose
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/quiet-messages.sh | sudo sh -s -- --verbose
 ```
 
 Hides the welcome text of the system at SSH login, such as `Welcome to Ubuntu`. On Arch this also hides it when you log in at the machine itself. On Ubuntu it also hides the Ubuntu Pro news that `apt` shows. The other systems have no such news.
@@ -648,43 +736,45 @@ Hides the welcome text of the system at SSH login, such as `Welcome to Ubuntu`. 
 **Interactive mode** - asks for the settings.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/auto-updates.sh | sudo sh -s --
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/auto-updates.sh | sudo sh -s --
 ```
 
 **Examples with CLI flags**
 
 ```sh
 # Show more detail while it runs
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/auto-updates.sh | sudo sh -s -- --verbose
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/auto-updates.sh | sudo sh -s -- --verbose
 ```
 
 ```sh
 # Restart at half past four at night
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/auto-updates.sh | sudo sh -s -- --auto-updates-reboot-at 04:30
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/auto-updates.sh | sudo sh -s -- --auto-updates-reboot-at 04:30
 ```
 
 ```sh
 # Restart one hour after the update has finished
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/auto-updates.sh | sudo sh -s -- --auto-updates-reboot-after 60
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/auto-updates.sh | sudo sh -s -- --auto-updates-reboot-after 60
 ```
 
 ```sh
 # Never restart by itself
-curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/auto-updates.sh | sudo sh -s -- --auto-updates-no-reboot
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/auto-updates.sh | sudo sh -s -- --auto-updates-no-reboot
 ```
 
 Installs updates every day at 03:00, in the system's time zone. It starts at a random moment up to 15 minutes later, so not all your systems start at the same time. If the system was off then, it updates when it is on again. Running this script starts no update.
 
+What is set on the system already stays, also when you set it by hand: the update time, the restart, only security updates, and packages that are not removed. An option wins.
+
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--auto-updates-reboot-after <minuteCount>` | Restarts the system this many minutes after the update has finished, from 1 to 1440, only when an update needs it. | `20` |
-| `--auto-updates-reboot-at <hour>:<minute>` | Restarts the system at this time instead, such as `03:45`, only when an update needs it. | Not used |
-| `--auto-updates-no-reboot` | Never restarts the system by itself. | Off |
+| `--auto-updates-reboot-after <minuteCount>` | Restarts the system this many minutes after the update has finished, from 1 to 1440, only when an update needs it. | What is set now, else `20` |
+| `--auto-updates-reboot-at <hour>:<minute>` | Restarts the system at this time instead, such as `03:45`, only when an update needs it. | What is set now, else not used |
+| `--auto-updates-no-reboot` | Never restarts the system by itself. | What is set now, else off |
 
 Use only one of these three options.
 
 > [!WARNING]
-> The system restarts by itself 20 minutes after the update has finished, only when an update needs it. All apps then stop for a short time. To stop a planned restart, run `sudo shutdown -c`.
+> Unless you set something else, the system restarts by itself 20 minutes after the update has finished, only when an update needs it. All apps then stop for a short time. To stop a planned restart, run `sudo shutdown -c`.
 
 An update that runs in the day, such as after the system was off at night, also restarts the system in the day. With `--auto-updates-reboot-at`, it waits for the next time you gave.
 
@@ -693,7 +783,7 @@ It never restarts when no update needs it. Each system uses its own way:
 | System | What installs the updates | Settings |
 | --- | --- | --- |
 | `apt` | `unattended-upgrades` | `/etc/apt/apt.conf.d/52auto-updates` |
-| `dnf` | `dnf-automatic` | `/etc/dnf/automatic.conf`. The script keeps a dated copy of your old one |
+| `dnf` | `dnf-automatic` | `/etc/dnf/automatic.conf`. Mail settings stay. The script keeps a dated copy of a file you made |
 | `pacman` | A service of this script, `auto-updates` | `/etc/systemd/system/auto-updates.service` |
 
 On `apt` systems, only the system's own packages update by themselves. Packages from added sources, such as Docker, Cloudflared or the Git team's Git, do not. For those, run `sudo apt update && sudo apt upgrade` now and then.

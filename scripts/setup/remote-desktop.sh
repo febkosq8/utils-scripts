@@ -1,11 +1,11 @@
 #!/bin/sh
 # Installs xRDP, so a Linux desktop can be opened with Remote Desktop, and allows it on one network interface only.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/remote-desktop.sh | sudo sh -s -- --user <userName> --remote-desktop-session xfce|gnome|kde --remote-desktop-interface <interfaceName> [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/remote-desktop.sh | sudo sh -s -- --user <userName> --remote-desktop-session xfce|gnome|kde --remote-desktop-interface <interfaceName> [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.3'
+version='1.8.0'
 title='Remote desktop setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs xRDP, so a Linux desktop can be opened with Remote Desktop, and allows it on one network interface only.'
@@ -58,8 +58,8 @@ load_shared() {
     for load_name in "$@"; do
         load_at=$((load_at + 1))
         # The script itself can come in through stdin, so curl must not read that.
-        load_error=$(curl -q -fsS --proto '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
-            "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shared/$load_name" 2>&1 </dev/null) ||
+        load_error=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
+            "https://github.com/febkosq8/utils-scripts/releases/latest/download/$load_name" 2>&1 </dev/null) ||
             load_fail "$(printf '%s\n' "${load_error:-curl failed.}" | head -n 1)"
         [ "$(tail -n 1 "$load_dir/$load_name" 2>/dev/null)" = "# <--Febkosq8 $load_name - end-->" ] ||
             load_fail "the file is not complete."
@@ -116,6 +116,29 @@ check_interface() {
     elif ! ip link show dev "$1" >/dev/null 2>&1; then
         printf "Network interface '%s' does not exist. List them with: ip -br link\n" "$1"
     fi
+}
+
+# Usage: desktop_of USER. Prints the desktop that the .xsession of USER starts, or nothing when that is not clear. The user controls that
+# file, so it is read as the user.
+desktop_of() {
+    [ -f "$(home_of "$1")/.xsession" ] || return 0
+    runuser -u "$1" -- cat "$(home_of "$1")/.xsession" </dev/null 2>/dev/null | awk '
+        /^[ \t]*#/ { next }
+        /xfce4-session|startxfce4/ { found["xfce"] }
+        /gnome-session/ { found["gnome"] }
+        /startplasma-x11/ { found["kde"] }
+        END { for (name in found) { count++; last = name } if (count == 1) print last }'
+}
+
+# Reads the output of "ufw show added". Prints the interface where port 3389 is open now: the one of an earlier run, or else the one of
+# your own rules when those name only one. Behind it comes all, or some when only some addresses can connect.
+interface_now() {
+    ufw_rows 3389 | awk -F '\t' -v mark="$ufw_mark" '
+        $3 == "-" || $4 == "-" { next }
+        index($5, mark "Remote Desktop over ") == 1 { if (!ours) ours = $3; next }
+        index($5, mark) == 1 { next }
+        { if (!($3 in who)) { count++; own = $3 } if (who[$3] != "all") who[$3] = $4 }
+        END { if (ours) print ours, "all"; else if (count == 1) print own, who[own] }'
 }
 
 main() {
@@ -188,23 +211,35 @@ main() {
         from_flag "User who opens the desktop" --user "$user"
     fi
     if [ -z "$desktop" ]; then
-        choose "Desktop to open" "$(only_one "$installed")" "$installed" 'Desktop'
+        desktop_now=$(desktop_of "$user")
+        debug "Desktop in the .xsession of '$user': $(quoted "$desktop_now")."
+        if [ -n "$desktop_now" ] && ! printf '%s\n' "$installed" | grep -qxF "$desktop_now"; then
+            debug "That desktop cannot be opened here, so it is not the default."
+            desktop_now=
+        fi
+        choose "Desktop to open" "${desktop_now:-$(only_one "$installed")}" "$installed" 'Desktop'
         desktop=$answer
         check check_desktop "$desktop"
     else
         from_flag "Desktop to open" --remote-desktop-session "$desktop"
     fi
+    # 1 when your own rule opens the port for some addresses only, and stays the only one.
+    own_limit=0
     if [ -z "$interface" ]; then
-        # The one of an earlier run is the default. Without that it is always asked, as this opens a port.
-        if can_ask; then
-            show_read ufw show added
-            interface=$(ufw show added | sed -n "s/.* comment '${ufw_mark}Remote Desktop over \(.*\)'\$/\1/p" | head -n 1)
-            debug "Interface that an earlier run opened: $(quoted "$interface")."
+        # The one that is open now is the default. Without that it is always asked, as this opens a port.
+        show_read ufw show added
+        open_now=$(ufw show added | interface_now)
+        interface=${open_now% *}
+        debug "Interface where port 3389 is open now, and for all or some addresses: $(quoted "$open_now")."
+        if [ -n "$interface" ] && [ -n "$(check_interface "$interface")" ]; then
+            debug "This system has no interface '$interface' now, so it is not the default."
+            interface=
         fi
         table_rows 'Interface|State|Addresses' "$(interface_rows)"
         choose "Network interface to open Remote Desktop on. tailscale0 is the safest" "$interface" "$table_body" "$table_head"
         interface=$answer
         check check_interface "$interface"
+        [ "$open_now" != "$interface some" ] || own_limit=1
     else
         from_flag "Network interface to open Remote Desktop on" --remote-desktop-interface "$interface"
     fi
@@ -241,7 +276,11 @@ EOF
     fi
     user_write "$user" "$session_file" 755 <"$work_dir/xsession" || fail "Could not write '$session_file' as user '$user'."
 
-    add_rule "allow in on $interface to any port 3389 proto tcp" "Remote Desktop over $interface"
+    if [ "$own_limit" -eq 1 ]; then
+        log "Your own rule opens port 3389 on '$interface' for some addresses only. It stays the only one. To open it for all, use --remote-desktop-interface."
+    else
+        add_rule "allow in on $interface to any port 3389 proto tcp" "Remote Desktop over $interface"
+    fi
     remove_old_rules 'Remote Desktop over ' "Remote Desktop over $interface"
     service_state xrdp before
     run systemctl enable --quiet xrdp

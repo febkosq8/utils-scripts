@@ -171,10 +171,10 @@ fail2ban.sh
 shell-profile.sh
 login-messages.sh
 quiet-messages.sh
-auto-updates.sh" "$(grep -Eo "setup/[a-z0-9/-]+\.sh" "$runs/defaults/calls" | sed "s#^setup/##")"
+auto-updates.sh" "$(grep -Eo "download/[a-z0-9-]+\.sh" "$runs/defaults/calls" | sed "s#^download/##")"
 
 test_case "container: a full update is the last install step"
-last_script_line=$(grep -n "setup/.*\.sh" "$runs/defaults/calls" | tail -1 | cut -d: -f1)
+last_script_line=$(grep -n "download/.*\.sh" "$runs/defaults/calls" | tail -1 | cut -d: -f1)
 update_line=$(grep -n "DEBIAN_FRONTEND=noninteractive sh -c for part in update full-upgrade autoremove" "$runs/defaults/calls" |
     cut -d: -f1)
 check defaults "it comes after the last script and asks nothing" test "$update_line" -gt "$last_script_line"
@@ -195,10 +195,6 @@ check defaults "create-user gets the user, the keys of root and sudo without a p
 check defaults "harden-ssh gets the port and the user" called_like "harden-ssh.sh --defaults --ssh-port 22 --user me"
 check defaults "a step of the user runs as me in the home folder of me" called_like "runuser -u me -- env HOME=/home/me"
 
-test_case "container: newest test run passed"
-check defaults "a success line" shows "\[SUCCESS\].*The tests passed for the newest commit on main, 'abc1234'\.$"
-check defaults "no row in the summary" not shows "^  Script tests"
-
 #@ ubuntu-container
 # An update that needs a restart, and two things that only the user can do.
 reset_system
@@ -211,7 +207,7 @@ test_case "container temp sudo only around the user step"
 check setup "sudo without a password is on only during the shell-profile step" equals $'step\non\nstep\noff\nstep' "$(awk '
     /NOPASSWD/ { print "on" }
     /rm -f .*99-ubuntu-container-setup/ { print "off" }
-    /setup\/(fail2ban|shell-profile|login-messages)\.sh/ { print "step" }' "$runs/setup/calls")"
+    /download\/(fail2ban|shell-profile|login-messages)\.sh/ { print "step" }' "$runs/setup/calls")"
 check setup "the output has the SSH command" shows "ssh -p 22 me@10.0.0.5"
 
 test_case "container: restart after the full update"
@@ -259,7 +255,7 @@ mv "$test_folder/real-hostname" "$test_folder/flag.hostname"
 
 test_case "container to-do script: a sign-in that fails"
 touch "$test_folder/flag.no-sign-in"
-run_script failed-sign-in to-do-100.sh
+answer_script failed-sign-in to-do-100.sh ''
 check failed-sign-in "exit code 1" has_exit_code 1
 check failed-sign-in "it goes on with the password" called "pct exec 100 -- passwd me"
 check failed-sign-in "it says what is left" shows "^Still left: Tailscale sign-in$"
@@ -277,7 +273,7 @@ check failed-sign-in "the last line says that it failed" shows "Failed after .*"
 
 test_case "container to-do script: the rest, the second time"
 rm "$test_folder/flag.no-sign-in"
-run_script second-time to-do-100.sh
+answer_script second-time to-do-100.sh ''
 sign_in="pct exec 100 -- tailscale up"
 check second-time "exit code 0" has_exit_code 0
 check second-time "automatic updates of Tailscale after the sign-in" \
@@ -308,7 +304,7 @@ tunnel_start="$as_user /home/me/.local/bin/code tunnel service install --name $(
 
 test_case "container to-do script: a VS Code Tunnel that does not start"
 touch "$test_folder/flag.no-tunnel"
-run_script tunnel-failed to-do-100.sh
+answer_script tunnel-failed to-do-100.sh ''
 check tunnel-setup "the list has the tunnel" shows "Sign you in with GitHub or Microsoft for the VS Code Tunnel, and start it"
 check tunnel-setup "the setup itself does not sign in" not called_like "code tunnel"
 check tunnel-failed "exit code 1" has_exit_code 1
@@ -317,7 +313,7 @@ check tunnel-failed "it says what is left" shows "^Still left: VS Code Tunnel si
 
 test_case "container to-do script: the VS Code Tunnel, the second time"
 rm "$test_folder/flag.no-tunnel"
-run_script tunnel-second-time to-do-100.sh
+answer_script tunnel-second-time to-do-100.sh ''
 check tunnel-second-time "exit code 0" has_exit_code 0
 check tunnel-second-time "no second sign-in" not called "$tunnel_sign_in"
 check tunnel-second-time "the tunnel starts" called "$tunnel_start"
@@ -485,7 +481,6 @@ firewall.sh: @$(version_of firewall.sh)" "$(note_rows slow-copy | sed -nE 's/^<a
 reset_system
 use_proxmox
 touch "$test_folder/flag.no-create"
-test_run_answer in_progress null > "$test_folder/flag.newest-test-run"
 run_script no-container ubuntu-container.sh --defaults $required_options
 
 test_case "note: none when Proxmox made no container"
@@ -493,60 +488,13 @@ check no-container "exit code 1" has_exit_code 1
 check no-container "making the container is tried" called_like "pct create"
 check no-container "no note is written" not called_like "description"
 
-test_case "container: newest test run still running or not known"
-check no-container "running: a warning, and the setup goes on" \
-    shows "\[WARN\].*still running for the newest commit on main, 'abc1234'\.$"
-check no-container "running: a row in the summary" shows "^  Script tests  *still running for commit 'abc1234'$"
-
-# What an answer counts as only needs the function that reads it. $tests_shown is the text of the row in the summary.
-test_run_answer completed '"failure"' '\u001b[31mbad' > "$test_folder/flag.newest-test-run"
-run_function odd-commit ubuntu-container.sh 'verbose=1; tests_check; echo "row: $tests_shown"'
-check odd-commit "a commit that is no commit: an info line" shows "\[INFO\].*It is not known if"
-check odd-commit "a commit that is no commit: the row says not known" shows "^row: not known$"
-check odd-commit "text from outside is not shown" not shows "31mbad"
-
-rm "$test_folder/flag.newest-test-run"
-printf 403 > "$test_folder/flag.newest-test-run-status"
-run_function no-answer ubuntu-container.sh 'tests_check; echo "row: $tests_shown"'
-check no-answer "no answer: an info line" shows "\[INFO\].*It is not known if"
-check no-answer "no answer: the row says not known" shows "^row: not known$"
-
 #@ ubuntu-container
-# With --ignore-failed-tests the setup goes on: see the note with everything on.
-reset_system
-use_proxmox
-test_case "container: newest test run failed"
-test_run_answer completed '"failure"' > "$test_folder/flag.newest-test-run"
-failed_tests="\[WARN\].*The tests failed for the newest commit on main, 'abc1234'\. \
-Details: https://github.com/febkosq8/utils-scripts/actions/runs/123$"
-run_script no-questions ubuntu-container.sh --defaults $required_options
-check no-questions "without questions: exit code 1" has_exit_code 1
-check no-questions "without questions: the error names the option" shows "\[ERROR\].*add --ignore-failed-tests\.$"
-check no-questions "without questions: no container is made" not called_like "pct create"
-
-answer_script enter ubuntu-container.sh '' $required_options
-check enter "Enter is a no: exit code 1" has_exit_code 1
-check enter "Enter is a no: a warning with the web address of the test run" shows "$failed_tests"
-check enter "Enter is a no: the last line says that nothing was created" \
-    shows "\[WARN\] \[core\] You stopped this after .*Nothing was created\.$"
-check enter "Enter is a no: that is not an error" not shows ERROR
-check enter "Enter is a no: stage 2 does not start" not shows "Stage 2"
-check enter "Enter is a no: no container is made" not called_like "pct create"
-
-test_run_answer completed '"cancelled"' > "$test_folder/flag.newest-test-run"
-answer_function yes ubuntu-container.sh y 'ignore_tests=0; tests_check; echo "The setup goes on."'
-check yes "cancelled tests: the question" \
-    shows "Continue anyway, although the tests were cancelled for commit 'abc1234'? (y/N): "
-check yes "yes goes on" shows "^The setup goes on\.$"
-
-#@ ubuntu-container
-# Every step and extra, with most options, and tests that failed. There is no key file, as the long test paths would count.
+# Every step and extra, with most options. There is no key file, as the long test paths would count.
 reset_system
 use_proxmox
 echo "$public_key" > "$test_folder/github"
 echo "$public_key" > "$test_folder/web"
-test_run_answer completed '"failure"' > "$test_folder/flag.newest-test-run"
-all_options="--defaults --user me --ignore-failed-tests --dns 1.1.1.1
+all_options="--defaults --user me --dns 1.1.1.1
     --github-user octocat --add-github-user-public-ssh-keys --add-febkosq8-public-ssh-keys
     --ssh-max-login-tries 5 --ssh-allow-x11-forwarding
     --firewall-allow-ports 80,51820/udp --firewall-interface eth0 --firewall-forward-tailscale
@@ -589,13 +537,6 @@ for option in --dns --firewall-allow-ports --firewall-interface --firewall-forwa
     --auto-updates-reboot-at --docker-without-sudo --node-version --vscode-tunnel --git-use-github-ssh; do
     check everything "the command in the note has $option" grep -qxF -e "<$option>" "$runs/everything/note-options"
 done
-
-test_case "container: newest test run failed, and --ignore-failed-tests"
-check everything "a warning with the web address of the test run" shows "\[WARN\].*The tests failed for the newest commit on main, \
-'abc1234'\. Details: https://github.com/febkosq8/utils-scripts/actions/runs/123$"
-check everything "a row in the summary" shows "^  Script tests  *failed for commit 'abc1234'$"
-check everything "the container is made" called_like "pct create"
-check everything "the note does not have the option" not file_has "$runs/everything/note" ignore-failed
 
 # A very long address leaves no room for the links.
 set -f

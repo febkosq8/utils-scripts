@@ -1,11 +1,11 @@
 #!/bin/sh
 # Installs Tailscale, signs in and turns on automatic updates. It can also share networks or act as an exit node.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/tailscale.sh | sudo sh -s -- [--tailscale-routes <networkRange>,<networkRange>] [--tailscale-exit-node] [--tailscale-accept-routes] [--tailscale-sign-in-later] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/tailscale.sh | sudo sh -s -- [--tailscale-routes <networkRange>,<networkRange>] [--tailscale-exit-node] [--tailscale-accept-routes] [--tailscale-sign-in-later] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.4'
+version='1.7.0'
 title='Tailscale setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Tailscale, signs in and turns on automatic updates. It can also share networks or act as an exit node.'
@@ -58,8 +58,8 @@ load_shared() {
     for load_name in "$@"; do
         load_at=$((load_at + 1))
         # The script itself can come in through stdin, so curl must not read that.
-        load_error=$(curl -q -fsS --proto '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
-            "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shared/$load_name" 2>&1 </dev/null) ||
+        load_error=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
+            "https://github.com/febkosq8/utils-scripts/releases/latest/download/$load_name" 2>&1 </dev/null) ||
             load_fail "$(printf '%s\n' "${load_error:-curl failed.}" | head -n 1)"
         [ "$(tail -n 1 "$load_dir/$load_name" 2>/dev/null)" = "# <--Febkosq8 $load_name - end-->" ] ||
             load_fail "the file is not complete."
@@ -198,10 +198,23 @@ main() {
     run systemctl enable --now tailscaled
     service_state tailscaled after
 
+    # Both are on after a new sign-in. On a device that is signed in already, one that was turned off stays off.
+    set_dns=1
+    set_updates=1
     show_read tailscale status
     if tailscale status >/dev/null 2>&1; then
         log "This device is already signed in."
         later=0
+        show_read tailscale debug prefs
+        prefs=$(tailscale debug prefs 2>/dev/null | tr -d ' \t\n') || prefs=
+        case $prefs in
+            '') set_dns=0 set_updates=0; log "The Tailscale settings cannot be read, so Tailscale DNS and automatic updates stay as they are." ;;
+            *'"CorpDNS":false'*) set_dns=0; log "Tailscale DNS is turned off on this device. It stays off." ;;
+        esac
+        # It has no value while nobody chose one.
+        case $prefs in
+            *'"AutoUpdate":{'*'"Apply":false'*) set_updates=0; log "Automatic updates of Tailscale are turned off on this device. They stay off." ;;
+        esac
     elif [ "$later" -eq 0 ]; then
         warn "Open the link below to sign in."
         run tailscale up
@@ -211,8 +224,8 @@ main() {
 
     # The first "tailscale up" puts every setting back to its default, so settings from before the sign-in would be lost.
     if [ "$later" -eq 0 ]; then
-        run tailscale set --accept-dns=true
-        run tailscale set --auto-update=true || warn "Automatic updates are not available here. Continuing."
+        [ "$set_dns" -eq 0 ] || run tailscale set --accept-dns=true
+        [ "$set_updates" -eq 0 ] || run tailscale set --auto-update=true || warn "Automatic updates are not available here. Continuing."
     fi
     [ "$accept_routes" -eq 0 ] || apply --accept-routes=true "This device uses networks shared by other devices."
 

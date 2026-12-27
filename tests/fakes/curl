@@ -12,7 +12,16 @@ done
 file_name=${address##*/}
 
 case $address in
-    https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shared/*)
+    https://github.com/febkosq8/utils-scripts/releases/latest/download/add-keys.sh)
+        echo x > "$output_file"
+        ;;
+    https://github.com/febkosq8/utils-scripts/releases/latest/download/ssh-keys.pub)
+        cat "$TEST_FOLDER/keys" > "$output_file"
+        ;;
+    https://github.com/febkosq8/utils-scripts/releases/latest/download/common.sh | \
+        https://github.com/febkosq8/utils-scripts/releases/latest/download/questions.sh | \
+        https://github.com/febkosq8/utils-scripts/releases/latest/download/keys.sh | \
+        https://github.com/febkosq8/utils-scripts/releases/latest/download/gpg.sh)
         if [ -f "$TEST_FOLDER/flag.no-download.$file_name" ]; then
             echo "curl: (22) The requested URL returned error: 404" >&2
             exit 22
@@ -22,23 +31,10 @@ case $address in
             cat "$TEST_FOLDER/scripts/shared/$file_name" > "$output_file"
         fi
         ;;
-    */ssh/add-keys.sh)
-        echo x > "$output_file"
-        ;;
-    */ssh/ssh-keys.pub)
-        cat "$TEST_FOLDER/keys" > "$output_file"
-        ;;
     https://github.com/*.keys)
         echo "$address" >> "$TEST_FOLDER/calls"
         cat "$TEST_FOLDER/github" > "$output_file"
         cat "$TEST_FOLDER/flag.github-keys-status" 2>/dev/null || printf 200
-        ;;
-    https://api.github.com/repos/*)
-        # The newest test run. It passed, unless a case has another answer.
-        answer_file=$TEST_FOLDER/flag.newest-test-run
-        [ -f "$answer_file" ] || answer_file=$STORE/newest-test-run
-        cat "$answer_file" > "$output_file"
-        cat "$TEST_FOLDER/flag.newest-test-run-status" 2>/dev/null || printf 200
         ;;
     https://api.github.com/*)
         # A profile. The user octocatt is not there, and without a profile file GitHub refuses to answer.

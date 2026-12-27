@@ -1,18 +1,18 @@
 #!/bin/sh
 # Creates a sudo user and gives it SSH keys. An existing user is kept and updated.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/create-user.sh | sudo sh -s -- --user <userName> [--full-name <fullName>] [--add-user-public-ssh-keys <existingUserName>] [--github-user <githubNameOrUrl>] [--add-github-user-public-ssh-keys] [--add-url-public-ssh-keys <urlToPublicKeys>] [--add-febkosq8-public-ssh-keys] [--add-private-ssh-key <pathToPrivateKey>] [--passwordless-sudo|--no-passwordless-sudo] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/create-user.sh | sudo sh -s -- [--user <userName>] [--full-name <fullName>] [--add-user-public-ssh-keys <existingUserName>] [--github-user <githubNameOrUrl>] [--add-github-user-public-ssh-keys] [--add-url-public-ssh-keys <urlToPublicKeys>] [--add-febkosq8-public-ssh-keys] [--add-private-ssh-key <pathToPrivateKey>] [--passwordless-sudo|--no-passwordless-sudo] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.9.1'
+version='1.10.0'
 title='User setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates a sudo user and gives it SSH keys. An existing user is kept and updated.'
-usage='create-user.sh --user <userName> [--full-name <fullName>] [--add-user-public-ssh-keys <existingUserName>] [--github-user <githubNameOrUrl>] [--add-github-user-public-ssh-keys] [--add-url-public-ssh-keys <urlToPublicKeys>] [--add-febkosq8-public-ssh-keys] [--add-private-ssh-key <pathToPrivateKey>] [--passwordless-sudo|--no-passwordless-sudo] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
+usage='create-user.sh [--user <userName>] [--full-name <fullName>] [--add-user-public-ssh-keys <existingUserName>] [--github-user <githubNameOrUrl>] [--add-github-user-public-ssh-keys] [--add-url-public-ssh-keys <urlToPublicKeys>] [--add-febkosq8-public-ssh-keys] [--add-private-ssh-key <pathToPrivateKey>] [--passwordless-sudo|--no-passwordless-sudo] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
   --add-febkosq8-public-ssh-keys lets Febkosq8 log in as the user, with the SSH keys Febkosq8 owns.'
 
-add_keys_url='https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh'
+add_keys_url='https://github.com/febkosq8/utils-scripts/releases/latest/download/add-keys.sh'
 
 # The name in the log lines and of the state file.
 state_script='create-user'
@@ -61,8 +61,8 @@ load_shared() {
     for load_name in "$@"; do
         load_at=$((load_at + 1))
         # The script itself can come in through stdin, so curl must not read that.
-        load_error=$(curl -q -fsS --proto '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
-            "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/shared/$load_name" 2>&1 </dev/null) ||
+        load_error=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 -o "$load_dir/$load_name" \
+            "https://github.com/febkosq8/utils-scripts/releases/latest/download/$load_name" 2>&1 </dev/null) ||
             load_fail "$(printf '%s\n' "${load_error:-curl failed.}" | head -n 1)"
         [ "$(tail -n 1 "$load_dir/$load_name" 2>/dev/null)" = "# <--Febkosq8 $load_name - end-->" ] ||
             load_fail "the file is not complete."
@@ -92,14 +92,25 @@ check_copy_from() {
     fi
 }
 
-# Usage: sudo_is_free USER. Asks sudo itself if USER can run every command as root without a password, from any rule, also one of a group
-# or of a cloud image. When more rules allow every command, the last one counts, as for sudo. Returns 1 for a new user or without sudo.
+# Usage: sudo_is_free USER. Succeeds when USER can run every command as root without a password.
 sudo_is_free() {
+    sudo_allows "$1" free
+}
+
+# Usage: sudo_is_full USER. The same, also when sudo asks for a password. A rule with a limit is not full: a command that is
+# not allowed, NOEXEC, or an option such as NOTAFTER or CWD, except with * as the folder.
+sudo_is_full() {
+    sudo_allows "$1" full
+}
+
+# Usage: sudo_allows USER free|full. Asks sudo itself, so it knows any rule, also one of a group or of a cloud image. When more rules allow
+# every command, the last one counts, as for sudo. Returns 1 for a new user or without sudo.
+sudo_allows() {
     id "$1" >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1 || return 1
     # A rule looks like "    (ALL : ALL) CWD=* NOPASSWD: /usr/bin/apt, PASSWD: ALL". A tag also counts for the commands after it.
     # A rule without such a tag does what the Defaults lines above the rules say.
     # shortcut: sudo-rs shows a Runas_Alias by its name, so such a rule does not count. Read the alias if someone uses one.
-    LC_ALL=C sudo -n -l -U "$1" 2>/dev/null </dev/null | awk '
+    LC_ALL=C sudo -n -l -U "$1" 2>/dev/null </dev/null | awk -v wanted="$2" '
         /^[^[:space:]]/ { in_defaults = /^Matching Defaults/ }
         in_defaults {
             count = split($0, settings, /, */)
@@ -116,17 +127,22 @@ sudo_is_free() {
             if (run_as ~ /!/ || run_as !~ /(^|[ ,])(ALL|root)([ ,]|$)/) next
             sub(/^[^)]*\) */, "", rule)
             no_password = never_asks
+            no_exec = has_limit = 0
             count = split(rule, commands, /, */)
             for (at = 1; at <= count; at++) {
                 while (match(commands[at], /^([A-Z_]+: *|[A-Z_]+=[^ ]* +)/)) {
                     if (commands[at] ~ /^NOPASSWD:/) no_password = 1
                     if (commands[at] ~ /^PASSWD:/) no_password = 0
+                    if (commands[at] ~ /^NOEXEC:/) no_exec = 1
+                    if (commands[at] ~ /^EXEC:/) no_exec = 0
+                    if (commands[at] ~ /^[A-Z_]+=/ && commands[at] !~ /^(CWD|CHROOT)=\* /) has_limit = 1
                     commands[at] = substr(commands[at], RLENGTH + 1)
                 }
-                if (commands[at] == "ALL") free = no_password
+                if (commands[at] == "ALL") { free = no_password; full = !no_exec && !has_limit }
+                if (commands[at] ~ /^!/) full = 0
             }
         }
-        END { exit !free }'
+        END { exit !(wanted == "full" ? full : free) }'
 }
 
 # Usage: own_lines FILE. Puts the lines of FILE that are in no Febkosq8 block, also not in the one of add-keys.sh, into
@@ -329,12 +345,21 @@ main() {
     fi
 
     if [ -z "$user" ]; then
-        if can_ask; then
-            there=$(login_users | paste -sd ' ' -)
-            log "Login users on this machine: ${there:-$none_text}"
+        there=$(login_users)
+        ! can_ask || log "Login users on this machine: $(printf '%s\n' "${there:-$none_text}" | paste -sd ' ' -)"
+        if [ -n "${SUDO_USER:-}" ] && printf '%s\n' "$there" | grep -Fxq -e "$SUDO_USER"; then
+            default_user=$SUDO_USER
+            debug "Default user: '$default_user', who called sudo."
+        elif [ "$(printf '%s\n' "$there" | wc -l)" -eq 1 ]; then
+            default_user=$there
+            debug "Default user: $(quoted "$default_user"), the only login user."
+        else
+            default_user=
+            debug "There is no default user, as nobody called sudo and there is more than one login user."
         fi
-        ask "User to create or update" '' check_new_user
+        ask "User to create or update" "$default_user" check_new_user
         user=$answer
+        can_ask || log "User to update: '$user'."
     else
         from_flag "User to create or update" --user "$user"
     fi
@@ -406,7 +431,23 @@ main() {
     passwordless_now=0
     ! sudo_is_free "$user" || passwordless_now=1
     debug "By 'sudo -l -U $user', '$user' can use sudo for everything without a password now: '$passwordless_now'."
-    if [ "$passwordless" = 1 ]; then
+    # Full sudo is a new power for a user who is there and lacks it, so that takes a yes or --passwordless-sudo. In a new container of
+    # ubuntu-container.sh, which sets FEBKOSQ8_STEP, the user of the template gets it too.
+    give_sudo=1
+    if ! id "$user" >/dev/null 2>&1; then
+        debug "User '$user' is new, so it gets full sudo."
+    elif sudo_is_full "$user"; then
+        debug "User '$user' has full sudo already."
+    elif [ "$passwordless" = 1 ] || [ "${FEBKOSQ8_STEP:-}" = 1 ]; then
+        debug "User '$user' lacks full sudo now, and gets it because of $(if [ "$passwordless" = 1 ]; then echo --passwordless-sudo; else echo 'the setup of a new container'; fi)."
+    else
+        ask_yes "User '$user' cannot use sudo for everything now. Let '$user' run every command as root with sudo?" n
+        give_sudo=$answer
+        [ "$give_sudo" -eq 1 ] || log "What '$user' can do with sudo stays as it is."
+    fi
+    if [ "$give_sudo" -eq 0 ]; then
+        passwordless=$passwordless_now
+    elif [ "$passwordless" = 1 ]; then
         from_flag "Sudo without a password" --passwordless-sudo yes
     elif [ "$passwordless" = 0 ]; then
         from_flag "Sudo without a password" --no-passwordless-sudo no
@@ -424,7 +465,7 @@ main() {
         passwordless=$answer
     fi
 
-    debug "User: $user. Copy keys from: ${copy_from:-$none_text}. GitHub: ${github:-$none_text}. Address: ${url:-$none_text}. Febkosq8's keys: $add_febkosq8_ssh_keys. Private keys: $(printf '%s\n' "${private_keys:-$none_text}" | paste -sd ' ' -). Passwordless sudo: $passwordless."
+    debug "User: $user. Copy keys from: ${copy_from:-$none_text}. GitHub: ${github:-$none_text}. Address: ${url:-$none_text}. Febkosq8's keys: $add_febkosq8_ssh_keys. Private keys: $(printf '%s\n' "${private_keys:-$none_text}" | paste -sd ' ' -). Full sudo: $give_sudo. Passwordless sudo: $passwordless."
 
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
@@ -526,6 +567,23 @@ main() {
         [ ! -d "$key_part" ] || private_key_write "$key_part"
     done
 
+    [ "$give_sudo" -eq 0 ] || give_full_sudo
+
+    if [ -z "$(login_key_lines "$user")" ]; then
+        warn "User '$user' has no SSH key that opens a login yet. Add one before you run harden-ssh.sh."
+    fi
+    # harden-ssh.sh names every user who may log in.
+    allowed=$(sed -n 's/^AllowUsers//p' /etc/ssh/sshd_config.d/00-harden-ssh.conf 2>/dev/null) || :
+    debug "Users that harden-ssh.sh lets log in: $(quoted "${allowed# }"). With $none_text, it sets no limit."
+    case "$allowed " in
+        ' '|*" $user "*) ;;
+        *) warn "SSH does not let '$user' log in yet. Run harden-ssh.sh again, and choose '$user' too." ;;
+    esac
+    warn_alone "Log in as '$user' from a new terminal before you remove any other user."
+}
+
+# Writes the sudo rule of $user, and sees to a password when sudo asks for one.
+give_full_sudo() {
     # The admin group has a different name on each Linux system, so give the user a rule of their own.
     sudo_tag=
     [ "$passwordless" -eq 0 ] || sudo_tag='NOPASSWD: '
@@ -568,18 +626,6 @@ EOF
     else
         debug "User '$user' has a password already, so sudo works."
     fi
-
-    if [ -z "$(login_key_lines "$user")" ]; then
-        warn "User '$user' has no SSH key that opens a login yet. Add one before you run harden-ssh.sh."
-    fi
-    # harden-ssh.sh names every user who may log in.
-    allowed=$(sed -n 's/^AllowUsers//p' /etc/ssh/sshd_config.d/00-harden-ssh.conf 2>/dev/null) || :
-    debug "Users that harden-ssh.sh lets log in: $(quoted "${allowed# }"). With $none_text, it sets no limit."
-    case "$allowed " in
-        ' '|*" $user "*) ;;
-        *) warn "SSH does not let '$user' log in yet. Run harden-ssh.sh again, and choose '$user' too." ;;
-    esac
-    warn_alone "Log in as '$user' from a new terminal before you remove any other user."
 }
 
 main "$@"

@@ -68,7 +68,7 @@ jobs:
             fi
             cp "$path" "$RUNNER_TEMP/files/$name"
             echo "$path"
-          done
+          done | tee "$RUNNER_TEMP/paths"
 
       - name: Create the release
         id: release
@@ -82,6 +82,22 @@ jobs:
             exit 0
           fi
 
+          address="$GITHUB_SERVER_URL/$GH_REPO/releases"
+          # Prints a table for each folder, with a download link for each file. The files of a
+          # release have no folders, so this shows where each one belongs.
+          file_tables() {
+            sed 's|/[^/]*$||' "$RUNNER_TEMP/paths" | sort -u | while IFS= read -r folder; do
+              echo "| $folder |"
+              echo "| --- |"
+              while IFS= read -r path; do
+                if [ "${path%/*}" = "$folder" ]; then
+                  echo "| [${path##*/}]($address/download/$tag/${path##*/}) |"
+                fi
+              done < "$RUNNER_TEMP/paths"
+              echo
+            done
+          }
+
           # When the tests or this workflow run again for a commit that is already released,
           # only the downloads are checked again.
           latest="$(gh release view --json targetCommitish,tagName --jq '.targetCommitish + " " + .tagName' || true)"
@@ -92,24 +108,19 @@ jobs:
             now="$(LC_ALL=C date -u '+%d-%b-%Y_%H-%M-%S_UTC|%d-%b-%Y %H:%M:%S UTC')"
             tag="${now%|*}"
             # With files, gh makes a draft, uploads them and only then publishes it. So the
-            # latest release always has all of its files.
+            # latest release always has all of its files. GitHub's own notes come below the tables.
+            file_tables > "$RUNNER_TEMP/notes"
             gh release create "$tag" --target "$TESTED_COMMIT" --title "${now#*|}" \
-              --generate-notes --latest "$RUNNER_TEMP"/files/*
+              --notes-file "$RUNNER_TEMP/notes" --generate-notes --latest "$RUNNER_TEMP"/files/*
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-          address="$GITHUB_SERVER_URL/$GH_REPO/releases"
           {
             echo "| Release | Commit |"
             echo "| --- | --- |"
             echo "| [$tag]($address/tag/$tag) | $TESTED_COMMIT |"
             echo
-            echo "| File |"
-            echo "| --- |"
-            for file in "$RUNNER_TEMP"/files/*; do
-              echo "| [${file##*/}]($address/download/$tag/${file##*/}) |"
-            done
-            echo
+            file_tables
           } >> "$GITHUB_STEP_SUMMARY"
 
       # The commands in the READMEs use these addresses. GitHub can take a moment to point them

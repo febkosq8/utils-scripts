@@ -52,12 +52,15 @@ jobs:
             name: Developer tools
           - area: proxmox
             name: Proxmox container
+          - area: sync
+            name: Machine sync
     # The jobs of a matrix share their outputs, so each area has one with its own name.
     outputs:
       base: ${{ steps.test.outputs.base }}
       network: ${{ steps.test.outputs.network }}
       tools: ${{ steps.test.outputs.tools }}
       proxmox: ${{ steps.test.outputs.proxmox }}
+      sync: ${{ steps.test.outputs.sync }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

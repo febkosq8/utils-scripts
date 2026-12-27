@@ -33,7 +33,7 @@ run_script extras ubuntu-container.sh --defaults $required_options --docker --ta
     --git-name 'José Ünal' --git-email a@b.c --add-febkosq8-public-ssh-keys --passwordless-sudo --skip firewall --skip fail2ban
 keys_address=github.com/febkosq8/utils-scripts/blob/main/scripts/ssh/ssh-keys.pub
 keys_link="<a href=\"https://$keys_address\">$keys_address</a>"
-steps_from_latest_git=$(grep -Eo "setup/[a-z-]+\.sh" "$runs/extras/calls" | grep -A1 latest-git)
+steps_from_latest_git=$(grep -Eo "download/[a-z-]+\.sh" "$runs/extras/calls" | grep -A1 latest-git)
 
 test_case "container extras"
 check extras "exit code 0" has_exit_code 0
@@ -45,7 +45,7 @@ check extras "zsh becomes the shell" called_like "shell-profile.sh --defaults --
 check extras "Cloudflared is installed" called_like cloudflared.sh
 check extras "VS Code Tunnel leaves the sign-in for later" called_like "vscode-tunnel.sh --vscode-tunnel-sign-in-later$"
 check extras "the newest Git comes right before the Git settings" \
-    equals $'setup/latest-git.sh\nsetup/git.sh' "$steps_from_latest_git"
+    equals $'download/latest-git.sh\ndownload/git.sh' "$steps_from_latest_git"
 check extras "the user gets the keys of Febkosq8 and sudo without a password" \
     called_like "create-user.sh .* --add-febkosq8-public-ssh-keys --passwordless-sudo$"
 check extras "the command in the note has the option for these keys" has_note_options "<--add-febkosq8-public-ssh-keys>"
@@ -118,7 +118,6 @@ run_function both ubuntu-container.sh '
     stage_start() { :; }
     machine_root() { machine_ok=0; }
     machine_end() { versions=24.04; }
-    tests_check() { :; }
     back_run() { echo "Not refused."; }
     create_container() { :; }
     for name in passwordless-sudo docker-without-sudo pnpm zsh git git-use-github-ssh; do
@@ -172,8 +171,8 @@ use_proxmox
 test_case "container: --no-state-file goes to every step"
 run_script no-file ubuntu-container.sh --defaults $required_options $docker_node_git_options --no-passwordless-sudo --no-state-file
 check no-file "exit code 0" has_exit_code 0
-check no-file "10 root steps and 3 user steps run" equals 13 "$(grep -c "setup/.*\.sh" "$runs/no-file/calls")"
-check no-file "all 13 get the option" equals 13 "$(grep -c "setup/.*\.sh .*--no-state-file$" "$runs/no-file/calls")"
+check no-file "10 root steps and 3 user steps run" equals 13 "$(grep -c "download/.*\.sh" "$runs/no-file/calls")"
+check no-file "all 13 get the option" equals 13 "$(grep -c "download/.*\.sh .*--no-state-file$" "$runs/no-file/calls")"
 check no-file "the command in the note has it" has_note_options "<--no-state-file>"
 check no-file "the note names no log file on the host" has_note_row "On the host: <samp>&lt;none&gt;</samp>"
 check no-file "the note names no log file in the container" has_note_row "In the container: <samp>&lt;none&gt;</samp>"
@@ -219,8 +218,8 @@ check github "the note shows both" has_note_row "Git: The Octocat &lt;$noreply_e
 check github "the command in the note has both" has_note_options "<--git-name> <The Octocat> <--git-email> <$noreply_email>"
 
 test_case "root steps get --state-dir, user steps do not"
-user_steps=$(grep -E "setup/(shell-profile|git|node)\.sh" "$runs/github/calls")
-check github "all 10 root steps get it" equals 10 "$(grep -c "setup/.*$state_option" "$runs/github/calls")"
+user_steps=$(grep -E "download/(shell-profile|git|node)\.sh" "$runs/github/calls")
+check github "all 10 root steps get it" equals 10 "$(grep -c "download/.*$state_option" "$runs/github/calls")"
 check github "3 user steps run" equals 3 "$(grep -c . <<< "$user_steps")"
 check github "none of them gets it" equals 0 "$(grep -c state-dir <<< "$user_steps")"
 
@@ -258,7 +257,7 @@ HOME=$root_home git config --global github.user octocat
 login_options="--user me $container_options $skip_options --skip auto-updates"
 # Usage: setup_steps RUN. Prints the scripts that ran in the container, in order.
 setup_steps() {
-    grep -Eo "setup/[a-z-]+\.sh" "$runs/$1/calls"
+    grep -Eo "download/[a-z-]+\.sh" "$runs/$1/calls"
 }
 
 test_case "container: the command in the note makes the same container again"
@@ -278,6 +277,8 @@ check again "the same steps run" equals "$(setup_steps without-git)" "$(setup_st
 
 test_case "container: login keys of a GitHub account do not give Git its name"
 # The same, with Git. Enter is a no to the name and email, so Ctrl-C comes at the name for Git.
+# Without the answers of the run before, as those would be offered first.
+rm "$state_folder/ubuntu-container-answers.txt"
 answer_script colleague ubuntu-container.sh $'n||\e[B |octocat|y||||\x03' $login_options --git
 check colleague "exit code 130" has_exit_code 130
 check colleague "the name and email need a yes" shows "Use the name and email of 'github.com/octocat' for your Git commits? (y/N): "

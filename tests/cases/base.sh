@@ -41,6 +41,12 @@ fake_sudo_rules() {
         printf "User %s may run the following commands on proxmox:\n%s\n" "$4" "$rules"'
 }
 
+# Every user has full sudo already, with a password.
+give_sudo_with_password() {
+    fake_sudo_rules
+    echo "%trusted ALL=(ALL) ALL" > "$test_folder/root/etc/sudoers.d/50-group"
+}
+
 # ---- More that a check can look at ----
 
 # Usage: count_lines FILE TEXT. The number of lines with TEXT in it.
@@ -447,7 +453,7 @@ rm -f "$test_folder/bin/sudo"
 run_script no-sudo create-user.sh --user new --defaults
 check no-sudo "without sudo: exit code 0" has_exit_code 0
 check no-sudo "without sudo: no error on the screen" not shows "sudo: .*not found\|ERROR"
-check no-sudo "without sudo: the rule asks for a password" not file_has "$rules_folder/90-new" NOPASSWD
+check no-sudo "without sudo: a user who was there gets no rule" not test -e "$rules_folder/90-new"
 
 #@ create-user
 reset_system
@@ -552,10 +558,12 @@ done
 reset_system
 ssh_folder="$test_folder/root/etc/ssh"
 echo old > "$ssh_folder/sshrc"
+echo mine > "$ssh_folder/login-banner.txt"
 test_case "login messages"
 run_script first login-messages.sh
 check first "exit code 0" has_exit_code 0
 check first "the old sshrc has a backup" equals old "$(cat "$ssh_folder"/sshrc.*.bak)"
+check first "the edited banner has a backup" equals mine "$(cat "$ssh_folder"/login-banner.txt.*.bak)"
 check first "SSH shows the login banner" grep -rq "^Banner .*login-banner.txt$" "$ssh_folder/sshd_config.d"
 for file_name in sshrc sshd_config.d/10-login-messages.conf; do
     check first "$file_name says where it comes from" \
@@ -565,7 +573,7 @@ done
 test_case "again: no second backup"
 run_script again login-messages.sh
 check again "exit code 0" has_exit_code 0
-check again "still 1 backup" equals 1 "$(ls "$ssh_folder"/sshrc.*.bak | grep -c .)"
+check again "still 1 backup of each file" equals 2 "$(ls "$ssh_folder"/*.bak | grep -c .)"
 
 #@ login-messages
 reset_system
@@ -747,6 +755,7 @@ done
 #@ auto-updates
 reset_system
 test_case "ask: updates and the restart"
+fake apt-config 'cat "$TEST_FOLDER/root/etc/apt/apt.conf.d/52auto-updates" 2>/dev/null'
 TERM=dumb answer_script minutes auto-updates.sh 'y|1|0|45'
 check minutes "minutes: exit code 0" has_exit_code 0
 check minutes "minutes: the list has a header" shows_times 1 "^ *When$"
@@ -818,13 +827,16 @@ use_system arch pacman
 arch_service="$test_folder/root/etc/systemd/system/auto-updates.service"
 arch_timer="$test_folder/root/etc/systemd/system/auto-updates.timer"
 test_case "updates on Arch"
-run_script never auto-updates.sh --auto-updates-no-reboot
-check never "without a restart: exit code 0" has_exit_code 0
-check never "without a restart: only the update" file_has "$arch_service" "^ExecStart=/usr/bin/pacman -Syu --noconfirm$"
-
 run_script default auto-updates.sh
 check default "default: exit code 0" has_exit_code 0
 check default "default: it restarts after 20 minutes" file_has "$arch_service" "pacman -Syu --noconfirm.*shutdown -r +20'$"
+
+run_script never auto-updates.sh --auto-updates-no-reboot
+check never "without a restart: exit code 0" has_exit_code 0
+check never "without a restart: only the update" file_has "$arch_service" "^ExecStart=/usr/bin/pacman -Syu --noconfirm$"
+run_script still-never auto-updates.sh --defaults
+check still-never "a rerun with --defaults: still only the update" \
+    file_has "$arch_service" "^ExecStart=/usr/bin/pacman -Syu --noconfirm$"
 
 run_script clock-time auto-updates.sh --auto-updates-reboot-at 03:45
 check clock-time "a time: exit code 0" has_exit_code 0
@@ -1143,7 +1155,7 @@ it's|a b||\$HOME|" "$(cat "$test_folder/error-output")"
 #@ common questions keys
 # One awk reads the shared files, then all scripts. Only say_as is there twice on purpose: common.sh has the one with color.
 reset_system
-test_case "common: one loader block in all 18 scripts, and no copies of shared functions"
+test_case "common: one loader block in all 19 scripts, and no copies of shared functions"
 loader_report=$(cd "$SETUP_FOLDER" && awk '
     function end_of_file() {
         if (loader != "") {
@@ -1164,8 +1176,8 @@ loader_report=$(cd "$SETUP_FOLDER" && awk '
         if (file ~ /^shared/) shared[name] = 1
     }
     END { end_of_file(); print loader_count + 0 " scripts with a loader block" }' shared/*.sh ./*.sh proxmox/*.sh)
-check none "18 scripts have the same block, and no function of a shared file is written a second time" \
-    equals "18 scripts with a loader block" "$loader_report"
+check none "19 scripts have the same block, and no function of a shared file is written a second time" \
+    equals "19 scripts with a loader block" "$loader_report"
 
 #@ auto-updates base-system cloudflared create-user docker fail2ban firewall git harden-ssh
 first_scripts="auto-updates base-system cloudflared create-user docker fail2ban firewall git harden-ssh"
@@ -1266,6 +1278,7 @@ reset_system
 mkdir -p "$test_folder/root/home/new/.ssh"
 echo "ssh-ed25519 AAAAold old" > "$new_user_keys"
 chmod 666 "$new_user_keys"
+give_sudo_with_password
 watch_root
 test_case "create user keeps the keys that were there"
 run_script copied create-user.sh --user new --add-user-public-ssh-keys ubuntu
@@ -1288,6 +1301,7 @@ check copied "root owns the sudo rule" called_like "^install -m 440 -o root -g r
 reset_system
 test_case "create user: bad sudo rule not installed"
 fake visudo 'exit 1'
+give_sudo_with_password
 run_script bad-rule create-user.sh --user new
 check bad-rule "exit code 1" has_exit_code 1
 check bad-rule "no sudo rule file after visudo rejects it" not test -e "$test_folder/root/etc/sudoers.d/90-new"
@@ -1314,7 +1328,7 @@ check rows "the key of that user is added" file_has "$authorized_keys" AAAAother
 check rows "an error for the http address" shows "ERROR.*must start with https"
 check rows "a question before the key of the address is added" shows "Add this SSH key from 'https://keys.example/k'? (y/N)"
 check rows "with only Enter that key is not added" not file_has "$authorized_keys" "$(key_text web-key)"
-check rows "with only Enter sudo asks for a password" not file_has "$test_folder/root/etc/sudoers.d/90-me" NOPASSWD
+check rows "with only Enter a user without sudo gets none" not test -e "$test_folder/root/etc/sudoers.d/90-me"
 
 #@ shell-profile
 reset_system
@@ -1330,6 +1344,52 @@ check again "a rerun: exit code 0" has_exit_code 0
 check again "a rerun: yes is the default for zsh" shows "as you type (Y/n): "
 check again "a rerun: it says that zsh is the default shell" shows "zsh is your default shell already"
 check again "a rerun: the default shell is not changed again" not called_like "usermod -s"
+
+#@ shell-profile
+# A block made by hand, with lines that ours does not have.
+reset_system
+zshrc="$test_folder/root/home/me/.zshrc"
+mkdir -p "$test_folder"/root/home/me/{.nvm,.local/share/pnpm/bin}
+echo 'nvm() { echo nvm-works; }' > "$test_folder/root/home/me/.nvm/nvm.sh"
+fake_folder=$test_folder/root/home/me/.local/share/pnpm/bin
+fake pnpm 'echo pnpm-works'
+fake_folder=$test_folder/bin
+for shell_name in bash zsh; do
+    cat > "$test_folder/root/home/me/.${shell_name}rc" <<EOF
+# <--Febkosq8 .${shell_name}rc - start-->
+export NVM_DIR="\$HOME/.nvm"
+. "\$NVM_DIR/nvm.sh"
+export PATH="\$HOME/.local/share/pnpm/bin:\$PATH"
+export PNPM_HOME="\$HOME/.local/share/pnpm"
+# <--Febkosq8 .${shell_name}rc - end-->
+EOF
+done
+cp "$bashrc" "$test_folder/bashrc-by-hand"
+test_case "shell profile: a block made by hand that loads nvm and pnpm"
+run_script by-hand shell-profile.sh --defaults
+check by-hand "exit code 0" has_exit_code 0
+check by-hand "the old .bashrc is saved" cmp "$test_folder/bashrc-by-hand" "$bashrc".*_UTC.bak
+check by-hand "the block in .zshrc is new too" file_has "$zshrc" "^aup() {"
+for shell_name in bash zsh; do
+    HOME="$test_folder/root/home/me" run_in_shell "$shell_name" "$shell_name" ". ~/.${shell_name}rc; nvm; pnpm"
+    check "$shell_name" "$shell_name: a new shell still has nvm" shows "^nvm-works$"
+    check "$shell_name" "$shell_name: a new shell still has pnpm" shows "^pnpm-works$"
+done
+cp "$bashrc" "$test_folder/bashrc-after-first"
+run_script by-hand-again shell-profile.sh --defaults
+check by-hand-again "a second run changes nothing" cmp "$test_folder/bashrc-after-first" "$bashrc"
+check by-hand-again "it saves no copy" not shows " saved as "
+
+rm "$zshrc"
+run_script new-zsh shell-profile.sh --zsh
+check new-zsh "a new .zshrc loads nvm when .bashrc does" file_has "$zshrc" "^# <--Febkosq8 node - start-->$"
+
+reset_system
+test_case "shell profile: a new user gets no node block, no copy and no zsh"
+run_script new-user shell-profile.sh --defaults
+check new-user "exit code 0" has_exit_code 0
+check new-user "only the .bashrc block" equals 1 "$(grep -c "Febkosq8 .* - start-->$" "$bashrc")"
+check new-user "only .bashrc is made" equals .bashrc "$(ls -A "$test_folder/root/home/me" | grep -v "^\.ssh$")"
 
 #@ common questions
 # The list is redrawn after each key, so the last 8 lines up to its help are the table as it ends up.
@@ -1600,7 +1660,7 @@ check other-key "another key under that name: exit code 1" has_exit_code 1
 check other-key "another key under that name: 1 error" shows_times 1 "ERROR.*not the same key"
 check other-key "another key under that name: the old one stays" cmp "$private_key" "$ssh_folder/id_ed25519"
 check other-key "another key under that name: no system command is called" not called_like .
-check other-key "another key under that name: the sudo rule stays" not file_has "$test_folder/root/etc/sudoers.d/90-me" NOPASSWD
+check other-key "another key under that name: no sudo rule is made" not test -e "$test_folder/root/etc/sudoers.d/90-me"
 run_function public-key create-user.sh 'private_keys_check "$TEST_FOLDER/other-key.pub"; echo "Problem: $problem"'
 check public-key "a public key is refused" shows "^Problem: '$test_folder/other-key.pub' is a public key\."
 check none "no line of the key is in the output or a state file" shown_nowhere "$private_key" "$runs" "$state_folder"
@@ -1623,6 +1683,7 @@ fake passwd '
             ;;
     esac'
 test_case "secrets: never in a shown command or a state file"
+give_sudo_with_password
 answer_script secrets create-user.sh '||pw-S3CRET' --user me --add-private-ssh-key "$test_folder/private-key" \
     --add-url-public-ssh-keys 'https://keys.example/k?a=1' --verbose
 check secrets "exit code 0" has_exit_code 0

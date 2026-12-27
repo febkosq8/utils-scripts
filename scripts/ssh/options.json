@@ -13,8 +13,8 @@
       "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh",
       "platforms": ["Linux"],
       "runAs": "user",
-      "baseCommand": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh | sh -s --",
-      "commandTemplate": "curl -fsSL https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.sh | sh -s --",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/add-keys.sh | sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/add-keys.sh | sh -s --",
       "notes": [
         "Prerequisites: sh, awk, curl, and mktemp.",
         "Existing unrelated entries are preserved, and keys already present are not added again.",
@@ -30,8 +30,8 @@
       "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.ps1",
       "platforms": ["Windows"],
       "runAs": "user",
-      "baseCommand": "irm \"https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.ps1\" | iex",
-      "commandTemplate": "irm \"https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/add-keys.ps1\" | iex",
+      "baseCommand": "irm \"https://github.com/febkosq8/utils-scripts/releases/latest/download/add-keys.ps1\" | iex",
+      "commandTemplate": "irm \"https://github.com/febkosq8/utils-scripts/releases/latest/download/add-keys.ps1\" | iex",
       "notes": [
         "Prerequisites: Windows PowerShell 5.1 or later and Windows OpenSSH.",
         "It maintains a marked block in .ssh\\authorized_keys.",
