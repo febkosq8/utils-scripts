@@ -248,6 +248,73 @@ ufw allow in on eth0 to any port 2222 proto tcp comment 'fus: SSH over eth0 on p
     "$(cat "$test_folder/flag.firewall-rules")"
 
 #@ firewall
+use_system fedora dnf
+rm "$test_folder"/bin/ufw*
+mkdir -p "$test_folder/root/etc/ufw"
+ufw_settings=$test_folder/root/etc/ufw/ufw.conf
+firewall_rules=$test_folder/flag.firewall-rules
+# The UFW of Fedora. It is marked as on while it is off, and then it writes a new rule but fails. It is only on with flag.firewall-on.
+fedora_ufw='
+    echo "ufw $*" >> "$TEST_FOLDER/calls"
+    settings="$TEST_FOLDER/root/etc/ufw/ufw.conf"
+    rules="$TEST_FOLDER/flag.firewall-rules"
+    words="$*"
+    case $words in
+        "show added") cat "$rules" ;;
+        status*) [ -f "$TEST_FOLDER/flag.firewall-on" ] && echo "Status: active" || echo "Status: inactive" ;;
+        disable) echo ENABLED=no > "$settings" ;;
+        "--force enable") echo ENABLED=yes > "$settings" ;;
+        "delete "*) grep -vxF "ufw ${words#delete }" "$rules" > "$rules.new"; mv "$rules.new" "$rules" ;;
+        allow*)
+            printf "ufw %s comment \047%s\047\n" "${words%% comment *}" "${words#* comment }" >> "$rules"
+            [ -f "$TEST_FOLDER/flag.firewall-on" ] || ! grep -q yes "$settings" || { echo "ERROR: problem running"; exit 1; } ;;
+    esac'
+package_rules='ufw allow SSH
+ufw allow to 224.0.0.251 app mDNS'
+eth0_rule="ufw allow in on eth0 to any port 22 proto tcp comment 'fus: SSH over eth0 on port 22'"
+ssh_call='ufw allow in on eth0 to any port 22 proto tcp comment fus: SSH over eth0 on port 22'
+# The install brings UFW, its settings and its rules.
+printf '%s\n' "$fedora_ufw" > "$test_folder/package-ufw"
+printf '%s\n' "$package_rules" > "$test_folder/package-rules"
+fake dnf '
+    echo "dnf $*" >> "$TEST_FOLDER/calls"
+    [ "$*" = "install -y ufw" ] || exit 0
+    cp "$TEST_FOLDER/package-ufw" "$TEST_FOLDER/bin/ufw.fake"
+    ln "$STORE/fake" "$TEST_FOLDER/bin/ufw"
+    cat "$TEST_FOLDER/package-rules" >> "$TEST_FOLDER/flag.firewall-rules"
+    echo ENABLED=yes > "$TEST_FOLDER/root/etc/ufw/ufw.conf"'
+
+test_case "firewall: the UFW package of Fedora is marked as on while it is off, and opens SSH everywhere"
+run_script fedora-install firewall.sh --defaults
+check fedora-install "exit code 0" has_exit_code 0
+check fedora-install "it is marked as off before the first rule" called_before "ufw disable" "$ssh_call"
+check fedora-install "the SSH rule of the package goes after ours is in" called_before "$ssh_call" "ufw delete allow SSH"
+check fedora-install "one line says so" shows_times 1 "INFO.*Removing the rule 'allow SSH' of the UFW package"
+check fedora-install "SSH is only open on eth0, and mDNS stays" equals "ufw allow to 224.0.0.251 app mDNS
+$eth0_rule" "$(cat "$firewall_rules")"
+check fedora-install "it is on at the end" file_has "$ufw_settings" "^ENABLED=yes$"
+
+test_case "firewall: a second run after one that stopped at the first rule"
+printf '%s\n' "$package_rules" "$eth0_rule" > "$firewall_rules"
+run_script fedora-again firewall.sh --firewall-interface eth1
+check fedora-again "exit code 0" has_exit_code 0
+check fedora-again "it is marked as off first" called "ufw disable"
+check fedora-again "the rule can be yours now, so it stays" file_has "$firewall_rules" "^ufw allow SSH$"
+
+test_case "firewall: a UFW that is really on is never turned off"
+touch "$test_folder/flag.firewall-on"
+run_script fedora-active firewall.sh --firewall-interface eth0
+check fedora-active "exit code 0" has_exit_code 0
+check fedora-active "no disable" not called "ufw disable"
+
+test_case "firewall: rules that were there before the install are yours"
+rm "$test_folder"/bin/ufw* "$test_folder/flag.firewall-on"
+touch "$test_folder/root/etc/ufw/user.rules"
+run_script rules-from-before firewall.sh --defaults
+check rules-from-before "exit code 0" has_exit_code 0
+check rules-from-before "your SSH rule stays" file_has "$firewall_rules" "^ufw allow SSH$"
+
+#@ firewall
 reset_system
 fake_sockets '' "$web_listener" 'udp UNCONN 0 0 0.0.0.0:51820 0.0.0.0:*' 'udp UNCONN 0 0 0.0.0.0:5000 0.0.0.0:*' \
     'tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:*' 'tcp LISTEN 0 9 127.0.0.1:3306 0.0.0.0:*' \

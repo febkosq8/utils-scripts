@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.0'
+version='1.4.1'
 title='Machine setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Sets up this machine, new or set up already: finds what is set up here, and runs the newest version of each setup script that you tick.'
@@ -188,8 +188,6 @@ look_for_tools() {
     tools_missing=
     for tool in "$@"; do
         ! command -v "$tool" >/dev/null 2>&1 || continue
-        # RHEL-like systems have htop only in EPEL, so it can be missing there after base-system.sh too.
-        [ "$tool" != htop ] || ! command -v dnf >/dev/null 2>&1 || continue
         tools_missing="$tools_missing${tools_missing:+, }$tool"
     done
     found=$by_someone note='Updates all packages'

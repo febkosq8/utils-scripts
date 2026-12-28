@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.10.0'
+version='1.10.1'
 title='Firewall setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on UFW. It blocks incoming traffic, except SSH and the ports you open, on the chosen network interfaces.'
@@ -231,6 +231,19 @@ ufw_read() {
 # Usage: ufw_policy INPUT|OUTPUT. The default that UFW uses once it is on.
 ufw_policy() {
     sed -n "s/^DEFAULT_$1_POLICY=\"\{0,1\}\([A-Z]*\).*/\1/p" /etc/default/ufw | tail -n 1 | sed 's/ACCEPT/allow/; s/DROP/deny/; s/REJECT/reject/'
+}
+
+# The UFW package of Fedora and EPEL is marked as on, while it is off. UFW then tries to load each new rule at once, and fails. So this
+# marks it as off until the end. It only does that when UFW itself says that it is off, never when it is on or cannot tell.
+ufw_unmark() {
+    grep -Eiqs '^ENABLED="?yes"?' /etc/ufw/ufw.conf || return 0
+    show_read ufw status
+    case $(LC_ALL=C ufw status) in
+        *'Status: inactive'*) ;;
+        *) return 0 ;;
+    esac
+    log "UFW is marked as on, but it is off. Marking it as off, so that rules can be added. It turns on at the end."
+    run ufw disable
 }
 
 # Reads lines, and prints them on one line, each in single quotes and with a comma between them.
@@ -686,17 +699,25 @@ $(printf 'tailscale0\tNot connected\t-')"
     fi
     back_run questions 'interfaces open_ports forward'
 
+    # 1 when all rules that are there after the install come from the package. Rules can stay behind when UFW is removed.
+    package_rules=0
     if ! command -v ufw >/dev/null 2>&1; then
         log "Installing UFW."
+        [ -e /etc/ufw/user.rules ] || package_rules=1
         enable_epel
         install_packages ufw
     fi
+    ufw_unmark
 
     # New rules go in before old ones go out, so SSH stays open the whole time.
     for new in $ssh_new; do
         log "Allowing SSH on '${new#*:}', port '${new%%/*}'."
         add_rule "$(rule_of "$new")" "SSH over ${new#*:} on port ${new%%/*}"
     done
+    if [ "$package_rules" -eq 1 ] && [ -n "$ssh_new" ] && LC_ALL=C ufw show added | grep -qxF 'ufw allow SSH'; then
+        log "Removing the rule 'allow SSH' of the UFW package, as it opens SSH on every network interface."
+        run ufw delete allow SSH
+    fi
     for new in $port_new; do
         log "Opening port '${new%%:*}' on '${new#*:}'."
         add_rule "$(rule_of "$new")" "Extra port ${new%%:*} over ${new#*:}"

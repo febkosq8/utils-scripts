@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.8.0'
+version='1.9.0'
 title='Node.js setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs nvm and Node.js for the current user, and pnpm or PM2 when asked. A marked block in .bashrc and .zshrc loads them.'
@@ -207,6 +207,30 @@ brings() {
 # inside a project.
 log_version() {
     success "'$1' is now version '$("$node_bin/node" -p 'require(process.argv[1]).version' "${node_bin%/*}/lib/node_modules/$1/package.json" 2>/dev/null || echo unknown)'."
+}
+
+# Sets $node_now to the version of the new Node.js. Returns 1 when it does not start, with the reason in the file node-error.
+node_starts() {
+    node_now=$("$node_bin/node" --version 2>"$work_dir/node-error" </dev/null) && [ -n "$node_now" ]
+}
+
+# Stops the script when the new Node.js does not start. Version 26 needs libatomic, which a small system such as a container can lack.
+check_node() {
+    ! node_starts || return 0
+    if grep -q 'libatomic\.so' "$work_dir/node-error"; then
+        # On Arch Linux it is a package of its own too, which gcc-libs brings along, but not every system has that.
+        atomic_package=libatomic atomic_command='pacman -S'
+        if command -v apt-get >/dev/null 2>&1; then
+            atomic_package=libatomic1 atomic_command='apt-get install'
+        elif command -v dnf >/dev/null 2>&1; then
+            atomic_command='dnf install'
+        fi
+        log "Node.js needs the package '$atomic_package', which is missing. Installing it."
+        install_packages "$atomic_package" ||
+            fail "Node.js cannot start without '$atomic_package'. Run this as root, and then this script again: $atomic_command $atomic_package"
+        ! node_starts || return 0
+    fi
+    fail "Node.js '$node_version' is installed, but does not start: $(quoted "$(head -n 1 "$work_dir/node-error")")"
 }
 
 # nvm picks the newest npm that works with this Node.js version.
@@ -419,7 +443,8 @@ main() {
     node_bin=$(with_nvm nvm which default)
     node_bin=${node_bin%/*}
     debug "Node.js folder: $node_bin."
-    success "Node.js is now version '$("$node_bin/node" --version)'."
+    check_node
+    success "Node.js is now version '$node_now'."
     update_npm
 
     if [ "$pnpm" -eq 1 ]; then
@@ -469,7 +494,7 @@ main() {
     else
         debug "'$HOME/.bash_profile' loads .bashrc."
     fi
-    warn_session "Open a new terminal to use Node.js '$("$node_bin/node" --version)'."
+    warn_session "Open a new terminal to use Node.js '$node_now'."
     if [ "$pm2_boot" -eq 1 ] && [ $((pm2 + pm2_brought)) -gt 0 ]; then
         warn "Your PM2 apps still run with the old Node.js version. When it suits you, do this:"
         printf '  %s\n' '1. Open a new terminal.' '2. Stop PM2 and all its apps: pm2 kill' '3. Start your apps again.' \

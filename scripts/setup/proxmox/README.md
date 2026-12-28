@@ -118,7 +118,7 @@ The script updates the template list of Proxmox and offers every version of thes
 | Debian, from 11 | Always restarts at the end |
 | Fedora | Installs an SSH server first, as the template has none. Always restarts at the end |
 | Rocky Linux, from 9 | The same as Fedora |
-| Arch Linux | Makes the package keys first, then updates everything and starts the SSH server. Always restarts at the end. Has no restart settings for automatic updates, as those never restart a container there |
+| Arch Linux | Turns off the Landlock sandbox of `pacman` if the host's kernel does not have Landlock on, as `pacman` cannot download without it. Makes the package keys first, then updates everything and starts the SSH server. Always restarts at the end. Has no restart settings for automatic updates, as those never restart a container there |
 
 Older versions are left out, as their SSH server cannot read the settings of Harden SSH. The restart at the end is there because only Ubuntu always says if an update needs one.
 

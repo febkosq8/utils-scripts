@@ -45,15 +45,15 @@ jobs:
       matrix:
         include:
           - area: base
-            name: Base system, users and updates
+            name: "Ubuntu: Base system, users and updates"
           - area: network
-            name: SSH, firewall and remote access
+            name: "Ubuntu: SSH, firewall and remote access"
           - area: tools
-            name: Developer tools
+            name: "Ubuntu: Developer tools"
           - area: proxmox
-            name: Proxmox container
+            name: "Ubuntu: Proxmox container"
           - area: setup
-            name: Machine setup
+            name: "Ubuntu: Machine setup"
     # The jobs of a matrix share their outputs, so each area has one with its own name.
     outputs:
       base: ${{ steps.test.outputs.base }}

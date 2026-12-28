@@ -425,6 +425,37 @@ check through-node "only pnpm is installed, once, and only its script is allowed
 check through-node "a warning has the command to finish it" \
     shows "WARN.*still runs through Node\.js.*: npm install -g --allow-scripts=pnpm pnpm@latest$"
 
+#@ node
+# As on a new Debian: Node.js only starts once libatomic is there. The script runs as a normal user.
+reset_system
+fake_nvm
+fake id 'case "$*" in -u) echo 1000 ;; -un) echo me ;; esac'
+fake_folder=$test_folder/bin-node
+fake node '
+    if [ -f "$TEST_FOLDER/flag.node-broken" ]; then echo "node: broken" >&2; exit 1; fi
+    if grep -q "install -y libatomic1$" "$TEST_FOLDER/calls"; then echo v26.15.1; exit; fi
+    echo "node: error while loading shared libraries: libatomic.so.1: cannot open shared object file" >&2
+    exit 127'
+fake_folder=$test_folder/bin
+test_case "node: libatomic is installed when Node.js cannot start without it"
+run_script without-libatomic node.sh --defaults --node-version 26 --pnpm
+check without-libatomic "exit code 0" has_exit_code 0
+check without-libatomic "it is installed with sudo" called_like "^sudo .*apt-get .*install -y libatomic1$"
+check without-libatomic "the version is known" shows "SUCCESS.*Node\.js is now version 'v26\.15\.1'"
+check without-libatomic "pnpm is installed after it" called "npm install -g --allow-scripts=pnpm pnpm@latest"
+
+fake sudo 'exit 1'
+run_script no-sudo node.sh --defaults --node-version 26
+check no-sudo "without sudo: exit code 1" has_exit_code 1
+check no-sudo "an error has the command" shows "ERROR.*Run this as root, .*: apt-get install libatomic1$"
+check no-sudo "no line has an empty version" not shows "is now version"
+
+touch "$test_folder/flag.node-broken"
+run_script broken node.sh --defaults --node-version 26
+check broken "another fault: exit code 1" has_exit_code 1
+check broken "an error has the reason" shows "ERROR.*does not start: 'node: broken'$"
+check broken "npm is not updated" not called_like "install-latest-npm"
+
 #@ git
 reset_system
 test_case "ERROR on stderr, the rest on stdout"

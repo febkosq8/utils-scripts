@@ -2,7 +2,7 @@
 # Questions, lists to choose from, the status line, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.15.2
+# Version: 1.15.3
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
@@ -516,8 +516,11 @@ ask_open() {
 # Reads a line from the terminal into $answer. Returns 1 at the end of the input. With a way back, it also returns at a $ that is
 # typed first, and $ask_enter is then empty.
 # dd reads what the terminal hands over, as read would wait for the Enter. It runs beside this shell, as only wait ends at once at
-# any signal. The text goes through a pipe, never through a file. Byte 1 marks its end there, and shows if there was an Enter.
-ask_mark=$(printf '\001')
+# any signal. The text goes through a pipe, never through a file. The mark shows where it ends there, and if there was an Enter. It is
+# more than byte 1, as Ctrl-A types that.
+# Keys from before the question, such as early Enters, can come as many lines in one go on Linux. The first line is the answer and the
+# others are dropped. Only the start of a pasted key among them counts, so that ask_line drops the rest of that key too.
+ask_mark=$(printf '\001')$$
 ask_read() {
     ask_enter=1
     [ -n "$back_key" ] || { read -r answer </dev/tty; return; }
@@ -531,7 +534,12 @@ ask_read() {
         IFS= read -r ask_part <&5
         case $ask_part in
             *"$ask_mark") ask_enter='' ask_part=${ask_part%"$ask_mark"} ;;
-            *) IFS= read -r ask_enter <&5 ;;
+            *)
+                ask_enter=1 ask_rest=
+                while [ "$ask_rest" = "${ask_rest%"$ask_mark"}" ]; do
+                    IFS= read -r ask_rest <&5
+                    case $ask_rest in *-----BEGIN*) ask_part=$ask_rest ;; esac
+                done ;;
         esac
         answer=$answer$ask_part
         [ -z "$ask_enter" ] || break

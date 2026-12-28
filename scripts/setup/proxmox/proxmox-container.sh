@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.24.0'
+version='1.24.1'
 title='Proxmox container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Runs on the Proxmox host, as root. Makes a new Linux container there and sets it up, or updates an existing one.'
@@ -1745,6 +1745,21 @@ user_step() {
     steps_done="$steps_done $step"
 }
 
+# pacman 7 locks its downloads in with Landlock, and stops when the kernel does not have that on. A container uses the kernel of this
+# host. This setting turns only that lock off, and it stays, as every later pacman in the container needs it too.
+allow_pacman_downloads() {
+    if grep -qsw landlock /sys/kernel/security/lsm; then
+        debug "The kernel of this host has Landlock on, so pacman can lock its downloads in."
+        return 0
+    fi
+    log "The kernel of this host does not have Landlock on, and pacman needs that to lock its downloads in. Turning that lock off in the container."
+    # The template has the setting as a comment. Without that line, it goes below [options].
+    # shellcheck disable=SC2016 # The container's shell expands these.
+    run_in_container sh -c 'sed -i "s/^# *$2 *\$/$2/" "$1" && { grep -qx "$2" "$1" || sed -i "s/^\[options\].*/&\n$2/" "$1"; } && grep -qx "$2" "$1"' \
+        sh /etc/pacman.conf DisableSandboxFilesystem ||
+        fail "Could not change '/etc/pacman.conf' inside the container."
+}
+
 # Installs what the template of the system lacks and the setup scripts need: curl for every step, and an SSH server.
 first_packages() {
     case $system in
@@ -1764,6 +1779,7 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
                 fail "Could not install curl inside the container." ;;
         archlinux)
             stage_step 'first packages'
+            allow_pacman_downloads
             # The template has no keys to check packages with. The newest keys come first, as the other packages can be signed with those.
             run_in_container sh -c 'pacman-key --init && pacman-key --populate archlinux && pacman -Sy --noconfirm --needed archlinux-keyring' ||
                 fail "Could not set up the package keys inside the container."

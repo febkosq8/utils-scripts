@@ -199,6 +199,38 @@ check arch "one line says that the restart time does nothing" \
     shows_times 1 "INFO.*never restart a container\. --auto-updates-reboot-at does nothing\."
 check arch "automatic updates get no restart" called_like "auto-updates.sh --defaults --auto-updates-no-reboot$"
 check arch "the address comes from the host" shows "is ready at '192.0.2.11'"
+setting_line=$(grep -n "pacman.conf DisableSandboxFilesystem$" "$runs/arch/calls" | cut -d: -f1)
+check arch "without Landlock, the pacman setting comes before the package keys" test "$setting_line" -lt "$key_line"
+
+test_case "container: Arch Linux, pacman without Landlock"
+kernel_folder=$test_folder/root/sys/kernel/security
+pacman_settings=$test_folder/root/etc/pacman.conf
+mkdir -p "$kernel_folder"
+# The command for the container runs here, on the file of the test.
+change_settings='
+    run_in_container() { "$@"; }
+    allow_pacman_downloads'
+echo lockdown,capability,yama,apparmor > "$kernel_folder/lsm"
+printf '%s\n' '[options]' '#DisableSandboxFilesystem' '#DisableSandboxSyscalls' '[core]' > "$pacman_settings"
+run_function comment proxmox-container.sh "$change_settings"
+check comment "one line says why" shows_times 1 "INFO.*does not have Landlock on"
+check comment "only that setting is on" equals "[options]
+DisableSandboxFilesystem
+#DisableSandboxSyscalls
+[core]" "$(cat "$pacman_settings")"
+run_function again proxmox-container.sh "$change_settings"
+check again "again: it is there once" equals 1 "$(grep -c "^DisableSandboxFilesystem$" "$pacman_settings")"
+
+printf '%s\n' '[options]' '[core]' > "$pacman_settings"
+run_function no-comment proxmox-container.sh "$change_settings"
+check no-comment "without the comment, it goes below [options]" equals "[options]
+DisableSandboxFilesystem
+[core]" "$(cat "$pacman_settings")"
+
+echo lockdown,capability,landlock,yama,apparmor > "$kernel_folder/lsm"
+printf '%s\n' '[options]' '#DisableSandboxFilesystem' > "$pacman_settings"
+run_function with-landlock proxmox-container.sh "$change_settings"
+check with-landlock "with Landlock, the file stays as it is" file_has "$pacman_settings" "^#DisableSandboxFilesystem$"
 
 #@ proxmox-container
 reset_system

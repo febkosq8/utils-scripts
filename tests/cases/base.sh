@@ -574,7 +574,24 @@ for package_manager in "dnf fedora bind-utils" "pacman arch bind"; do
     fake_package_manager "$tool_name"
     run_script "$tool_name" base-system.sh --timezone Europe/London
     check_tools "$tool_name" "$dns_package"
+    check "$tool_name" "no EPEL is added" not called_like epel-release
 done
+
+# Rocky Linux has htop only in EPEL.
+use_system rocky dnf
+echo 'VERSION_ID="10.1"' >> "$test_folder/root/etc/os-release"
+test_case "base system with EPEL for htop"
+run_script with-epel base-system.sh --defaults
+check with-epel "exit code 0" has_exit_code 0
+check with-epel "EPEL comes before htop" called_before "dnf install -y epel-release" "dnf install -y htop"
+check with-epel "no warning about a tool" not shows "Could not install"
+fake dnf '
+    echo "dnf $*" >> "$TEST_FOLDER/calls"
+    case "$*" in *epel-release*|*" htop") exit 1 ;; esac'
+run_script no-epel base-system.sh --defaults
+check no-epel "EPEL cannot be added: exit code 0" has_exit_code 0
+check no-epel "a warning says so" shows "WARN.*Could not add EPEL\. Going on without it\.$"
+check no-epel "the tools after htop are installed" called "dnf install -y tmux"
 
 #@ login-messages
 reset_system
@@ -1584,6 +1601,50 @@ check one-key "each question gets its own answer, and Enter alone takes the defa
 check one-key "the letter shows behind the question" shows "==> Only a letter? (Y/n): n$"
 check one-key "of a whole word, only the first letter shows" shows "==> A letter and Enter? (y/N): y$"
 check one-key "the terminal has its old settings" shows "^TTY SAME"
+
+#@ common questions
+# Linux hands over all keys from before a typed question in one read, and macOS does not. So dd is a function here, which gives the text
+# in $typed_text once, and then what $later_text has.
+reset_system
+test_case "ask: keys typed before a question never stop the script"
+answer_function early-keys shared/questions.sh '' '
+    back_key=1
+    dd() {
+        if mkdir "$TEST_FOLDER/first-read" 2>/dev/null; then printf "$typed_text"; else printf "$later_text"; fi
+    }
+    show_answer() {
+        typed_text=$2 later_text=${3-}
+        rm -rf "$TEST_FOLDER/first-read"
+        ask_open
+        if ask_read; then echo "$1: <$answer>"; else echo "$1: end of the input"; fi
+    }
+    show_answer "One Enter" "\n"
+    show_answer "Two Enters" "\n\n"
+    show_answer "Five Enters" "\n\n\n\n\n"
+    show_answer "Text and two Enters" "web\n\n"
+    show_answer "Two lines" "web\nmail\n"
+    show_answer "Enter and half a line" "\nmail"
+    show_answer "Two parts" "we" "b\n"
+    show_answer "Back" "\$"
+    show_answer "Back and Enter" "\$\n"
+    show_answer "Ctrl-A" "\001\n"
+    show_answer "Key after an Enter" "\n-----BEGIN KEY-----\nSECRETPART\n"
+    show_answer "Nothing" ""'
+check early-keys "exit code 0" has_exit_code 0
+check early-keys "the first line is the answer, and only a read with nothing is the end of the input" \
+    equals "One Enter: <>
+Two Enters: <>
+Five Enters: <>
+Text and two Enters: <web>
+Two lines: <web>
+Enter and half a line: <>
+Two parts: <web>
+Back: <\$>
+Back and Enter: <\$>
+Ctrl-A: <$(printf '\001')>
+Key after an Enter: <-----BEGIN KEY----->
+Nothing: end of the input" "$(grep -E '^[A-Z][A-Za-z -]*: (<|end)' "$runs/early-keys/output")"
+check early-keys "the terminal has its old settings" shows "^TTY SAME"
 
 #@ common questions
 # The list is redrawn after each key, so the last 8 lines up to its help are the table as it ends up.

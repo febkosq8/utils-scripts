@@ -69,7 +69,7 @@ copy_scripts() {
         cp ./*.sh proxmox/*.sh ../ssh/*.sh "$test_folder/scripts/"
         cp shared/*.sh "$test_folder/scripts/shared/"
     )
-    edit_in_place -E -e "s#(^|[^A-Za-z.])/(etc|run|usr/share|var/lib)/#\1$test_folder/root/\2/#g" \
+    edit_in_place -E -e "s#(^|[^A-Za-z.])/(etc|run|usr/share|var/lib|sys/kernel)/#\1$test_folder/root/\2/#g" \
         -e "s#mkdir -p /run#mkdir -p $test_folder/root/run#" "$test_folder/scripts"/*.sh "$test_folder/scripts/shared"/*.sh
     scripts_with_functions=()
     for script_path in "$test_folder/scripts"/*.sh; do

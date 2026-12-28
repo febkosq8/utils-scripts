@@ -182,7 +182,7 @@ curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ba
 curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/base-system.sh | sudo sh -s -- --defaults
 ```
 
-Updates every installed package, installs `sudo`, `vim`, `ping`, `curl`, `wget`, `gnupg`, `htop`, `unzip`, `jq`, `rsync`, `tmux` and `dig`, and turns on time sync. Containers skip time sync, because their host does it. If time sync was turned off on purpose, the script asks before it turns it on, and `--defaults` leaves it off. Another time program, such as `chrony`, stays as it is. If your system does not offer one of `htop`, `unzip`, `jq`, `rsync`, `tmux` or `dig`, the script shows a warning and goes on without it.
+Updates every installed package, installs `sudo`, `vim`, `ping`, `curl`, `wget`, `gnupg`, `htop`, `unzip`, `jq`, `rsync`, `tmux` and `dig`, and turns on time sync. Containers skip time sync, because their host does it. If time sync was turned off on purpose, the script asks before it turns it on, and `--defaults` leaves it off. Another time program, such as `chrony`, stays as it is. On RHEL-like systems it also adds EPEL, the extra package source of the Fedora project, as `htop` comes from there. If your system does not offer one of `htop`, `unzip`, `jq`, `rsync`, `tmux` or `dig`, the script shows a warning and goes on without it.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
@@ -612,7 +612,7 @@ curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/no
 curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/node.sh | sh -s -- --pnpm --pm2
 ```
 
-Installs nvm and Node.js for your user. The version is the default one you have now in nvm, or else the newest long-term version. A marked block in `~/.bashrc`, and in `~/.zshrc` when zsh is installed, loads nvm. Running the script again replaces only that block. Each run also updates npm to the newest version that works with this Node.js version, and nvm if it is older than the one this script installs.
+Installs nvm and Node.js for your user. The version is the default one you have now in nvm, or else the newest long-term version. A marked block in `~/.bashrc`, and in `~/.zshrc` when zsh is installed, loads nvm. Running the script again replaces only that block. Each run also updates npm to the newest version that works with this Node.js version, and nvm if it is older than the one this script installs. If Node.js needs the system package `libatomic` and it is missing, the script installs it with `sudo`.
 
 > [!IMPORTANT]
 > If you use zsh, run this after [Shell Profile](#shell-profile).

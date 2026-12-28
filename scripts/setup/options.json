@@ -118,6 +118,7 @@
       "notes": [
         "Works on systems that use systemd and apt, dnf or pacman.",
         "If time sync was turned off on purpose, the script asks before it turns it on, and --defaults leaves it off. Another time program, such as chrony, stays as it is.",
+        "On RHEL-like systems it also adds EPEL, the extra package source of the Fedora project, as htop comes from there.",
         "If your system does not offer one of htop, unzip, jq, rsync, tmux or dig, the script shows a warning and goes on without it.",
         "If you are logged in as root and sudo is missing, leave the word sudo out."
       ],
@@ -1222,6 +1223,7 @@
       "notes": [
         "Run it as your own user, without sudo.",
         "Run it after Shell Profile if you use zsh.",
+        "If Node.js needs the system package libatomic and it is missing, the script installs it with sudo.",
         "If Node.js is here from another source, such as apt, the script names it and asks before it installs a second one. With --defaults it only warns. pnpm from its own installer stays as it is.",
         "On an update, your global npm packages come along in their newest versions. Only those whose files match the npm registry do. Linked packages and those from git or a file are named, so you can add them again yourself."
       ],

@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.0'
+version='1.8.0'
 title='Base system setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Updates the system, installs basic tools and turns on time sync.'
@@ -81,8 +81,7 @@ apt_get() {
         -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" </dev/null
 }
 
-# Usage: install_tools PACKAGE... One at a time, so one that this system does not offer, such as htop on RHEL without EPEL,
-# does not stop the others or the script.
+# Usage: install_tools PACKAGE... One at a time, so one that this system does not offer does not stop the others or the script.
 install_tools() {
     for tool in "$@"; do
         if command -v apt-get >/dev/null 2>&1; then
@@ -196,6 +195,8 @@ main() {
         dig_package=bind
     fi
     log "Installing more tools."
+    # RHEL-like systems only have htop in EPEL.
+    enable_epel optional
     install_tools htop unzip jq rsync tmux "$dig_package"
 
     # A container takes its clock from the host.

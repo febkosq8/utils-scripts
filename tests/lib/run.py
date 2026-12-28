@@ -46,11 +46,11 @@ GITHUB = "GITHUB_ACTIONS" in os.environ
 # files. STEPS has the scripts of each area. A block is in a file of the area of the first script on its "#@" line, so it runs once.
 # common, questions, keys and gpg are the files in scripts/setup/shared.
 TITLES = {
-    "base": "Base system, users and updates",
-    "network": "SSH, firewall and remote access",
-    "tools": "Developer tools",
-    "proxmox": "Proxmox container",
-    "setup": "Machine setup",
+    "base": "Ubuntu: Base system, users and updates",
+    "network": "Ubuntu: SSH, firewall and remote access",
+    "tools": "Ubuntu: Developer tools",
+    "proxmox": "Ubuntu: Proxmox container",
+    "setup": "Ubuntu: Machine setup",
 }
 STEPS = {
     "base": "common questions keys base-system create-user login-messages login-summary shell-profile auto-updates quiet-messages latest-git",
@@ -139,9 +139,9 @@ def summary():
     jobs = [f"{names.get(job, job.capitalize())} ended with: {result}" for job, result in results.items()
             if result != "success" and not (job in JOBS and wrong)]
     wrong = wrong + jobs if wrong else [f"All {good} tests passed, but {' and '.join(jobs)}"] if jobs else []
-    print(f"{'Area':<34}{'Passed':>8}{'Failed':>8}{'Time':>8}")
+    print(f"{'Area':<42}{'Passed':>8}{'Failed':>8}{'Time':>8}")
     for title, n in areas:
-        print(f"{title:<34}" + (f"{n['passed']:>8}{n['failed']:>8}{n['seconds']:>7}s" if n else "  no result"))
+        print(f"{title:<42}" + (f"{n['passed']:>8}{n['failed']:>8}{n['seconds']:>7}s" if n else "  no result"))
     print()
     for text in wrong or [f"All {good} tests passed"]:
         log("ERROR" if wrong else "SUCCESS", text)
@@ -218,7 +218,7 @@ def check_steps():
     stepped = [n for names in STEPS.values() for n in names]
     tagged = {n for b in blocks for n in b.scripts}
     workflow = open(os.path.join(ROOT, ".github", "workflows", "tests.yml")).read()
-    run = re.findall(r"^ +- area: (.+)\n +name: (.+)$", workflow, re.M)
+    run = re.findall(r'^ +- area: (.+)\n +name: "(.+)"$', workflow, re.M)  # In YAML, a name with a colon needs the quotes.
     jobs = re.findall(r"^  ([\w-]+):$", workflow.partition("\njobs:\n")[2], re.M)
     needs = re.findall(r"^    needs: \[(.*)\]$", workflow.partition("\n  summary:\n")[2], re.M)
     wrong = [f"{n}.sh is in {stepped.count(n)} areas instead of 1. See STEPS in tests/lib/run.py."

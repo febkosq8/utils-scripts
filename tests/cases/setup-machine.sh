@@ -132,12 +132,8 @@ test_case "setup-machine: base-system is not set up when a tool is missing"
 fake_tools
 rm "$test_folder"/bin/{htop,jq}
 find_steps two-missing
-fake jq ':'
-fake dnf ':'
-find_steps without-htop
 check two-missing "the note names both" shows '^base-system: Not set up, Missing: htop, jq$'
 check two-missing "it starts ticked all the same" shows '^Ticked: base-system$'
-check without-htop "with dnf, htop can be missing" shows '^base-system: Set up, Updates all packages$'
 
 #@ setup-machine
 reset_system

@@ -2,7 +2,7 @@
 # Log lines, errors, run time and the state file. Also two helpers that keep files and firewall rules clean.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.14.3
+# Version: 1.14.4
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Lines look like [25-Dec-2026 17:05:04 UTC] [LEVEL] [script] message, with [core] for the shared parts. The loader block in
@@ -717,8 +717,9 @@ machine_installs() {
     fi
 }
 
-# Adds EPEL, the extra package source of the Fedora project, on RHEL-like systems. They need it for packages such as UFW.
-# It does nothing on Fedora, which has these packages itself, and on systems without dnf.
+# Usage: enable_epel [optional]. Adds EPEL, the extra package source of the Fedora project, on RHEL-like systems. They need it for
+# packages such as UFW. It does nothing on Fedora, which has these packages itself, and on systems without dnf. When it cannot be added,
+# the script stops, or with optional only warns.
 enable_epel() {
     command -v dnf >/dev/null 2>&1 || { debug "EPEL is not needed, as this system has no dnf."; return 0; }
     ! grep -Eq '^ID="?fedora"?$' /etc/os-release || { debug "EPEL is not needed, as Fedora has these packages itself."; return 0; }
@@ -729,7 +730,10 @@ enable_epel() {
     # RHEL itself has no epel-release package, so that one comes from the Fedora project.
     run dnf install -y epel-release </dev/null ||
         run dnf install -y "https://dl.fedoraproject.org/pub/epel/epel-release-latest-$epel_major.noarch.rpm" </dev/null ||
-        fail "Could not add EPEL. Add it by hand first: https://docs.fedoraproject.org/en-US/epel/"
+        case ${1:-} in
+            optional) warn "Could not add EPEL. Going on without it." ;;
+            *) fail "Could not add EPEL. Add it by hand first: https://docs.fedoraproject.org/en-US/epel/" ;;
+        esac
 }
 
 # Runs a command that needs root, with sudo when this script does not run as root.
