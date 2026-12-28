@@ -2,7 +2,7 @@
 
 ## What does this do?
 
-A website, [utils-scripts.febkosq8.me](https://utils-scripts.febkosq8.me), that builds the command to run a script from this repository. Pick a script and copy the command. A script that asks questions opens in interactive mode; switch that off to choose the options here. It has no server, and it sends nothing anywhere.
+A website, [utils-scripts.febkosq8.me](https://utils-scripts.febkosq8.me), that builds the command to run a script from this repository. Pick a script and copy the command. A script that asks questions opens on **Interactive**; choose **Pick options** to set the options here. It has no server. It reads the option files from GitHub, but never sends what you pick.
 
 It is made with [arc](https://github.com/febkosq8/arc), React and Tailwind CSS.
 
@@ -30,7 +30,9 @@ pnpm build
 
 ## How it works
 
-- The build reads every `options.json` in `scripts/`. A new script or option shows up by itself after the next build.
-- The version of a script comes from its own `version='...'` line, also at build time.
+- When the site opens, it reads every `options.json` from the `main` branch on GitHub. The list of these files comes from the build, so a new folder shows up after the next build.
+- The build also keeps a copy of these files. If GitHub does not answer within a few seconds, or one file is of no use, the site shows all of them from that copy and says so.
+- `pnpm start` always uses the files on your computer, so you see your own changes.
+- The version of a script comes from its own `version='...'` line, at build time.
 - `src/helpers/command.ts` makes the command. It puts quotes around a value where the shell needs them.
 - An address inside the site comes after a `#`, so any static host works, also in a subfolder.

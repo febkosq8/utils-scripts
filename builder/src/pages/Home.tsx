@@ -1,13 +1,13 @@
 import ScriptTags from "@builder/components/ScriptTags";
 import SearchField from "@builder/components/SearchField";
 import VersionTag from "@builder/components/VersionTag";
-import { getScriptPage, platforms, scriptFolders } from "@builder/helpers/scripts";
-import type { Script } from "@builder/interfaces/Options";
+import { getPlatforms, getScriptPage } from "@builder/helpers/scripts";
+import type { Script, ScriptFolder } from "@builder/interfaces/Options";
 import { Card, Pill } from "@febkosq8/arc";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
-export default function Home() {
+export default function Home({ folders }: { folders: ScriptFolder[] }) {
 	const [search, setSearch] = useState("");
 	const [platform, setPlatform] = useState<string | null>(null);
 
@@ -17,7 +17,7 @@ export default function Home() {
 		const isOnPlatform = platform === null || script.platforms.includes(platform);
 		return isOnPlatform && searchWords.every((word) => scriptText.includes(word));
 	};
-	const shownFolders = scriptFolders
+	const shownFolders = folders
 		.map((folder) => ({ folder, scripts: folder.scripts.filter(isShown) }))
 		.filter(({ scripts }) => scripts.length > 0);
 
@@ -30,7 +30,7 @@ export default function Home() {
 			<div className="flex flex-col gap-3 sm:flex-row sm:items-center">
 				<SearchField label="Find a script" className="w-full sm:max-w-xs" value={search} onChange={setSearch} />
 				<div role="group" aria-label="Platform" className="flex flex-wrap gap-2">
-					{[null, ...platforms].map((choice) => (
+					{[null, ...getPlatforms(folders)].map((choice) => (
 						<Pill
 							key={choice ?? "all"}
 							variant="outline"

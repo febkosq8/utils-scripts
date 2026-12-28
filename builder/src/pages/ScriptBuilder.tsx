@@ -14,7 +14,7 @@ import {
 	setPick,
 } from "@builder/helpers/command";
 import type { Script, ScriptFolder } from "@builder/interfaces/Options";
-import { Switch } from "@febkosq8/arc";
+import { Button } from "@febkosq8/arc";
 import { cx } from "@rinzai/zen";
 import { useEffect, useRef, useState } from "react";
 import { FiArrowLeft, FiLink } from "react-icons/fi";
@@ -41,7 +41,7 @@ export default function ScriptBuilder({ folder, script }: { folder: ScriptFolder
 		setIsInteractive(isInteractiveSearch(script, addressSearch));
 	}, [addressSearch, script]);
 
-	// In interactive mode the picks stay on the page, for when it is switched off again, but nothing uses them.
+	// In interactive mode the picks stay on the page, for when the user goes back to them, but nothing uses them.
 	const activePicks = isInteractive ? {} : getActivePicks(script, picks);
 	const newSearch = isInteractive ? "" : picksToSearch(script, activePicks);
 
@@ -77,15 +77,28 @@ export default function ScriptBuilder({ folder, script }: { folder: ScriptFolder
 				<ScriptTags script={script} />
 			</div>
 			{script.interactive && (
-				<label className="flex w-fit items-center gap-3">
-					<span className="flex shrink-0">
-						<Switch checked={isInteractive} onChange={setIsInteractive} />
-					</span>
-					<span className="flex flex-col">
-						<span className="font-bold">Interactive mode</span>
-						<span className="text-sm text-muted-foreground">When it is off, you pick the options here.</span>
-					</span>
-				</label>
+				<div className="flex flex-col gap-2">
+					<Button.Group aria-label="How to choose the settings" selectedVariant="primary">
+						{[true, false].map((interactiveChoice) => (
+							<Button
+								key={String(interactiveChoice)}
+								type="button"
+								variant="ghost"
+								// The group cuts off a ring around a button, so it goes inside.
+								className="focus-visible:ring-foreground! focus-visible:ring-offset-0! focus-visible:ring-inset!"
+								aria-pressed={isInteractive === interactiveChoice}
+								onClick={() => setIsInteractive(interactiveChoice)}
+							>
+								{interactiveChoice ? "Interactive" : "Pick options"}
+							</Button>
+						))}
+					</Button.Group>
+					<p className="text-sm text-muted-foreground">
+						{isInteractive
+							? "The script asks for each setting it needs in the terminal."
+							: "You pick the options here, and they go in the command."}
+					</p>
+				</div>
 			)}
 			{filledByLink && !isInteractive && (
 				<Notice variant="info" icon={FiLink} title="The link filled in these options">

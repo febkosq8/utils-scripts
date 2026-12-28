@@ -27,7 +27,7 @@
         "url": { "type": "string", "format": "uri", "description": "Raw GitHub URL on the main branch. Only for reading the script, as a release address saves the file instead of showing it." },
         "platforms": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
         "runAs": { "enum": ["root", "user"], "description": "root: the command uses sudo (or runs as root). user: run as the normal user." },
-        "interactive": { "type": "boolean", "default": false, "description": "The script asks questions when it runs without options, so its README label is Interactive mode. The builder then hides the options until the user switches that mode off." },
+        "interactive": { "type": "boolean", "default": false, "description": "The script asks questions when it runs without options, so its README label is Interactive mode. The builder then hides the options until the user chooses Pick options." },
         "baseCommand": { "type": "string", "description": "The command with no options." },
         "commandTemplate": { "type": "string", "description": "The command with options. {args} is replaced by the chosen options, joined by spaces and shell-quoted." },
         "notes": { "type": "array", "items": { "type": "string" }, "description": "Short facts the UI should show next to the command." },

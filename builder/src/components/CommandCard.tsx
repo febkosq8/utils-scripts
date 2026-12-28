@@ -41,7 +41,6 @@ export default function CommandCard({
 	return (
 		<Card hoverable={false} role="region" aria-label="Command" className="flex flex-col gap-3">
 			<Card.Header className="text-xl!">Command</Card.Header>
-			{isInteractive && <p className="text-sm">The script asks for each setting it needs in the terminal.</p>}
 			{emptyRequiredFlags.length > 0 && (
 				<Notice variant="info" icon={FiAlertCircle} title="Fill in the required options first">
 					<NoticeOptions options={emptyRequiredFlags.map((flag) => ({ flag }))} />
