@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.12.0'
+version='1.13.0'
 title='User setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates a sudo user and gives it SSH keys. An existing user is kept and updated.'
@@ -192,9 +192,67 @@ keys_split() {
     ' "$work_dir/old" >"$work_dir/old_block"
 }
 
+# Gives each key in $work_dir/new_keys that came without a comment, as all keys from GitHub do, the comment that it has in the file now.
+keys_comment() {
+    LC_ALL=C awk "$key_awk"'
+        { text = part == "own" ? $0 : substr($0, index($0, "\t") + 1) }
+        !key_parse(text) || key_options != "" { if (part == "new") print; next }
+        { id = key_type " " key_data }
+        part == "new" { print $0 (key_note == "" && (id in comment) ? " " comment[id] : ""); next }
+        key_note != "" && !(id in comment) {
+            # From the line itself, as key_note has only plain characters.
+            sub(/^[ \t]*[^ \t]+[ \t]+[^ \t]+[ \t]+/, "", text)
+            gsub(/[[:cntrl:]]/, "", text)
+            comment[id] = text
+        }
+    ' part=own "$work_dir/above" "$work_dir/below" part=old "$work_dir/old_block" part=new "$work_dir/new_keys" >"$work_dir/commented"
+    mv "$work_dir/commented" "$work_dir/new_keys"
+}
+
+# Moves a key from your own line into the block when a chosen source has it too, so that the source manages it from then on. With questions,
+# the user ticks which ones. It takes them out of $work_dir/above and $work_dir/below, and puts them into $work_dir/adopted, as rows for
+# key_table. keys_merge then adds them with the other keys of the source. A key that also has a line with options, such as from=, stays.
+keys_adopt() {
+    : >"$work_dir/adopted"
+    # The user itself is no source for its own lines.
+    adopt_rows=$(LC_ALL=C awk -v itself="User $user" "$key_awk"'
+        part == "new" && index($0, itself "\t") == 1 { next }
+        !key_parse(part == "own" ? $0 : substr($0, index($0, "\t") + 1)) { next }
+        { id = key_type " " key_data }
+        key_options != "" { limited[id] = 1; next }
+        part == "own" { own[id] = 1; next }
+        part == "new" && (id in own) { row[++count] = $0; key[count] = id }
+        END { for (at = 1; at <= count; at++) if (!(key[at] in limited)) print row[at] }
+    ' part=own "$work_dir/above" "$work_dir/below" part=old "$work_dir/old_block" part=new "$work_dir/new_keys")
+    if [ -n "$only_keys" ]; then
+        # Without the keys that are not in the list of --only-public-ssh-keys.
+        not_listed=$(printf '%s\n' "$adopt_rows" | keys_without "$only_keys" rows | cut -f 2-)
+        adopt_rows=$(printf '%s\n' "$adopt_rows" | keys_without "$not_listed" rows)
+    fi
+    [ -n "$adopt_rows" ] || return 0
+    adopt_rows=$(printf '%s\n' "$adopt_rows" | rows_named)
+    if [ "$keys_asked" -eq 1 ]; then
+        log "Some SSH keys on lines of your own are also at a source that you chose. With a tick, that source manages the key: it moves into the block, and a later run can remove it when the source drops it. Without one, your line stays as it is."
+        key_tick "Your own SSH keys that their source manages from now on" "$adopt_rows" "$adopt_off" check_anything
+        [ -z "$back" ] || return 0
+        adopt_off=$key_off
+        adopt_rows=$(printf '%s\n' "$adopt_rows" | keys_without "$adopt_off" rows)
+        [ -n "$adopt_rows" ] || return 0
+    fi
+    adopt_keys=$(printf '%s\n' "$adopt_rows" | cut -f 2-)
+    key_table "$adopt_rows"
+    [ "$keys_asked" -eq 1 ] ||
+        log "SSH keys that move from a line of your own into the block, as a chosen source has them too: '$key_table_count'. That source manages them from now on."
+    key_rows 'In file' "$adopt_keys" >"$work_dir/adopted"
+    for adopt_part in above below; do
+        keys_without "$adopt_keys" <"$work_dir/$adopt_part" >"$work_dir/own_left"
+        mv "$work_dir/own_left" "$work_dir/$adopt_part"
+    done
+}
+
 # Makes $work_dir/new_block from the keys that are in the block now and those of $work_dir/new_keys, which has the same kind of rows. A
-# source in new_keys replaces its own keys, and the others stay. Each key is there once. Your own line keeps it first, then Febkosq8, a web
-# address, GitHub and another user. The keys that this leaves out go into $work_dir/doubles.
+# source in new_keys replaces its own keys, and the others stay. Each key is there once. A line of your own that keys_adopt left keeps it
+# first, then Febkosq8, a web address, GitHub and another user. The keys that this leaves out go into $work_dir/doubles.
 # A line with options, such as from=, always stays, and no other line of that key is added next to it, as that would lift the limit. Those keys
 # go into $work_dir/left_out. Only a line that was there already stays next to it, as removing it would take a login away.
 keys_merge() {
@@ -339,6 +397,9 @@ keys_plan() {
         [ -z "$github" ] || key_rows "https://github.com/$github.keys" "$github_notes"
         [ -z "$copy_from" ] || key_rows "User $copy_from" "$copied_keys"
     } >"$work_dir/new_keys"
+    keys_comment
+    keys_adopt
+    [ -z "$back" ] || return 0
     keys_merge
     left_out=$(sort -u "$work_dir/left_out" | wc -l | tr -d ' ')
     [ "$left_out" -eq 0 ] || warn "Left out '$left_out' SSH keys, because '$user' has them on lines with options, such as from=."
@@ -350,6 +411,9 @@ keys_plan() {
     fi
     keys_print '' >"$work_dir/keys"
     keys_order "$work_dir/keys"
+    plan_rows "$work_dir/new_block" >"$work_dir/rows"
+    # The keys that keys_adopt moved are in the file now too, so the user hears it when one of them would go.
+    { plan_rows "$work_dir/old_block"; cat "$work_dir/adopted"; } >"$work_dir/old_rows"
     debug "Keys in the block after this: '$(wc -l <"$work_dir/new_block" | tr -d ' ')'. Keys that the chosen sources have: '$(wc -l <"$work_dir/new_keys" | tr -d ' ')'."
     [ -n "$only_keys" ] || return 0
     not_found=$(printf '%s\n' "$only_keys" | keys_without "$(cat "$work_dir/keys")" | grep -c .) || :
@@ -363,7 +427,12 @@ plan_rows() {
         key_rows 'In file' "$(cat "$work_dir/above")"
         cat "$1"
         key_rows 'In file' "$(cat "$work_dir/below")"
-    } | LC_ALL=C awk -v febkosq8="$febkosq8_url" "$key_awk"'
+    } | rows_named
+}
+
+# Gives each row that it reads a short name for its source, and leaves out what is not a key.
+rows_named() {
+    LC_ALL=C awk -v febkosq8="$febkosq8_url" "$key_awk"'
         {
             tab = index($0, "\t")
             if (!key_parse(substr($0, tab + 1))) next
@@ -386,8 +455,6 @@ lost_show() {
 # Lets the user tick the keys of keys_plan, and puts the result into $work_dir/keys. A key that is there now, or is from a source that is new
 # in this run, starts ticked. When keys that are there now would go, it asks once more.
 keys_choose() {
-    plan_rows "$work_dir/new_block" >"$work_dir/rows"
-    plan_rows "$work_dir/old_block" >"$work_dir/old_rows"
     # New keys of a source that the file had already. Such a key can be one that the user left out last time. $keys_seen has the keys of an
     # earlier table in this run.
     left_rows=$(awk -F '\t' 'FNR == NR { there[tolower($1)] = 1; next } tolower($1) in there' "$work_dir/old_block" "$work_dir/new_block" |
@@ -446,8 +513,6 @@ keys_confirm() {
     fi
     doubles=$(sort -u "$work_dir/doubles" | wc -l | tr -d ' ')
     [ "$doubles" -eq 0 ] || log "Left out '$doubles' SSH keys that are in the file already, so each key is there once."
-    plan_rows "$work_dir/new_block" >"$work_dir/rows"
-    plan_rows "$work_dir/old_block" >"$work_dir/old_rows"
     # A source that was not chosen now can still have such a key, and nothing in the file shows that.
     gone_rows=$(keys_without "$(cat "$work_dir/keys")" rows <"$work_dir/old_rows")
     if [ -n "$gone_rows" ]; then
@@ -557,7 +622,7 @@ questions() {
 
     # A source that is in the file already starts ticked, and its account or address is the default. Without questions nothing is added by
     # itself.
-    keys_asked=0 sources_there='' github_there='' url_there='' keys_off='' keys_seen=''
+    keys_asked=0 sources_there='' github_there='' url_there='' keys_off='' keys_seen='' adopt_off=''
     if can_ask; then
         keys_now "$work_dir/old" 2>/dev/null || debug "Could not read '$keys_file' as user '$user', so no source starts ticked."
         keys_split || { : >"$work_dir/old_block"; debug "The start and end lines in '$keys_file' do not match up, so no source starts ticked."; }
@@ -642,6 +707,7 @@ questions() {
     fi
     if keys_chosen; then
         keys_plan
+        [ -z "$back" ] || return 0
         keys_confirm
         [ -z "$back" ] || return 0
     fi

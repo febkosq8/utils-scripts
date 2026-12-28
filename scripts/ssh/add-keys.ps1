@@ -68,7 +68,7 @@ try {
         throw 'The downloaded public-key file is empty or contains no valid keys.'
     }
 
-    # Your own lines stay as they are, above and below the block. $rows has the keys that these scripts added, each with its source.
+    # A key of this repository on a line of your own moves into the block. Your other lines stay, above and below it. $rows has the keys that these scripts added, each with its source.
     $aboveLines = [System.Collections.Generic.List[string]]::new()
     $belowLines = [System.Collections.Generic.List[string]]::new()
     $rows = [System.Collections.Generic.List[object]]::new()
@@ -146,6 +146,7 @@ try {
 
     $blockLines = [System.Collections.Generic.List[string]]::new()
     $keptKeys = New-TextSet
+    $adoptedKeys = New-TextSet
     $added = 0
     $keyNumber = 0
     foreach ($key in $keysToAdd) {
@@ -154,7 +155,13 @@ try {
         $isOwn = $ownKeys.Contains($key.Key)
         $isLimited = $limitedKeys.Contains($key.Key)
         $isThere = $keysThere.Contains($key.Key)
-        if ($isOwn -or $isLimited -or $isThere) {
+        if ($isOwn -and -not $isLimited) {
+            [void]$adoptedKeys.Add($key.Key)
+            [void]$ownKeys.Remove($key.Key)
+            $isOwn = $false
+            Write-Host "Status #${keyNumber}: moved from your own line into the block"
+        }
+        elseif ($isOwn -or $isLimited -or $isThere) {
             Write-Host "Status #${keyNumber}: already present"
         }
         else {
@@ -178,6 +185,15 @@ try {
             $blockLines.Add($row.Text)
         }
     }
+
+    # Your own lines, without those of the keys that move into the block.
+    $isAdoptedLine = [System.Predicate[string]] {
+        param($line)
+        $parsed = Read-KeyLine $line
+        [bool]($parsed -and -not $parsed.HasOptions -and $adoptedKeys.Contains($parsed.Key))
+    }
+    [void]$aboveLines.RemoveAll($isAdoptedLine)
+    [void]$belowLines.RemoveAll($isAdoptedLine)
 
     $finalLines = [System.Collections.Generic.List[string]]::new()
     $finalLines.AddRange($aboveLines)
@@ -220,7 +236,7 @@ try {
         $outputPath = $null
     }
 
-    Write-Host "Finished: added $added key(s); $($keysToAdd.Count - $added) already present."
+    Write-Host "Finished: added $added key(s); moved $($adoptedKeys.Count) into the block; $($keysToAdd.Count - $added - $adoptedKeys.Count) already present."
 }
 finally {
     if (Test-Path -LiteralPath $downloadPath) {

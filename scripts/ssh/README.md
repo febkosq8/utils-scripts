@@ -4,7 +4,7 @@
 
 Adds Febkosq8's public SSH keys to the current user's OpenSSH `authorized_keys` file. The keys go in one block, between `# fus: SSH keys - start` and `# fus: SSH keys - end`, with the source in a line above each key. [Create user](../setup/README.md#create-user) uses the same block, and this script changes only the keys of its own source. If another source in the block has the same key, it moves to this one, so it is there once.
 
-Your own lines stay outside of the block, as they are. A key that you have on a line of your own is not added again, also when that line has options such as `from=`. The blocks of older versions become this one block. Neither platform variant removes keys that are later removed from the repository.
+A key of this source that you have on a line of your own moves into the block, and gets the comment of the source. Your other lines stay outside of the block, as they are. A line with options, such as `from=`, always stays, and its key is not added again without them. The blocks of older versions become this one block. Neither platform variant removes keys that are later removed from the repository.
 
 > [!CAUTION]
 > Febkosq8 can then log in as this user. Run it only if you want that.

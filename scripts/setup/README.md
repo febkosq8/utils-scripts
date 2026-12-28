@@ -247,8 +247,11 @@ On a rerun, GitHub, the web address and Febkosq8 start ticked when the file has 
 All keys that the script adds sit in one block, between `# fus: SSH keys - start` and `# fus: SSH keys - end`. Above each key is a line with its source: the address it was read from, or `User` and a name for a key of another user on this system.
 
 - A rerun replaces only the keys of the sources that you choose. Another GitHub account or address is another source, so the keys of the old one stay until you untick them.
-- Your own lines stay outside of the block, as they are. A line with options, such as `from=`, always stays, and its key is not added again without them.
-- Each key is there once: on your own line if you have one, else with Febkosq8's keys, else with those from an address, from GitHub or from another user.
+- When a source that you choose has a key that is on a line of your own, that source can manage the key: it moves into the block. If you chose a source in a question, you first get a list to tick which of those keys move. All start ticked, and without a tick your line stays as it is. With only the options, all of them move, and the log says how many.
+- A key gets the comment that its source gives it. GitHub gives none, so such a key keeps the comment that it has in the file, such as `laptop`, also on later runs.
+- A later run removes a key that moved when its source no longer has it, as for every key in the block.
+- Your other lines stay outside of the block, as they are. A line with options, such as `from=`, always stays, and its key is not added again without them.
+- Each key is there once: on your own line if it stays there, else with Febkosq8's keys, else with those from an address, from GitHub or from another user.
 - The blocks of older versions become this one block on the next run that adds keys.
 
 If a source cannot be read, nothing changes. The log and the file keep the address, so do not use one with a secret in it.

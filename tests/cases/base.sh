@@ -1477,8 +1477,9 @@ cp "$test_folder/web-key.pub" "$test_folder/web"
 source_rows=$' \e[B\e[B '
 cp "$authorized_keys" "$test_folder/keys-before"
 untick_new_keys=$'\e[B \e[B '
+# ubuntu has the key of me too. Without a tick, that one stays on the line of me.
 test_case "ask: create user, one user to copy from, and both new keys unticked"
-answer_script rows create-user.sh "$source_rows|http://keys.example/k|https://keys.example/k|$untick_new_keys||" --user me
+answer_script rows create-user.sh "$source_rows|http://keys.example/k|https://keys.example/k| |$untick_new_keys||" --user me
 check rows "exit code 0" has_exit_code 0
 check rows "it says that me has keys already" shows "User 'me' has SSH keys already"
 check rows "the row names the only other user with a key" shows "\[ \] user  *Lets in whoever logs in as 'ubuntu'"
@@ -1489,6 +1490,52 @@ check rows "no key goes, so there is no question about that" not shows "Remove t
 check rows "it says that nothing changes" shows_times 1 "The SSH keys of 'me' stay as they are"
 check rows "the key file stays as it is" cmp "$test_folder/keys-before" "$authorized_keys"
 check rows "with only Enter a user without sudo gets none" not test -e "$test_folder/root/etc/sudoers.d/90-me"
+
+#@ create-user
+# me has three keys on lines of your own, and the web page has the first two.
+reset_system
+make_key first-key
+make_key second-key
+make_key third-key
+cat "$test_folder/first-key.pub" "$test_folder/second-key.pub" > "$test_folder/web"
+for key_name in first-key second-key third-key; do echo "$(plain_key "$key_name") laptop"; done > "$authorized_keys"
+cp "$authorized_keys" "$test_folder/keys-before"
+only_address=$'\e[B\e[B '
+untick_second=$'\e[B '
+test_case "ask: create user, a tick for each key that its source manages from now on"
+answer_script one-moved create-user.sh "$only_address|https://keys.example/k|$untick_second||" --user me
+check one-moved "exit code 0" has_exit_code 0
+check one-moved "the list has only the keys that the source has too" \
+    equals 2 "$(grep -m 1 -A4 "==> Your own SSH keys that their source manages" "$runs/one-moved/output" | grep -c "\[x\] .* keys.example")"
+check one-moved "the first key is in the block, and the others stay as they are" equals "$(plain_key second-key) laptop
+$(plain_key third-key) laptop
+$(key_block "$web_source" "$(cat "$test_folder/first-key.pub")")" "$(cat "$authorized_keys")"
+check one-moved "no key goes, so there is no question about that" not shows "Remove th"
+
+test_case "ask: create user, a moved key that is then unticked still needs a yes to go"
+cp "$test_folder/keys-before" "$authorized_keys"
+# The third key is the first row of the last list, and the first key the second one.
+answer_script moved-off create-user.sh "$only_address|https://keys.example/k||$untick_second|n||" --user me
+check moved-off "exit code 0" has_exit_code 0
+check moved-off "one question about that key" shows_times 1 "Remove this SSH key of 'me'? .*(y/N)"
+check moved-off "after a no, both keys are in the block" equals "$(plain_key third-key) laptop
+$(key_block "$web_source" "$(cat "$test_folder/first-key.pub")" "$web_source" "$(cat "$test_folder/second-key.pub")")" \
+    "$(cat "$authorized_keys")"
+
+#@ create-user
+# GitHub gives its keys without a comment. The second one is not in the file yet.
+reset_system
+make_key first-key
+make_key second-key
+{ plain_key first-key; plain_key second-key; } > "$test_folder/github"
+echo "$(plain_key first-key) café laptop" > "$authorized_keys"
+expected_keys=$(key_block "$github_source" "$(plain_key first-key) café laptop" "$github_source" "$(plain_key second-key)")
+test_case "create user: a key that its source gives without a comment keeps the one in the file"
+for run_name in moved rerun; do
+    run_script "$run_name" create-user.sh --user me --github-user octocat --add-github-user-public-ssh-keys
+    check "$run_name" "$run_name: exit code 0" has_exit_code 0
+    check "$run_name" "$run_name: the comment is in the block" equals "$expected_keys" "$(cat "$authorized_keys")"
+done
 
 #@ create-user keys
 # me has a line with a limit, and a GitHub block of an older version with a key that is still on GitHub and one that is not.
@@ -1784,14 +1831,16 @@ printf '%s\n\n# mine\n' "$public_key" > "$new_user_keys"
     echo "command=\"x\" $public_key"
     echo "ssh-ed25519 AAAAbad x"
 } > "$test_folder/github"
-expected_keys="$public_key
-
+github_address=https://github.com/some-name.keys
+expected_keys="
 # mine
-$(key_block https://github.com/some-name.keys "$(cat "$test_folder/github-key.pub")")"
-test_case "GitHub keys: block, own lines kept, bad lines dropped, rerun the same"
+$(key_block "$github_address" "$(cat "$test_folder/github-key.pub")" "$github_address" "$public_key")"
+test_case "GitHub keys: block, own key moved into it, bad lines dropped, rerun the same"
 run_script first create-user.sh --user new --github-user @some-name --add-github-user-public-ssh-keys
 check first "exit code 0" has_exit_code 0
-check first "your own lines, and a block with the 1 new key" equals "$expected_keys" "$(cat "$new_user_keys")"
+check first "your other lines, and a block with the new key and your own one" equals "$expected_keys" "$(cat "$new_user_keys")"
+check first "one line about the 1 key that moved" shows_times 1 "INFO.*SSH keys that move from a line of your own .*: '1'\."
+check first "no key is lost, so there is no warning about that" not shows "WARN.*loses"
 check first "mode 0600" equals 0600 "$(file_mode "$new_user_keys")"
 check first "it says that 2 lines are left out" shows "Left out '2' lines"
 github_key=$(key_text github-key)
@@ -1821,7 +1870,7 @@ make_key second-key
 mkdir -p "$test_folder/root/home/new/.ssh"
 echo "$public_key" > "$new_user_keys"
 key_address=https://keys.example/k
-test_case "address keys: own block, own line only once, rerun the same"
+test_case "address keys: own block, own key moved into it, rerun the same"
 # A file from a Windows editor: a byte order mark right before the first key, and carriage returns.
 {
     printf '\357\273\277'
@@ -1836,13 +1885,13 @@ check windows-file "a Windows file: its key is added once" equals 1 "$(count_lin
 both_sources="--github-user some-name --add-github-user-public-ssh-keys --add-url-public-ssh-keys $key_address"
 cp "$test_folder/first-key.pub" "$test_folder/github"
 cat "$test_folder/first-key.pub" "$test_folder/hostkey.pub" "$test_folder/second-key.pub" > "$test_folder/web"
-expected_keys="$public_key
-$(key_block "$key_address" "$(cat "$test_folder/first-key.pub")" "$key_address" "$(cat "$test_folder/second-key.pub")")"
+expected_keys=$(key_block "$key_address" "$(cat "$test_folder/first-key.pub")" "$key_address" "$public_key" \
+    "$key_address" "$(cat "$test_folder/second-key.pub")")
 run_script both create-user.sh --user new $both_sources
 check both "GitHub too: exit code 0" has_exit_code 0
 check both "GitHub too: each key is there once" \
     equals "$expected_keys" "$(cat "$new_user_keys")"
-check both "GitHub too: one line about the 2 keys that are left out" shows_times 1 "INFO.*Left out '2' SSH keys"
+check both "GitHub too: one line about the 1 key that is left out" shows_times 1 "INFO.*Left out '1' SSH keys"
 run_script again create-user.sh --user new $both_sources
 check again "a rerun: exit code 0" has_exit_code 0
 check again "a rerun: the same file" equals "$expected_keys" "$(cat "$new_user_keys")"
@@ -1943,11 +1992,13 @@ $all_keys
 ssh-rsa AAAAlate late" "$(cat "$authorized_keys")"
 
 test_case "with --only-public-ssh-keys, only the keys in that file come from the sources"
+# Key 2 is not in the list, so it stays on the line of your own, and key 3 moves.
 list_keys listed 1 3 4
-: > "$authorized_keys"
+{ listed_key 2; listed_key 3; } > "$authorized_keys"
 run_script only-listed create-user.sh --user me --add-febkosq8-public-ssh-keys $from_github --only-public-ssh-keys "$test_folder/listed"
 check only-listed "the block has keys 1 and 3" \
-    equals "$(key_block "$febkosq8_source" "$(listed_key 1)" "$github_source" "$(listed_key 3)")" "$(cat "$authorized_keys")"
+    equals "$(listed_key 2)
+$(key_block "$febkosq8_source" "$(listed_key 1)" "$github_source" "$(listed_key 3)")" "$(cat "$authorized_keys")"
 check only-listed "a warning about the key that no source has" shows "WARN.*that no chosen source has: '1'"
 
 test_case "a key that one chosen source drops stays when another has it"
@@ -1996,9 +2047,11 @@ check_same_file() {
 }
 
 test_case "create-user, then add-keys, twice: the same file"
-echo "$public_key" > "$authorized_keys"
+# Each script moves the key of its own source from your line into the block.
+{ echo "$public_key"; listed_key 2; listed_key 3; } > "$authorized_keys"
 run_script create-first create-user.sh $create_options
 run_script add-second add-keys.sh
+check add-second "it says that 1 key moved" shows_times 1 "Finished: keys added: 0, moved into the block: 1, already there: 1\."
 check_same_file add-second
 run_script create-third create-user.sh $create_options
 check_same_file create-third

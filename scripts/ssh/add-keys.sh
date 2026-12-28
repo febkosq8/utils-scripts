@@ -79,8 +79,8 @@ if [ -L "$authorized_keys" ]; then
 fi
 
 # Makes the new file in new_file, with one block for all keys that these scripts added. In it, only the keys of this repository change, and
-# one that it no longer has stays. Your own lines stay as they are, outside of the block. Each key is there once: your own line keeps it
-# first, then this repository, a web address, GitHub and another user.
+# one that it no longer has stays. A key of this repository on a line of your own moves into the block. Your other lines stay as they are,
+# outside of it. Each key is there once: your own line keeps it first, then this repository, a web address, GitHub and another user.
 # A line with options, such as from=, always stays, and no line without options is added next to it, as that would lift the limit. Only a
 # line that was there already stays next to it, as removing it would take a login away.
 # It also takes the marks of older versions. There, the comment of a key from GitHub or an address is its source. A key without a source
@@ -112,6 +112,13 @@ LC_ALL=C awk -v repository="$keys_url" -v report="$report_file" -v now="$(utc_ti
         if (parse(line)) { if (has_options) limited[key] = kept_line[line] = 1; else own[key] = 1 }
         if (placed) below = below line "\n"
         else above = above line "\n"
+    }
+    # Your own lines, without those of the keys that move into the block.
+    function without_adopted(text,    own_lines, own_count, at, kept) {
+        own_count = split(text, own_lines, "\n")
+        for (at = 1; at < own_count; at++)
+            if (!parse(own_lines[at]) || has_options || !(key in adopted)) kept = kept own_lines[at] "\n"
+        return kept
     }
     function rank(from) {
         if (from == repository) return 1
@@ -177,13 +184,21 @@ LC_ALL=C awk -v repository="$keys_url" -v report="$report_file" -v now="$(utc_ti
             key = wanted[at]
             is_there = (key in own) || (key in limited) || (key in there)
             added += !is_there
+            is_adopted = (key in own) && !(key in limited)
+            if (is_adopted) {
+                adopted[key] = 1
+                moved++
+                delete own[key]
+            }
             print "Key #" at ": " key > report
-            print "Status #" at ": " (is_there ? "already present" : "added") > report
+            print "Status #" at ": " (is_adopted ? "moved from your own line into the block" : is_there ? "already present" : "added") > report
             if ((key in own) || ((key in limited) && !(key in there))) continue
             put(repository, key (wanted_note[at] == "" ? "" : " " wanted_note[at]))
             done[key] = 1
         }
-        printf "Finished: keys added: %d, already there: %d.\n", added, wanted_count - added > report
+        printf "Finished: keys added: %d, moved into the block: %d, already there: %d.\n", added, moved, wanted_count - added - moved > report
+        above = without_adopted(above)
+        below = without_adopted(below)
         for (place = 1; place <= 4; place++) for (at = 1; at <= count; at++) {
             if (rank(row_source[at]) != place) continue
             if (!row_limited[at] && ((row_key[at] in own) || (row_key[at] in done))) continue
