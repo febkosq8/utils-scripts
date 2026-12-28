@@ -126,7 +126,7 @@ Older versions are left out, as their SSH server cannot read the settings of Har
 
 Each run writes a state file on the host, and each step writes its own inside the container. The last lines name both places. See [State files](../README.md#state-files).
 
-For a new container, your answers are saved on the host as the defaults for the next one. The ID, host name, IP address, gateway, MAC address and the choice for a privileged container are not saved. See [Answers of the last run](../README.md#answers-of-the-last-run).
+For a new container, your answers are saved on the host as the defaults for the next one. The ID, host name, IP address, gateway, MAC address, SSH port and the choice for a privileged container are not saved. See [Answers of the last run](../README.md#answers-of-the-last-run).
 
 | Option | Meaning | Default |
 | --- | --- | --- |
@@ -148,7 +148,7 @@ For a new container, your answers are saved on the host as the defaults for the 
 | `--passwordless-sudo` | `sudo` never asks the user for a password. | On |
 | `--no-passwordless-sudo` | `sudo` asks the user for a password, which you choose [at the end](#what-is-left-to-do). | Off |
 | `--timezone <area>/<city>` | The time zone. If the container does not know it, its own stays. | Same as the host |
-| `--ssh-port <sshPort>` | The SSH port. Needs the `harden-ssh` step. | `22` |
+| `--ssh-port <sshPort>` | The SSH port. Needs the `harden-ssh` step. | The port that SSH on the host uses, the first if it has more. `22` if that cannot be read |
 | `--ssh-allow-root-login` | Root can log in over SSH too, with an SSH key. With `--ssh-allow-password-login`, a password also works, once you set one for root. | Off |
 | `--ssh-allow-password-login` | Users can log in over SSH with a password too. | Off |
 | `--ssh-max-login-tries <tryCount>` | Login tries per SSH connection, from 1 to 10. Each key your SSH program offers counts as one. | `3` |

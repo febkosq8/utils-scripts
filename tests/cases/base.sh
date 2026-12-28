@@ -47,6 +47,42 @@ give_sudo_with_password() {
     echo "%trusted ALL=(ALL) ALL" > "$test_folder/root/etc/sudoers.d/50-group"
 }
 
+# Usage: give_plugin_packages NAME... Puts the file of a zsh plugin where its package has it, so the script does not download it.
+give_plugin_packages() {
+    local plugin_name
+    for plugin_name in "$@"; do
+        mkdir -p "$test_folder/root/usr/share/$plugin_name"
+        echo "echo package-$plugin_name" > "$test_folder/root/usr/share/$plugin_name/$plugin_name.zsh"
+    done
+}
+
+# A git that gives the zsh plugins with the commits that the script wants. flag.wrong-commit gives another one, and with flag.no-network
+# the download fails.
+fake_plugin_git() {
+    sed -n 's/^\([a-z]*\)_commit=/\1 /p' "$test_folder/scripts/shell-profile.sh" > "$test_folder/plugin-commits"
+    fake timeout 'shift; exec "$@"'
+    fake git '
+        echo "git $*" >> "$TEST_FOLDER/calls"
+        case "$*" in
+            init*) mkdir -p "$3/.git" ;;
+            *fetch*)
+                [ ! -f "$TEST_FOLDER/flag.no-network" ] || exit 128
+                echo "echo github-${2##*/}" > "$2/${2##*/}.zsh"
+                ;;
+            *rev-parse*)
+                [ ! -f "$TEST_FOLDER/flag.wrong-commit" ] || { echo 0123456789; exit 0; }
+                sed -n "s/^${2##*-} //p" "$TEST_FOLDER/plugin-commits"
+                ;;
+        esac'
+}
+
+# Usage: load_plugins RUN. Runs the part of zshrc.zsh that loads the plugins. Each plugin prints where it came from.
+load_plugins() {
+    sed -n '/^# Plugins/,/^unset plugin/p' "$SETUP_FOLDER/zshrc.zsh" |
+        sed "s#/usr/share#$test_folder/root/usr/share#g" > "$test_folder/plugin-lines"
+    HOME="$test_folder/root/home/me" run_in_shell "$1" zsh ". '$test_folder/plugin-lines'"
+}
+
 # ---- More that a check can look at ----
 
 # Usage: count_lines FILE TEXT. The number of lines with TEXT in it.
@@ -991,13 +1027,79 @@ use_system rocky dnf
 fake id 'case "$*" in -u) echo 1000 ;; -un) echo me ;; esac'
 fake sudo '
     echo "sudo $*" >> "$TEST_FOLDER/calls"
+    case "$*" in *zsh-*) exit 1 ;; esac'
+fake_plugin_git
+plugins_folder="$test_folder/root/home/me/.local/share/febkosq8-utils-scripts/zsh-plugins"
+suggestions_folder="$plugins_folder/zsh-autosuggestions"
+highlighting_folder="$plugins_folder/zsh-syntax-highlighting"
+umask 000  # The files must not get this.
+test_case "zsh plugins without a package come from GitHub"
+run_script no-package shell-profile.sh --zsh
+check no-package "exit code 0" has_exit_code 0
+check no-package "zsh is installed alone" called "sudo dnf install -y zsh"
+check no-package "no warning about a plugin" not shows "WARN.*zsh-"
+check no-package "the history of Git is not kept" not test -e "$suggestions_folder/.git"
+check no-package "only the user can write in the folder" equals 0755 "$(file_mode "$suggestions_folder")"
+check no-package "only the user can write to a file" equals 0644 "$(file_mode "$suggestions_folder/zsh-autosuggestions.zsh")"
+load_plugins from-github
+check from-github "zsh loads each one once, colors last" equals "github-zsh-autosuggestions
+github-zsh-syntax-highlighting" "$(cat "$runs/from-github/output")"
+
+test_case "zsh plugins from GitHub: a rerun and a new version"
+run_script same-version shell-profile.sh --zsh
+check same-version "a rerun downloads nothing" not called_like "^git .* fetch "
+echo old > "$suggestions_folder/commit"
+touch "$suggestions_folder/old-file"
+run_script new-version shell-profile.sh --zsh
+check new-version "only the old one is downloaded" equals 1 "$(grep -c "^git .* fetch " "$runs/new-version/calls")"
+check new-version "the old files are gone" not test -e "$suggestions_folder/old-file"
+
+test_case "zsh plugins from GitHub: a fault is only a warning"
+echo old > "$suggestions_folder/commit"
+rm -r "$highlighting_folder"
+touch "$test_folder/flag.wrong-commit"
+run_script wrong-commit shell-profile.sh --zsh
+check wrong-commit "another commit: exit code 0" has_exit_code 0
+check wrong-commit "another commit: a warning says so" shows "WARN.*'zsh-syntax-highlighting'.*is not commit"
+check wrong-commit "another commit: nothing is installed" not test -e "$highlighting_folder"
+check wrong-commit "another commit: the old version stays" file_has "$suggestions_folder/commit" "^old$"
+touch "$test_folder/flag.no-network"
+rm "$test_folder/root/home/me/.zshrc"
+run_script no-network shell-profile.sh --zsh
+check no-network "no network: exit code 0" has_exit_code 0
+check no-network "no network: a warning says so" shows "WARN.*'zsh-syntax-highlighting'.*the download failed"
+check no-network "no network: the zsh settings are there" test -s "$test_folder/root/home/me/.zshrc"
+mkdir "$test_folder/tools-without-git"
+cp -P "$STORE/tools"/* "$test_folder/tools-without-git/"
+rm "$test_folder/tools-without-git/git" "$test_folder/bin/git"
+command_path=$test_folder/bin:$STORE/bin:$test_folder/tools-without-git
+run_script no-git shell-profile.sh --zsh
+check no-git "no Git: exit code 0" has_exit_code 0
+check no-git "no Git: a warning says so" shows "WARN.*'zsh-syntax-highlighting'.*git is not installed"
+
+test_case "zsh plugins: a package wins over the copy from GitHub"
+give_plugin_packages zsh-autosuggestions
+load_plugins both-places
+check both-places "zsh loads only the package" equals package-zsh-autosuggestions "$(cat "$runs/both-places/output")"
+run_script new-package shell-profile.sh --zsh
+check new-package "exit code 0" has_exit_code 0
+check new-package "the copy is gone" not test -e "$suggestions_folder"
+
+#@ shell-profile
+use_system rocky dnf
+fake id 'case "$*" in -u) echo 1000 ;; -un) echo me ;; esac'
+fake sudo '
+    echo "sudo $*" >> "$TEST_FOLDER/calls"
     case "$*" in *autosuggestions*) exit 1 ;; esac'
-test_case "zsh without its plugins"
-run_script plugins-fail shell-profile.sh --zsh
-check plugins-fail "exit code 0" has_exit_code 0
-check plugins-fail "a warning that says so" shows "WARN.*Trying zsh alone"
-check plugins-fail "zsh is installed alone" called "sudo dnf install -y zsh"
-check plugins-fail "the zsh settings are there" test -s "$test_folder/root/home/me/.zshrc"
+fake_plugin_git
+give_plugin_packages zsh-syntax-highlighting
+test_case "zsh plugins: only the one without a package comes from GitHub"
+run_script one-package shell-profile.sh --zsh
+check one-package "exit code 0" has_exit_code 0
+check one-package "no warning about a plugin" not shows "WARN.*zsh-"
+check one-package "the other package is installed" called "sudo dnf install -y zsh-syntax-highlighting"
+check one-package "one download" equals 1 "$(grep -c "^git .* fetch " "$runs/one-package/calls")"
+check one-package "it is the one without a package" called_like "^git .* fetch .*/zsh-autosuggestions "
 
 #@ shell-profile
 # Runs only the aup function, loaded twice over an old alias, in Bash and zsh. Each system has one package command.
@@ -1520,6 +1622,7 @@ check back "there are no Zsh settings" not test -e "$test_folder/root/home/me/.z
 
 #@ shell-profile
 reset_system
+give_plugin_packages zsh-autosuggestions zsh-syntax-highlighting
 test_case "ask: shell"
 answer_script first shell-profile.sh 'y|y'
 check first "exit code 0" has_exit_code 0
@@ -1536,6 +1639,7 @@ check again "a rerun: the default shell is not changed again" not called_like "u
 #@ shell-profile
 # A block made by hand, with lines that ours does not have.
 reset_system
+give_plugin_packages zsh-autosuggestions zsh-syntax-highlighting
 zshrc="$test_folder/root/home/me/.zshrc"
 mkdir -p "$test_folder"/root/home/me/{.nvm,.local/share/pnpm/bin}
 echo 'nvm() { echo nvm-works; }' > "$test_folder/root/home/me/.nvm/nvm.sh"
@@ -2266,6 +2370,7 @@ done
 #@ shell-profile node
 reset_system
 fake_nvm
+give_plugin_packages zsh-autosuggestions zsh-syntax-highlighting
 zshrc="$test_folder/root/home/me/.zshrc"
 printf 'mine1\n\n\nmine2\n\n' > "$bashrc"
 run_script first-profile shell-profile.sh --zsh

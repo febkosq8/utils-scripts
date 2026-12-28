@@ -561,7 +561,9 @@ Adds the [Bash settings](./bashrc.bash) to `~/.bashrc`: longer history, Vim as t
 
 Running the script again updates the settings for zsh too, if they are there. If your old block loaded nvm or pnpm, the block of the Node.js script is added, so they keep working. When a block changes, your old file is first saved next to it, with the time in its name.
 
-If your system does not offer the two zsh plugins, for suggestions and colors, the script shows a warning and installs zsh without them. On RHEL-like systems they are in EPEL.
+zsh gets two plugins, for suggestions and colors: [zsh-autosuggestions](https://github.com/zsh-users/zsh-autosuggestions) and [zsh-syntax-highlighting](https://github.com/zsh-users/zsh-syntax-highlighting). They come from the packages of your system. RHEL-like systems have them only in EPEL for version 9, and not at all for version 10.
+
+A plugin without a package comes from its makers on GitHub, which needs `git`. The script takes one fixed version and checks its full commit hash before it uses it. The files go in `~/.local/share/febkosq8-utils-scripts/zsh-plugins`. When a later run finds a package, that one is used and the copy is removed. If a plugin cannot be added, the script shows a warning, and zsh works without it.
 
 ## Docker
 

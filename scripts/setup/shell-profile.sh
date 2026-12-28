@@ -5,13 +5,21 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.0'
+version='1.8.0'
 title='Shell profile setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Adds Febkosq8'\''s shell settings to a marked block in the current user'\''s .bashrc, and to .zshrc when asked.'
 usage='shell-profile.sh [--zsh] [--default-zsh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 files_url='https://github.com/febkosq8/utils-scripts/releases/latest/download'
+
+# The zsh plugins from GitHub, for a system without a package for them. A tag can move, so the full commit hash decides what is used,
+# and the tag is only for the log lines. Change both together. zshrc.zsh has the folder too.
+autosuggestions_tag=v0.7.1
+autosuggestions_commit=e52ee8ca55bcc56a17c828767a3f98f22a68d4eb
+highlighting_tag=0.8.0
+highlighting_commit=db085e4661f6aafd24e5acb5b2e17e4dd5dddf3e
+plugins_dir=$HOME/.local/share/febkosq8-utils-scripts/zsh-plugins
 
 # The name in the log lines and of the state file.
 state_script='shell-profile'
@@ -115,6 +123,76 @@ update_profile() {
     esac
 }
 
+# Installs zsh and the packages of its plugins. One package that is not there stops the others too, so then each goes alone.
+install_zsh() {
+    ! install_packages zsh zsh-autosuggestions zsh-syntax-highlighting || return 0
+    log "Could not install zsh and its two plugins together. Trying each one alone."
+    if install_packages zsh; then
+        for plugin in zsh-autosuggestions zsh-syntax-highlighting; do
+            install_packages "$plugin" || debug "There is no package for '$plugin'."
+        done
+    elif command -v zsh >/dev/null 2>&1; then
+        # Without sudo, a zsh that is there already still gets its settings.
+        warn "Could not install or update zsh. The one that is here stays."
+    else
+        fail "Could not install zsh."
+    fi
+}
+
+# Usage: add_plugin NAME TAG COMMIT. Gets a zsh plugin from GitHub when no package gave it. Without it zsh still works, so a fault is
+# only a warning.
+add_plugin() {
+    plugin_dir=$plugins_dir/$1
+    if [ -f "/usr/share/$1/$1.zsh" ] || [ -f "/usr/share/zsh/plugins/$1/$1.zsh" ]; then
+        debug "'$1' is there from a package."
+        [ -e "$plugin_dir" ] || return 0
+        log "'$1' now comes from a package, so the copy from GitHub is removed."
+        run rm -rf "$plugin_dir" || warn "Could not remove '$plugin_dir'. zsh does not use it."
+        return 0
+    fi
+    # The commit file is the last one written, so a copy with it is whole.
+    if [ -f "$plugin_dir/$1.zsh" ] && [ "$(cat "$plugin_dir/commit" 2>/dev/null)" = "$3" ]; then
+        log "'$1' '$2' from GitHub is there already."
+        return 0
+    fi
+    log "This system has no package for '$1', so version '$2' comes from GitHub."
+    if ! command -v git >/dev/null 2>&1; then
+        plugin_fault="git is not installed. Install git and run this script again."
+    elif ! fetch_plugin "$1" "$3"; then
+        plugin_fault="the download failed."
+    elif [ "$(git -C "$work_dir/$1" rev-parse HEAD)" != "$3" ]; then
+        plugin_fault="the download is not commit '$3', so it is not used."
+    elif ! place_plugin "$1" "$3"; then
+        plugin_fault="its files could not be put in '$plugins_dir'."
+    else
+        success "Added '$1' '$2' from GitHub."
+        return 0
+    fi
+    warn "Could not add '$1' to zsh: $plugin_fault"
+    [ ! -f "$plugin_dir/$1.zsh" ] || log "The version of '$1' that is there stays."
+}
+
+# Usage: fetch_plugin NAME COMMIT. Gets the files of that commit in $work_dir. The Git settings of the user do not count here, as those
+# can send GitHub addresses over SSH.
+fetch_plugin() (
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=https GIT_TERMINAL_PROMPT=0
+    git init -q "$work_dir/$1" &&
+        run timeout 60 git -C "$work_dir/$1" fetch -q --depth 1 "https://github.com/zsh-users/$1" "$2" </dev/null &&
+        git -C "$work_dir/$1" checkout -q FETCH_HEAD
+)
+
+# Usage: place_plugin NAME COMMIT. Swaps the checked files in, so a copy that fails leaves the old version.
+place_plugin() {
+    rm -rf "$work_dir/$1/.git" &&
+        (umask 022 && run mkdir -p "$plugins_dir") &&
+        rm -rf "$plugin_dir.new" &&
+        run cp -R "$work_dir/$1" "$plugin_dir.new" &&
+        printf '%s\n' "$2" >"$plugin_dir.new/commit" &&
+        chmod -R u=rwX,go=rX "$plugin_dir.new" &&
+        run rm -rf "$plugin_dir" &&
+        run mv "$plugin_dir.new" "$plugin_dir"
+}
+
 # Asks for all that no option gave.
 questions() {
     if [ -z "$zsh" ]; then
@@ -179,12 +257,9 @@ main() {
     run curl -fsSL "$files_url/bashrc.bash" -o "$work_dir/bashrc.bash" || fail "Could not download bashrc.bash."
     if [ "$zsh" -eq 1 ]; then
         run curl -fsSL "$files_url/zshrc.zsh" -o "$work_dir/zshrc.zsh" || fail "Could not download zshrc.zsh."
-        # RHEL-like systems only have the two plugins in EPEL. The zsh settings also work without them.
-        if ! install_packages zsh zsh-autosuggestions zsh-syntax-highlighting; then
-            warn "Could not install zsh with its plugins. Trying zsh alone."
-            # Without sudo, a zsh that is there already still gets its settings.
-            install_packages zsh || { command -v zsh >/dev/null 2>&1 && warn "Could not install or update zsh. The one that is here stays."; }
-        fi
+        install_zsh
+        add_plugin zsh-autosuggestions "$autosuggestions_tag" "$autosuggestions_commit"
+        add_plugin zsh-syntax-highlighting "$highlighting_tag" "$highlighting_commit"
     fi
 
     update_profile "$HOME/.bashrc" "$work_dir/bashrc.bash" .bashrc

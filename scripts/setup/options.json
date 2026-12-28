@@ -1088,7 +1088,8 @@
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/shell-profile.sh | sh -s -- {args}",
       "notes": [
         "Run it as your own user, without sudo.",
-        "When a block changes, your old file is first saved next to it, with the time in its name."
+        "When a block changes, your old file is first saved next to it, with the time in its name.",
+        "zsh gets two plugins, for suggestions and colors. One without a package, as on Rocky Linux 10, comes from its makers on GitHub, which needs git."
       ],
       "options": [
         {

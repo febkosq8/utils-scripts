@@ -58,8 +58,7 @@ vlan 30
 start-on-boot n
 user me
 scripts harden-ssh docker|harden-ssh git tailscale docker node cloudflared vscode-tunnel
-settings-harden-ssh SSH Block | SSH Login Block X11
-ssh-port 2222" "$(tail -n +4 "$test_folder/first-answers" | tr '\t' ' ' | sed 's/ *$//')"
+settings-harden-ssh Block | Login Block X11" "$(tail -n +4 "$test_folder/first-answers" | tr '\t' ' ' | sed 's/ *$//')"
 check none "only root can read it" equals 0600 "$(file_mode "$answers_file")"
 
 test_case "saved answers: used"
@@ -67,7 +66,7 @@ used_answers=(
     '' '' '' '' '' ''             # Use the answers. Container ID, host name, disk, memory, bridge
     '' '' '' '' '' ''             # VLAN and its tag, no MAC address, DHCP, not privileged, start on boot
     '' '' '' ' ' "$test_folder/hostkey.pub" '' n  # No GitHub profile, user, scripts, public keys, all of them, sudo
-    '' '' '' '' ''                # SSH settings, the row Other and its port, Docker, create the container
+    '' '' ''                      # SSH settings, Docker, create the container
 )
 answer_script used proxmox-container.sh "$(join_answers "${used_answers[@]}")" $some_options
 check used "exit code 0" has_exit_code 0
@@ -76,8 +75,8 @@ check used "disk and memory are the ones of the last run" called_like "^pct crea
 check used "bridge and VLAN too, with DHCP and no MAC address" called_like "^pct create .*--net0 name=eth0,bridge=vmbr1,ip=dhcp,tag=30 "
 check used "it is not privileged and does not start on boot" called_like "^pct create .*--unprivileged 1 .*--onboot 0"
 check used "the ID and the host name are new" not called_like "^pct create 102 \|--hostname web2"
-check used "the SSH port and the forwarding are the ones of the last run" \
-    called_like "harden-ssh.sh .*--ssh-port 2222 .*--ssh-block-forwarding"
+check used "the forwarding is the one of the last run, but the SSH port is the one of this host" \
+    called_like "harden-ssh.sh .*--ssh-port 22 .*--ssh-block-forwarding"
 check used "root and password login are off" not called_like "--ssh-allow"
 check used "Docker runs" called_like "docker.sh"
 
@@ -93,7 +92,8 @@ use_proxmox
 more_options="--id 100 --hostname web --system ubuntu-24.04 --template-storage local --storage local-lvm --cores 1 --memory 512 --swap 0
     --vlan 1 --mac-address 02:00:00:00:00:10 --ip dhcp --start-on-boot --timezone Europe/London --git-name A --git-email a@b.c
     --no-passwordless-sudo --no-git-use-github-ssh $skipped_steps"
-save_answers $'disk\tabc' $'bridge\tvmbr9' $'settings-harden-ssh\tRoot Password|Root Password SSH Login Block X11' $'id\t103'
+save_answers $'disk\tabc' $'bridge\tvmbr9' $'settings-harden-ssh\tRoot Password SSH|Root Password SSH Login Block X11' $'id\t103' \
+    $'ssh-port\t2222'
 cp "$answers_file" "$test_folder/answers-before"
 
 test_case "saved answers: values that do not fit, and a login that someone wrote into the file"
@@ -105,6 +105,7 @@ check no-fit "the disk has the normal default" shows "==> Disk size in GB \[15\]
 check no-fit "the bridge has the normal default" shows "^  Network  *vmbr0, "
 check no-fit "root login stays off" shows "^  Root login  *no$"
 check no-fit "password login stays off" shows "^  Password login  *no$"
+check no-fit "an SSH port that an earlier version saved is not used" shows "^  SSH port  *22$"
 check no-fit "after a no at the end the file is as it was" cmp "$test_folder/answers-before" "$answers_file"
 
 test_case "saved answers: --defaults does not read or write them"

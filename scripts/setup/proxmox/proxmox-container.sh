@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.24.1'
+version='1.25.0'
 title='Proxmox container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Runs on the Proxmox host, as root. Makes a new Linux container there and sets it up, or updates an existing one.'
@@ -501,16 +501,34 @@ check_ssh_port() {
     in_range "$1" 1 65535 || printf "Not a valid SSH port: '%s'. Use a number from 1 to 65535.\n" "$1"
 }
 
-# Asks for the SSH port of the container. The list also has the ports that SSH on this host uses, when they are not 22.
+# Sets $host_ssh_ports to the ports that SSH on this host uses, with spaces between them. The first one is $host_ssh_port, the default for
+# a new container. That is 22 when there is none, such as without an SSH server.
+host_ssh_read() {
+    show_read sshd -T
+    host_ssh_ports=$(sshd -T 2>/dev/null | awk 'tolower($1) == "port" && !seen[$2]++ { printf "%s%s", (count++ ? " " : ""), $2 }') || host_ssh_ports=
+    host_ssh_port=${host_ssh_ports%% *}
+    if [ -n "$host_ssh_port" ]; then
+        debug "SSH on $this_host uses port '$host_ssh_ports', so '$host_ssh_port' is the default for the container."
+    else
+        host_ssh_port=22
+        debug "Could not read an SSH port of $this_host, so '22' is the default for the container."
+    fi
+}
+
+# Asks for the SSH port of the container. The list has the port of this host, 22 and the other ports of this host.
 ask_ssh_port() {
-    entries=$(sshd -T 2>/dev/null | awk -v host="${this_machine#this }" '
-        BEGIN { print "22\tStandard port" }
-        tolower($1) == "port" && $2 != 22 && !seen[$2]++ { print $2 "\tThis " host }')
+    entries=$(echo "$host_ssh_port 22 $host_ssh_ports" | awk -v used=" $host_ssh_ports " -v host="$this_machine" '{
+        for (i = 1; i <= NF; i++) {
+            if (seen[$i]++) continue
+            if ($i != 22) text = "T" substr(host, 2)
+            else text = "Standard port" (index(used, " 22 ") ? " and " host : "")
+            print $i "\t" text
+        } }')
     table_rows 'Port|Used by' "$entries
 Other	-"
-    save_as='ssh-port'
-    choose_table "SSH port of the container" 22 "$(row_values)" "$table_head"
-    [ "$answer" != other ] || ask "SSH port of the container" 22 check_ssh_port
+    # Not saved for the next run, as the port of this host is the default then too.
+    choose_table "SSH port of the container" "$host_ssh_port" "$(row_values)" "$table_head"
+    [ "$answer" != other ] || ask "SSH port of the container" "$host_ssh_port" check_ssh_port
 }
 
 check_git_name() {
@@ -639,7 +657,7 @@ settings_of() {
             # With only Febkosq8's keys, root has no key to log in with.
             [ -z "$key_file$github$url$allow_root" ] || switch 'Root login' --ssh-allow-root-login "${allow_root:+yes}" off 'Lets your key log in as root. Full power'
             switch 'Password login' --ssh-allow-password-login "${allow_password:+yes}" off 'No key needed, but anyone can guess it'
-            setting 'SSH port' --ssh-port "$ssh_port" 22 'The door for SSH. Another cuts login spam'
+            setting 'SSH port' --ssh-port "$ssh_port" "$host_ssh_port" 'The door for SSH. Another cuts login spam'
             setting 'Login tries' --ssh-max-login-tries "$max_tries" 3 'Wrong tries before SSH hangs up, keys too'
             # Either of the two settles the other.
             if [ -n "$block_forwarding" ]; then
@@ -821,10 +839,11 @@ ask_settings() {
         settings_debug 'at the start'
         settings_at=$((settings_at + 1))
         table_rows 'Setting|Now|What it does' "${settings_rows%?}"
-        # What gives away power is never saved for the next run: root login, password login and Docker without sudo.
+        # What gives away power is never saved for the next run: root login, password login and Docker without sudo. The SSH port is not
+        # saved either, so its row always starts on the port of this host.
         case $script in
             docker) save_as= ;;
-            harden-ssh) save_as='settings-harden-ssh' save_without='Root Password' ;;
+            harden-ssh) save_as='settings-harden-ssh' save_without='Root Password SSH' ;;
             *) save_as=settings-$script ;;
         esac
         tick "$settings_title ($settings_at of $settings_count)" "$settings_on" "$table_body" \
@@ -2657,6 +2676,7 @@ main() {
     debug "Long-term versions of Ubuntu, with an even year and .04: $(quoted "$lts_systems")."
     debug "Random part of the host name in this run: '$random_name'."
     debug "Time zone of this host, the default for the container: $(quoted "$host_timezone")."
+    host_ssh_read
 
     # The options, before any question.
     for value in $turned_off; do
@@ -3133,7 +3153,10 @@ ask_questions() {
         case " $never_ban_host " in *" $value "*) ;; *) others="$others $value" ;; esac
     done
     never_ban=$others
-    skipped harden-ssh || ssh_port=${ssh_port:-22}
+    if ! skipped harden-ssh && [ -z "$ssh_port" ]; then
+        ssh_port=$host_ssh_port
+        [ "$ssh_port" = 22 ] || log "SSH port of the container: '$ssh_port', the same as on $this_host. Another one is possible with --ssh-port."
+    fi
     allow_root=${allow_root:-0} allow_password=${allow_password:-0} pm2=${pm2:-0}
     # The same defaults as in the settings tables, for a setting that had no question. GitHub over SSH needs a key.
     docker_no_sudo=${docker_no_sudo:-$docker} pnpm=${pnpm:-$node} zsh=${zsh:-$(count_kept shell-profile)}

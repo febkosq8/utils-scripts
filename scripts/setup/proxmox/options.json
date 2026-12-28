@@ -533,7 +533,7 @@
           "group": "Setup",
           "section": "SSH server",
           "description": "The SSH port. Needs the harden-ssh step.",
-          "default": 22,
+          "default": "the port that SSH on the host uses, the first if it has more, or 22 if that cannot be read",
           "min": 1,
           "max": 65535
         },

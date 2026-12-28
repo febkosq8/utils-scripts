@@ -53,9 +53,9 @@ unset key
 setopt AUTO_CD
 alias ls='ls --color=auto'
 
-# Plugins. Their folder depends on the Linux system.
+# Plugins. Their folder depends on the Linux system. The last one is for a plugin that shell-profile.sh got from GitHub.
 for plugin in zsh-autosuggestions zsh-syntax-highlighting; do
-  for folder in /usr/share /usr/share/zsh/plugins; do
+  for folder in /usr/share /usr/share/zsh/plugins "$HOME/.local/share/febkosq8-utils-scripts/zsh-plugins"; do
     if [ -f "$folder/$plugin/$plugin.zsh" ]; then
       . "$folder/$plugin/$plugin.zsh"
       break

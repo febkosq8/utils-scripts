@@ -149,7 +149,7 @@ typed_answers=(
     ' ' ' '                         # Its key: without a tick is wrong, then with one
     n ''                            # No sudo without a password, time zone
     $'\e[B\e[B \e[B \e[B '          # SSH settings: edit the port and the tries, block forwarding
-    $'\e[B' 11 5                    # SSH port: the one of this host. Login tries: wrong, then right
+    '' 11 5                         # SSH port: the one of this host. Login tries: wrong, then right
     $'\e[B\e[B ' ''                 # Fail2Ban settings: it may ban this host. Docker settings
     $'\e[B '                        # Node.js settings: no pnpm
     '' Alex '' a@b.c                # Git settings, name, email: empty is wrong, then right
@@ -182,10 +182,12 @@ check all-typed "each guest on the bridge has a row, the one that changed last f
     "$(grep -A5 "==> VLAN of the container$" "$screen" | sed -n 2,6p)"
 check all-typed "the log has no VLAN after the no, and the picked one after the yes" equals "<none>
 50" "$(sed -n 's/.*INFO.*VLAN of the container: //p' "$screen")"
-grep -A1 "^    Port   *Used by$" "$screen" > "$test_folder/port-table"
-check all-typed "the table of SSH ports starts with the standard port" \
-    file_has "$test_folder/port-table" "^  > 22 (default)  Standard port$"
-check all-typed "the table of SSH ports has the one of this host" shows "^    2222          This machine ('proxmox')$"
+check all-typed "the settings table has the SSH port of this host" shows "^  > \[keep\] SSH port  *2222  *The door"
+check all-typed "the table of SSH ports starts on the one of this host, with 22 below it" equals \
+"    Port            Used by
+  > 2222 (default)  This machine ('proxmox')
+    22              Standard port
+    Other           <none>" "$(grep -A4 "==> SSH port of the container$" "$screen" | sed -n 2,5p)"
 grep -A1 "^    Storage  *Type  *Free / Total$" "$screen" > "$test_folder/storage-table"
 check all-typed "the table of storages has the type" file_has "$test_folder/storage-table" "^    local  *dir  *<none>$"
 grep -A1 "^    Bridge  *Address  *Used by$" "$screen" > "$test_folder/bridge-table"
@@ -1004,6 +1006,7 @@ answer_function all-on proxmox-container.sh $' \e[B \e[B \e[B \e[B \e[B ||5|a\e[
     skip=" firewall fail2ban shell-profile" tailscale=0 docker=0 node=0 git=0
     key_file=given github= url= allow_root= allow_password= ssh_port= max_tries= block_forwarding= allow_x11=
     system=ubuntu-24.04 no_reboot= reboot_at= reboot_after= timezone=Europe/London
+    host_ssh_read
     ask_settings
     echo "root: $allow_root, password: $allow_password, port: $ssh_port, tries: $max_tries"
     echo "blocked: $block_forwarding, X11: ${allow_x11:-<none>}"
@@ -1015,6 +1018,47 @@ check all-on "a line says so" shows "INFO.*SSH forwarding is blocked, so X11 for
 check all-on "a fixed restart time wins over minutes after the update" shows "^restart at: 04:30, after: <none>, never: <none>$"
 check all-on "the question for the time names the time zone" shows "as <hour>:<minute> in 'Europe/London' time \[03:45\]: "
 check all-on "a line says so for the restart" shows "INFO.*The restart has a fixed time"
+
+#@ proxmox-container
+reset_system
+use_proxmox
+test_case "container: the SSH port of this host is the default"
+run_function host-ports proxmox-container.sh '
+    verbose=1
+    show_port() { host_ssh_read; echo "$1: $host_ssh_port of <$host_ssh_ports>"; }
+    sshd() { printf "Port 2222\nPORT 2200\nport 2222\nListenAddress 0.0.0.0:2222\n"; }
+    show_port several
+    sshd() { return 255; }
+    show_port unreadable
+    sshd() { command no-sshd-here; }
+    show_port missing'
+check host-ports "the first of several ports is used, each port once" shows "^several: 2222 of <2222 2200>$"
+check host-ports "a debug line says where it comes from" shows "DEBUG.*SSH on host '.*' uses port '2222 2200', so '2222' is the default"
+check host-ports "22 when the settings cannot be read" shows "^unreadable: 22 of <>$"
+check host-ports "22 without an SSH server" shows "^missing: 22 of <>$"
+check host-ports "a debug line says that it is not from this host" shows_times 2 "DEBUG.*Could not read an SSH port of host"
+
+answer_function port-22 proxmox-container.sh '' 'host_ssh_port=22 host_ssh_ports="22 2222"; ask_ssh_port; echo "chosen: $answer"'
+check port-22 "with 22 on this host, one row says both, and its other port stays in the table" equals \
+"    Port          Used by
+  > 22 (default)  Standard port and this machine ('proxmox')
+    2222          This machine ('proxmox')
+    Other         <none>" "$(grep -A4 "==> SSH port of the container$" "$runs/port-22/output" | sed -n 2,5p)"
+check port-22 "Enter takes it" shows "^chosen: 22$"
+
+echo 'Port 2222' >> "$test_folder/root/etc/ssh/sshd_config"
+run_script port-2222 proxmox-container.sh --defaults $required_options
+check port-2222 "with --defaults, exit code 0" has_exit_code 0
+check port-2222 "one line says which port the container gets and why" \
+    shows_times 1 "INFO.*SSH port of the container: '2222', the same as on host 'proxmox'\."
+check port-2222 "the summary has it" shows "^  SSH port  *2222$"
+check port-2222 "harden-ssh.sh gets it" called_like "harden-ssh.sh --defaults --ssh-port 2222 "
+check port-2222 "the SSH command at the end has it" shows "^ssh -p 2222 me@"
+check port-2222 "the command in the note has it" equals "<2222>" "$(note_options port-2222 | grep -A1 -e "<--ssh-port>" | tail -1)"
+
+run_script port-given proxmox-container.sh --defaults $required_options --ssh-port 22
+check port-given "--ssh-port wins" called_like "harden-ssh.sh --defaults --ssh-port 22 "
+check port-given "no line about the port of this host" not shows "the same as on host"
 
 #@ proxmox-container
 reset_system

@@ -146,6 +146,87 @@ test_case "SELinux port added"
 check socket-and-selinux "SELinux allows SSH on TCP port 2222" called "semanage port -a -t ssh_port_t -p tcp 2222"
 
 #@ harden-ssh
+# As on Debian: the socket listens on port 22, whatever the SSH settings say. At first it is on, and the service is not.
+reset_system
+socket_flag="$test_folder/flag.ssh-socket"
+service_flag="$test_folder/flag.ssh-service"
+fake systemctl '
+    echo "systemctl $*" >> "$TEST_FOLDER/calls"
+    case "$*" in
+        "show -p Listen ssh.socket") echo "Listen=[::]:22 (Stream)" ;;
+        "is-enabled --quiet ssh.socket"|"is-active --quiet ssh.socket") [ -f "$TEST_FOLDER/flag.ssh-socket" ] ;;
+        "is-enabled --quiet ssh.service") [ -f "$TEST_FOLDER/flag.ssh-service" ] ;;
+        "enable --quiet ssh.socket") touch "$TEST_FOLDER/flag.ssh-socket" ;;
+        "disable --quiet --now ssh.socket") rm "$TEST_FOLDER/flag.ssh-socket" ;;
+        "enable --quiet ssh.service") touch "$TEST_FOLDER/flag.ssh-service" ;;
+        "disable --quiet ssh.service") rm "$TEST_FOLDER/flag.ssh-service" ;;
+    esac'
+# Nothing opens the new port while the socket is on.
+fake ss '[ -f "$TEST_FOLDER/flag.ssh-socket" ] || [ -f "$TEST_FOLDER/flag.ssh-port-closed" ] || echo LISTEN'
+touch "$socket_flag"
+
+# Usage: check_socket_back RUN.
+check_socket_back() {
+    check "$1" "the socket is on at boot again" test -f "$socket_flag"
+    check "$1" "the service is not on at boot, as before" not test -f "$service_flag"
+    check "$1" "the socket starts last, after the service stops" \
+        equals $'systemctl stop ssh.service\nsystemctl restart ssh.socket' "$(grep -E ' (stop|start|restart) ' "$runs/$1/calls" | tail -2)"
+    check "$1" "the new settings file is gone" not test -f "$ssh_settings"
+    check "$1" "the output says the old settings are back" shows "old settings are back\.$"
+}
+
+test_case "a socket that does not follow comes back when SSH does not start"
+touch "$test_folder/flag.ssh-port-closed"
+run_script fixed-socket-closed harden-ssh.sh --ssh-port 2222 --user me
+check fixed-socket-closed "exit code 1" has_exit_code 1
+check fixed-socket-closed "the socket was off" called "systemctl disable --quiet --now ssh.socket"
+check_socket_back fixed-socket-closed
+
+test_case "a socket that does not follow comes back when the script is stopped"
+fake sleep 'kill -TERM "$PPID"'
+run_script fixed-socket-stopped harden-ssh.sh --ssh-port 2222 --user me
+check fixed-socket-stopped "exit code 143" has_exit_code 143
+check_socket_back fixed-socket-stopped
+rm "$test_folder/flag.ssh-port-closed"
+
+test_case "a socket that does not follow goes off, and SSH opens the port"
+run_script fixed-socket harden-ssh.sh --ssh-port 2222 --user me
+check fixed-socket "exit code 0" has_exit_code 0
+check fixed-socket "a line says why" shows "INFO.*'ssh\.socket' does not follow the SSH settings to port '2222'"
+check fixed-socket "the socket is off" not test -f "$socket_flag"
+check fixed-socket "the service is on at boot" test -f "$service_flag"
+check fixed-socket "the service starts after the socket is off" \
+    called_before "systemctl disable --quiet --now ssh.socket" "systemctl restart ssh.service"
+run_script fixed-socket-again harden-ssh.sh --ssh-port 2222 --user me
+check fixed-socket-again "a later run works too" has_exit_code 0
+check fixed-socket-again "a later run leaves the socket alone" not called_like "able .*ssh\.socket$\|restart ssh\.socket"
+
+test_case "the port of a socket is read right"
+fake systemctl 'printf "%s\n" "$listen_lines"'
+run_function socket-ports harden-ssh.sh '
+    service=ssh
+    # Usage: try_socket PORT LISTEN_LINES.
+    try_socket() {
+        listen_lines=$2
+        if socket_uses_port "$1"; then echo "$1 yes"; else echo "$1 no"; fi
+    }
+    try_socket 2222 "Listen=[::]:2222 (Stream)"
+    try_socket 2223 "Listen=0.0.0.0:2223 (Stream)
+Listen=[::]:2223 (Stream)"
+    try_socket 2224 "Listen=192.0.2.1:22 (Stream)
+Listen=192.0.2.1:2224 (Stream)"
+    try_socket 2225 "Listen=[fe80::1]:2225%eth0 (Stream)"
+    try_socket 2226 "Listen="
+    try_socket 22 "Listen=[::]:2222 (Stream)"
+    try_socket 222 "Listen=0.0.0.0:2222 (Stream)"
+    try_socket 3333 "Listen=[2001:db8::3333]:22 (Stream)"
+    try_socket 3334 "Listen=/run/ssh:3334 (Stream)"'
+check socket-ports "yes for the same port on any address, and when systemd does not say" \
+    equals $'2222 yes\n2223 yes\n2224 yes\n2225 yes\n2226 yes' "$(grep ' yes$' "$runs/socket-ports/output")"
+check socket-ports "no for a longer port, a part of an address and a path" \
+    equals $'22 no\n222 no\n3333 no\n3334 no' "$(grep ' no$' "$runs/socket-ports/output")"
+
+#@ harden-ssh
 reset_system
 test_case "invalid config undone"
 echo 'BadOption yes' > "$test_folder/root/etc/ssh/sshd_config.d/60-other.conf"

@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.10.1'
+version='1.10.2'
 title='SSH hardening'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Moves SSH to a chosen port and lets only chosen users log in, by default only with a key. Undoes itself if SSH does not come back.'
@@ -29,6 +29,8 @@ reset_config=0
 backup=
 # What to put back when this ends too early, see undo_settings.
 undo=
+# 1 from when this run turns the SSH socket off, see restart_ssh.
+socket_off=0
 
 # The name in the log lines and of the state file.
 state_script='harden-ssh'
@@ -94,16 +96,57 @@ load_shared() {
 }
 # <--Febkosq8 loader - end-->
 
+# Usage: socket_uses_port PORT. Succeeds when systemd listens on PORT for SSH, on any address, or does not say where it listens.
+# A line is such as "Listen=[::]:22 (Stream)", "Listen=192.0.2.1:22 (Stream)" or "Listen=[fe80::1]:22%eth0 (Stream)".
+socket_uses_port() {
+    show_read systemctl show -p Listen "$service.socket"
+    socket_listens=$(systemctl show -p Listen "$service.socket" 2>/dev/null | sed -n 's/^Listen=\(.\)/\1/p')
+    debug "'$service.socket' listens on: $(quoted "$socket_listens")."
+    [ -n "$socket_listens" ] || return 0
+    printf '%s\n' "$socket_listens" | grep -Eq "^(\[[^] ]*\]|[0-9.]+):$1(%[^ ]*)? \(Stream\)"
+}
+
+# Undoes what restart_ssh did to turn the socket off. It can run twice, see undo_settings.
+turn_socket_on_again() {
+    debug "This run turned '$service.socket' off, so it goes on again."
+    socket_failed=0
+    run systemctl enable --quiet "$service.socket" || socket_failed=1
+    [ "$service_at_boot" -eq 1 ] || run systemctl disable --quiet "$service.service" || socket_failed=1
+    if [ "$socket_ran" -eq 1 ]; then
+        run systemctl stop "$service.service" || :
+        run systemctl restart "$service.socket" && return "$socket_failed"
+        # Better a service that is not as before than no SSH at all.
+        socket_failed=1
+    fi
+    run systemctl restart "$service.service" && return "$socket_failed"
+}
+
+# Usage: restart_ssh [PORT]. With PORT, a socket that does not listen there is turned off. Without it, all goes back to how it was.
 restart_ssh() {
     run systemctl daemon-reload
+    if [ "$socket_off" -eq 1 ]; then
+        turn_socket_on_again
+        return
+    fi
     if systemctl is-enabled --quiet "$service.socket" 2>/dev/null; then
         debug "'$service.socket' is on, so systemd holds the port for SSH."
-        # Here systemd holds the port for SSH. It cannot move while the service runs.
-        run systemctl stop "$service.service" && run systemctl restart "$service.socket"
+        if [ $# -eq 0 ] || socket_uses_port "$1"; then
+            # It cannot move while the service runs.
+            run systemctl stop "$service.service" && run systemctl restart "$service.socket"
+            return
+        fi
+        # Ubuntu gives the socket the port of the SSH settings. Other systems, such as Debian, do not.
+        log "'$service.socket' does not follow the SSH settings to port '$1', so it goes off, and SSH opens the port itself, also at boot."
+        service_at_boot=0 socket_ran=0
+        ! systemctl is-enabled --quiet "$service.service" 2>/dev/null || service_at_boot=1
+        ! systemctl is-active --quiet "$service.socket" 2>/dev/null || socket_ran=1
+        debug "Before this, '$service.service' at boot: '$service_at_boot'. '$service.socket' running: '$socket_ran'."
+        socket_off=1
+        run systemctl disable --quiet --now "$service.socket" || return
     else
         debug "'$service.socket' is not on, so SSH opens the port itself."
-        run systemctl enable --quiet "$service.service" && run systemctl restart "$service.service"
     fi
+    run systemctl enable --quiet "$service.service" && run systemctl restart "$service.service"
 }
 
 # The comment in the ufw command starts like the ones of firewall.sh, so that script replaces the rule later.
@@ -891,7 +934,7 @@ main() {
     log "Restarting SSH on port '$port'."
     service_state "$service.service" before
     undo=restart
-    if ! restart_ssh || ! is_listening; then
+    if ! restart_ssh "$port" || ! is_listening; then
         undo_fail "SSH did not start on port '$port'."
     fi
     undo=
