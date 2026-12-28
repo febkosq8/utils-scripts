@@ -88,8 +88,7 @@ check one-user "a warning that ubuntu, who called sudo, loses the login" \
 check one-user "port 2222 and all 9 login limits are in the SSH settings file" has_settings "$ssh_settings" 'Port 2222' \
     'PermitRootLogin no' 'PermitEmptyPasswords no' 'PubkeyAuthentication yes' 'PasswordAuthentication no' \
     'KbdInteractiveAuthentication no' 'DisableForwarding no' 'X11Forwarding no' 'MaxAuthTries 3' 'AllowUsers me'
-check one-user "the file says where it comes from" \
-    file_has "$ssh_settings" "^# Written by harden-ssh.sh from https://github.com/febkosq8/utils-scripts$"
+check one-user "the file has our header" has_header "$ssh_settings" "SSH server settings"
 check one-user "a comment above the users says how to add one" \
     equals "# Only these users can log in. For more than one, put a space between the names: AllowUsers <userName> <userName>" \
     "$(grep -B 1 "^AllowUsers" "$ssh_settings" | head -1)"
@@ -412,6 +411,25 @@ answer_script name-with-dot harden-ssh.sh '|||'
 check name-with-dot "exit code 0" has_exit_code 0
 check name-with-dot "it is the only one offered" shows "User 'First.Last' may log in, as the only one"
 check name-with-dot "it may log in" file_has "$ssh_settings" "^AllowUsers First\.Last$"
+
+#@ harden-ssh
+reset_system
+keep_default_ssh_settings
+mkdir -p "$test_folder/root/home/root/.ssh"
+echo "$public_key" > "$test_folder/root/home/root/.ssh/authorized_keys"
+
+test_case "ask: harden, going back changes an answer"
+answer_script back harden-ssh.sh '2222|$|3333||| |||'
+check back "exit code 0" has_exit_code 0
+check back "the new port counts" has_settings "$ssh_settings" 'Port 3333'
+rm "$ssh_settings"
+
+# The answers: the port, no passwords, and yes to root. Then twice back, and yes to passwords.
+test_case "ask: harden, going back asks again for root when passwords are on"
+answer_script back-root harden-ssh.sh '2222|n|y|$|$|y|| |||'
+check back-root "exit code 0" has_exit_code 0
+check back-root "the yes from before is not taken" \
+    has_settings "$ssh_settings" 'PasswordAuthentication yes' 'PermitRootLogin no'
 
 #@ harden-ssh
 reset_system
@@ -865,6 +883,11 @@ check none "only SSH on eth1 stays" \
 delete allow in on eth1 to any port 51820 proto udp
 route delete allow in on tailscale0 out on eth0" "$(firewall_changes none)"
 
+test_case "ask: firewall, going back changes an answer"
+answer_script back firewall.sh '|80|$|none|n'
+check back "exit code 0" has_exit_code 0
+check back "it does the same as none at first" equals "$(firewall_changes none)" "$(firewall_changes back)"
+
 # What starts ticked comes from one function. The run with only Enter above shows that the script uses it.
 test_case "firewall: which interfaces the rules open now"
 run_function open-now firewall.sh '
@@ -974,7 +997,7 @@ check with-color "a cyan tick" shows "\[$escape\[36mx$color_off\]"
 check with-color "a header in a color of its own" shows "^        $escape\[1m$escape\[35m[A-Z].*$color_off$"
 check with-color "an arrow and a bold title for a list" shows "${color_arrow}Network interfaces to allow SSH on$color_off$"
 check with-color "an arrow and a bold text for a question" shows "${color_arrow}Ports .*$color_off: "
-check with-color "dim keys below a list" shows "^$escape\[2m\[Up/Down\] .* Accept$color_off$"
+check with-color "dim keys below a list" shows "^$escape\[2m\[Up/Down\] .* Accept   \[[$]\] Back$color_off$"
 check with-color "the list is drawn again in its place after a key" shows "$escape\[[0-9]*A"
 check with-color "no color in the state file" not state_file_has "$escape"
 check with-color "no arrow in the state file" not state_file_has "==>"
@@ -1047,8 +1070,7 @@ run_script default fail2ban.sh
 check default "exit code 0" has_exit_code 0
 check default "all 8 settings are in the file" has_settings "$fail2ban_settings" 'enabled = true' 'port = 22' 'backend = systemd' \
     'ignoreip = 127.0.0.1/8 ::1 100.64.0.0/10' 'bantime = 1h' 'findtime = 10m' 'maxretry = 3' 'banaction = nftables-multiport'
-check default "the file says where it comes from" \
-    file_has "$fail2ban_settings" "^# Written by fail2ban.sh from https://github.com/febkosq8/utils-scripts$"
+check default "the file has our header" has_header "$fail2ban_settings" "Fail2Ban settings for SSH"
 check default "Fail2Ban starts at boot" called "systemctl enable --quiet fail2ban"
 check default "Fail2Ban starts now" called "systemctl restart fail2ban"
 
@@ -1124,6 +1146,12 @@ answer_script no-addresses fail2ban.sh 'none||'
 check no-addresses "none clears the addresses" not file_has "$fail2ban_settings" "192.0.2.7"
 check no-addresses "the failed logins stay" has_settings "$fail2ban_settings" 'maxretry = 5'
 
+test_case "ask: fail2ban, going back changes an answer"
+answer_script back fail2ban.sh '192.0.2.8|4|$|6|3h'
+check back "exit code 0" has_exit_code 0
+check back "the first answer stays and the new ones count" \
+    has_settings "$fail2ban_settings" 'ignoreip = 127.0.0.1/8 ::1 100.64.0.0/10 192.0.2.8' 'maxretry = 6' 'bantime = 3h'
+
 #@ tailscale
 reset_system
 fake tailscale 'echo "tailscale $*" >> "$TEST_FOLDER/calls"; [ "$1" != status ]'
@@ -1135,9 +1163,9 @@ run_script sign-in tailscale.sh --tailscale-routes 10.0.0.0/24,fd00::/64 --tails
 check sign-in "exit code 0" has_exit_code 0
 check sign-in "both routes are set after the sign-in" \
     called_before "tailscale up" "tailscale set --advertise-routes=10.0.0.0/24,fd00::/64"
-check sign-in "the file for forwarding says where it comes from, and turns on both kinds" \
-    has_settings "$test_folder/root/etc/sysctl.d/99-tailscale.conf" \
-    '# Written by tailscale.sh from https://github.com/febkosq8/utils-scripts' \
+check sign-in "the file for forwarding has our marks" \
+    has_header "$test_folder/root/etc/sysctl.d/99-tailscale.conf" "network forwarding for Tailscale"
+check sign-in "it turns on both kinds" has_settings "$test_folder/root/etc/sysctl.d/99-tailscale.conf" \
     'net.ipv4.ip_forward = 1' 'net.ipv6.conf.all.forwarding = 1'
 check sign-in "with UFW on and no rule, it says to run firewall.sh" shows "WARN.*Run firewall.sh next"
 echo 'ufw allow in on tailscale0 to any port 22 proto tcp' > "$test_folder/flag.firewall-rules"
@@ -1169,14 +1197,56 @@ test_case "ask: tailscale, slow copy"
 # busy computer.
 fake tee "$real_sleep 0.3; exec $STORE/tools/tee \"\$@\""
 fake tailscale 'echo "tailscale $*" >> "$TEST_FOLDER/calls"'
-answer_script slow-copy tailscale.sh '10.0.0.0/33|10.0.0.0/24,fd00::/129|10.0.0.0/24|y|y'
+tick_every_row=$' \e[B \e[B '
+answer_script slow-copy tailscale.sh "$tick_every_row|10.0.0.0/33|10.0.0.0/24,fd00::/129|10.0.0.0/24"
 check slow-copy "exit code 0" has_exit_code 0
 check slow-copy "an error for the bad IPv4 range" shows_times 1 "ERROR.*range: '10\.0\.0\.0/33'\."
 check slow-copy "an error for the bad IPv6 range" shows_times 1 "ERROR.*range: 'fd00::/129'\."
-check slow-copy "Tailscale accepts routes" called_like "accept-routes=true"
+check slow-copy "the typed network is shared" called "tailscale set --advertise-routes=10.0.0.0/24"
+check slow-copy "it is an exit node" called "tailscale set --advertise-exit-node=true"
+check slow-copy "it uses shared networks" called "tailscale set --accept-routes=true"
 
-test_case "ask: tailscale, what is on already is not asked"
-rm "$test_folder/bin/tee" "$test_folder/bin/tee.fake"
+#@ tailscale
+reset_system
+fake ip 'printf "%s\n" "192.0.2.0/25 dev eth0" "172.17.0.0/16 dev docker0" "192.0.2.128/25 dev eth1"'
+fake tailscale 'echo "tailscale $*" >> "$TEST_FOLDER/calls"'
+
+test_case "ask: tailscale, a new device"
+PTY_COLUMNS=80 answer_script new-enter tailscale.sh ''
+check new-enter "exit code 0" has_exit_code 0
+check new-enter "each network has a row that fits, without a tick" \
+    shows "^ *> \[ \] Share '192.0.2.0/25'  *Your other devices can reach it$"
+check new-enter "the network of Docker has no row" not shows "Share '172.17.0.0/16'"
+check new-enter "Enter alone turns nothing on" not called_like "routes=\|exit-node"
+answer_script new-network tailscale.sh $'\e[B '
+check new-network "only the ticked network is shared" called "tailscale set --advertise-routes=192.0.2.128/25"
+check new-network "it is no exit node" not called_like "exit-node"
+tick_second_and_other=$'\e[B \e[B '
+answer_script new-other tailscale.sh "$tick_second_and_other|198.51.100.0/24,192.0.2.128/25"
+check new-other "the typed networks come behind the ticked one, each once" \
+    called "tailscale set --advertise-routes=192.0.2.128/25,198.51.100.0/24"
+
+test_case "ask: tailscale, going back changes an answer"
+untick_other=$'\e[B\e[B '
+answer_script back tailscale.sh "$tick_second_and_other|\$|$untick_other"
+check back "exit code 0" has_exit_code 0
+check back "only the ticked network is shared" called "tailscale set --advertise-routes=192.0.2.128/25"
+
+test_case "ask: tailscale, an option leaves its row out"
+answer_script routes-option tailscale.sh '' --tailscale-routes 198.51.100.0/24
+check routes-option "it says where the networks are from" shows "Networks to share: '198.51.100.0/24', from --tailscale-routes"
+check routes-option "no row for a network" not shows "\] Share "
+check routes-option "the exit node has its row" shows "\[ \] Exit node"
+check routes-option "the network of the option is shared" called "tailscale set --advertise-routes=198.51.100.0/24"
+answer_script all-options tailscale.sh '' --tailscale-routes 198.51.100.0/24 --tailscale-exit-node --tailscale-accept-routes
+check all-options "exit code 0" has_exit_code 0
+check all-options "no table" not shows "What else should Tailscale do"
+
+#@ tailscale
+reset_system
+
+test_case "ask: tailscale, what is on starts ticked"
+fake ip 'echo "198.51.100.0/24 dev eth0"'
 fake tailscale '
     echo "tailscale $*" >> "$TEST_FOLDER/calls"
     [ "$1" != debug ] || cat <<EOF
@@ -1192,10 +1262,30 @@ fake tailscale '
 EOF'
 answer_script only-enter tailscale.sh ''
 check only-enter "exit code 0" has_exit_code 0
-check only-enter "the networks of now are the default" shows "shares now \[192.0.2.0/24\]: "
-check only-enter "Enter keeps them" called_like "advertise-routes=192.0.2.0/24$"
-check only-enter "the exit node is not asked" not shows "exit node?"
-check only-enter "the networks of other devices are not asked" not shows "devices share?"
+check only-enter "the network that is not shared has no tick" shows "\[ \] Share '198.51.100.0/24'"
+check only-enter "the shared network has a tick" shows "\[x\] Share '192.0.2.0/24'"
+check only-enter "the exit node has a tick" shows "\[x\] Exit node"
+check only-enter "the use of shared networks has a tick" shows "\[x\] Use shared networks"
+check only-enter "Enter keeps the network" called "tailscale set --advertise-routes=192.0.2.0/24"
+check only-enter "Enter keeps the exit node" called "tailscale set --advertise-exit-node=true"
+answer_script nothing-ticked tailscale.sh c
+check nothing-ticked "exit code 0" has_exit_code 0
+check nothing-ticked "the network is not shared anymore" called "tailscale set --advertise-routes="
+check nothing-ticked "it is no exit node anymore" called "tailscale set --advertise-exit-node=false"
+check nothing-ticked "it does not use shared networks anymore" called "tailscale set --accept-routes=false"
+untick_exit_node=$'\e[B\e[B\e[B '
+answer_script no-exit-node tailscale.sh "$untick_exit_node"
+check no-exit-node "the network is set again after the exit node is off" \
+    called_before "tailscale set --advertise-exit-node=false" "tailscale set --advertise-routes=192.0.2.0/24"
+check no-exit-node "the use of shared networks stays on" not called "tailscale set --accept-routes=false"
+untick_network=$'\e[B '
+answer_script no-network tailscale.sh "$untick_network"
+check no-network "the exit node is set again after the network is off" \
+    called_before "tailscale set --advertise-routes=" "tailscale set --advertise-exit-node=true"
+answer_script options-given tailscale.sh c --tailscale-exit-node --tailscale-accept-routes
+check options-given "what an option turned on does not go off" not called_like "=false"
+run_script no-questions tailscale.sh --defaults
+check no-questions "nothing goes off without questions" not called_like "routes=\|exit-node"
 
 #@ cloudflared
 reset_system
@@ -1203,9 +1293,8 @@ test_case "cloudflared"
 mkdir -p "$test_folder/root/usr/share/keyrings" "$test_folder/root/etc/apt/sources.list.d"
 run_script default cloudflared.sh
 check default "exit code 0" has_exit_code 0
-check default "the package source says where it comes from" \
-    file_has "$test_folder/root/etc/apt/sources.list.d/cloudflared.list" \
-    "^# Written by cloudflared.sh from https://github.com/febkosq8/utils-scripts$"
+check default "the package source has our header" \
+    has_header "$test_folder/root/etc/apt/sources.list.d/cloudflared.list" "Cloudflare package source"
 
 #@ remote-desktop
 # An earlier run opened the port on eth9, and the user has a session file.
@@ -1233,15 +1322,16 @@ check on-eth0 "it starts Xfce" file_has "$session_file" "exec xfce4-session"
 check on-eth0 "it has mode 0755" equals 0755 "$(file_mode "$session_file")"
 check on-eth0 "the old one is kept" equals mine "$(cat "$session_file".*.bak)"
 check on-eth0 "root itself touches neither" not test -s "$test_folder/root-writes"
-check on-eth0 "it says where it comes from" \
-    file_has "$session_file" "^# Written by remote-desktop.sh from https://github.com/febkosq8/utils-scripts$"
+check on-eth0 "it has our header" has_header "$session_file" "Remote Desktop session"
 
 test_case "rdp: a session file of an earlier version gets no copy"
-printf '%s\n' '#!/bin/sh' 'unset DBUS_SESSION_BUS_ADDRESS' 'unset XDG_RUNTIME_DIR' 'exec xfce4-session' > "$session_file"
+printf '%s\n' '#!/bin/sh' '# Written by remote-desktop.sh from https://github.com/febkosq8/utils-scripts' \
+    '# Running it again for this user replaces this file.' \
+    'unset DBUS_SESSION_BUS_ADDRESS' 'unset XDG_RUNTIME_DIR' 'exec xfce4-session' > "$session_file"
 run_script earlier-version remote-desktop.sh --user me --remote-desktop-session xfce --remote-desktop-interface eth0
 check earlier-version "exit code 0" has_exit_code 0
 check earlier-version "the only copy is the one of before" equals mine "$(cat "$session_file".*.bak)"
-check earlier-version "the file has the comment now" file_has "$session_file" "^# Written by remote-desktop.sh from "
+check earlier-version "the file has the new header" has_header "$session_file" "Remote Desktop session"
 
 #@ remote-desktop
 use_system arch pacman
@@ -1292,26 +1382,27 @@ check only-enter "exit code 0" has_exit_code 0
 check only-enter "the only desktop is not asked" shows "Desktop to open: xfce. There is no other choice"
 check only-enter "Enter keeps the interface of the earlier run" called_like "allow in on eth0 to any port 3389"
 
+# The rows are xfce and gnome.
+test_case "ask: rdp, going back changes an answer"
+fake gnome-session ':'
+fake gnome-shell 'echo "GNOME Shell 48.4"'
+TERM=dumb answer_script back remote-desktop.sh '1|$|2|' --user me
+check back "exit code 0" has_exit_code 0
+check back "the new desktop counts" file_has "$test_folder/root/home/me/.xsession" gnome
+
 #@ add-keys
 reset_system
-test_case "add-keys: a rerun changes no byte, other keys kept"
+test_case "add-keys: a rerun changes only the time, other keys kept"
 authorized_keys="$test_folder/root/home/me/.ssh/authorized_keys"
 printf 'ssh-ed25519 AAAAone one\nssh-ed25519 AAAAtwo two\n' > "$test_folder/keys"
 echo 'ssh-rsa AAAAown own' > "$authorized_keys"
 run_script first add-keys.sh
 check first "exit code 0" has_exit_code 0
-old_address=https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/ssh-keys.pub
-check first "the start line is the one of older versions, so a rerun finds their block" \
-    grep -Fxq "# <-- BEGIN 2 keys from $old_address -->" "$authorized_keys"
 echo 'ssh-rsa AAAAlate late' >> "$authorized_keys"
-keys_before=$(sed 's/Last sync.*//' "$authorized_keys")
-# The time as older versions wrote it.
-sed 's/Last sync: .* -->/Last sync: 2026-12-25T17:05:04Z -->/' "$authorized_keys" > "$test_folder/new-keys"
-cat "$test_folder/new-keys" > "$authorized_keys"
+make_older "$authorized_keys" "$test_folder/keys-before"
 run_script rerun add-keys.sh
 check rerun "exit code 0" has_exit_code 0
-check rerun "only the sync time differs" equals "$keys_before" "$(sed 's/Last sync.*//' "$authorized_keys")"
-check rerun "that is a full UTC time" grep -Eq "^# <-- END .* Last sync: $time_pattern -->$" "$authorized_keys"
+check rerun "only the time of the last sync is new" only_time_moved "$authorized_keys" "$test_folder/keys-before"
 check rerun "all 4 keys are there" equals 4 "$(grep -c "^ssh-.* AAAA" "$authorized_keys")"
 check rerun "the file has mode 0600" equals 0600 "$(file_mode "$authorized_keys")"
 
@@ -1357,7 +1448,7 @@ check_link_refused() {
 
 test_case "add-keys: a write that fails halfway is undone"
 fake mktemp 'case $* in *root/priv/*) exit 1 ;; esac; exec "$STORE/tools/mktemp" "$@"'
-fake cat '! grep -q "^# <-- END" "$1" || { echo half; exit 1; }; exec "$STORE/tools/cat" "$@"'
+fake cat '! grep -q "^# fus: SSH keys - end" "$1" || { echo half; exit 1; }; exec "$STORE/tools/cat" "$@"'
 run_script half-write add-keys.sh
 rm "$test_folder/bin/cat" "$test_folder/bin/cat.fake"
 check_link_refused half-write "It is as it was before"

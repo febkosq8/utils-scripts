@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.8.0'
+version='1.9.0'
 title='Remote desktop setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs xRDP, so a Linux desktop can be opened with Remote Desktop, and allows it on one network interface only.'
@@ -75,22 +75,6 @@ load_shared() {
 }
 # <--Febkosq8 loader - end-->
 
-# Prints the program that starts this desktop, or nothing for a desktop this script does not know.
-desktop_session() {
-    case $1 in
-        xfce) echo xfce4-session ;;
-        gnome) echo gnome-session ;;
-        kde) echo startplasma-x11 ;;
-    esac
-}
-
-# xRDP needs an X11 session, and GNOME comes without one since version 49.
-gnome_too_new() {
-    gnome_version=$(gnome-shell --version 2>/dev/null | tr -dc '0-9.')
-    gnome_version=${gnome_version%%.*}
-    [ "${gnome_version:-0}" -ge 49 ]
-}
-
 check_user() {
     if [ -z "$1" ]; then
         echo "Give the desktop user. The option is --user <userName>."
@@ -133,12 +117,59 @@ desktop_of() {
 # Reads the output of "ufw show added". Prints the interface where port 3389 is open now: the one of an earlier run, or else the one of
 # your own rules when those name only one. Behind it comes all, or some when only some addresses can connect.
 interface_now() {
-    ufw_rows 3389 | awk -F '\t' -v mark="$ufw_mark" '
+    ufw_rows 3389 | awk -F '\t' -v mark="$fus_mark" '
         $3 == "-" || $4 == "-" { next }
         index($5, mark "Remote Desktop over ") == 1 { if (!ours) ours = $3; next }
         index($5, mark) == 1 { next }
         { if (!($3 in who)) { count++; own = $3 } if (who[$3] != "all") who[$3] = $4 }
         END { if (ours) print ours, "all"; else if (count == 1) print own, who[own] }'
+}
+
+# Asks for all that no option gave.
+questions() {
+    if [ -z "$user" ]; then
+        users=$(login_users)
+        [ -n "$users" ] || fail "There is no user to log in with. Run create-user.sh first."
+        table_rows 'User|ID|Home' "$(printf '%s\n' "$users" | user_rows)"
+        choose "User who opens the desktop" "$(only_one "$users")" "$table_body" "$table_head"
+        user=$answer
+        check check_user "$user"
+    else
+        from_flag "User who opens the desktop" --user "$user"
+    fi
+    if [ -z "$desktop" ]; then
+        desktop_now=$(desktop_of "$user")
+        debug "Desktop in the .xsession of '$user': $(quoted "$desktop_now")."
+        if [ -n "$desktop_now" ] && ! printf '%s\n' "$desktops_found" | grep -qxF "$desktop_now"; then
+            debug "That desktop cannot be opened here, so it is not the default."
+            desktop_now=
+        fi
+        choose "Desktop to open" "${desktop_now:-$(only_one "$desktops_found")}" "$desktops_found" 'Desktop'
+        [ -z "$back" ] || return 0
+        desktop=$answer
+        check check_desktop "$desktop"
+    else
+        from_flag "Desktop to open" --remote-desktop-session "$desktop"
+    fi
+    if [ -z "$interface" ]; then
+        # The one that is open now is the default. Without that it is always asked, as this opens a port.
+        show_read ufw show added
+        open_now=$(ufw show added | interface_now)
+        interface=${open_now% *}
+        debug "Interface where port 3389 is open now, and for all or some addresses: $(quoted "$open_now")."
+        if [ -n "$interface" ] && [ -n "$(check_interface "$interface")" ]; then
+            debug "This system has no interface '$interface' now, so it is not the default."
+            interface=
+        fi
+        table_rows 'Interface|State|Addresses' "$(interface_rows)"
+        choose "Network interface to open Remote Desktop on. tailscale0 is the safest" "$interface" "$table_body" "$table_head"
+        [ -z "$back" ] || return 0
+        interface=$answer
+        check check_interface "$interface"
+        [ "$open_now" != "$interface some" ] || own_limit=1
+    else
+        from_flag "Network interface to open Remote Desktop on" --remote-desktop-interface "$interface"
+    fi
 }
 
 main() {
@@ -179,20 +210,11 @@ main() {
         fi
     fi
     machine_check "is there a desktop to open"
-    installed=
-    debug "Programs looked for: 'xfce4-session', 'gnome-session' and 'startplasma-x11'."
-    for name in xfce gnome kde; do
-        if [ "$name" = gnome ] && gnome_too_new; then
-            debug "GNOME is left out, as xRDP cannot open version '$gnome_version'."
-            continue
-        fi
-        ! command -v "$(desktop_session "$name")" >/dev/null 2>&1 || installed="$installed${installed:+
-}$name"
-    done
-    if [ -n "$installed" ]; then
-        machine_passed "desktops found: $(printf '%s\n' "$installed" | paste -sd ' ' -)."
+    find_desktops
+    if [ -n "$desktops_found" ]; then
+        machine_passed "desktops found: $(printf '%s\n' "$desktops_found" | paste -sd ' ' -)."
     else
-        machine_failed "no desktop was found that xRDP can open. Install xfce or kde first. GNOME works up to version 48."
+        machine_failed "$no_desktop"
     fi
     machine_packages "xRDP needs apt or dnf. Arch has it only in the AUR, whose packages Arch does not check, so this script does not install it there." apt-get dnf
     machine_end
@@ -200,49 +222,9 @@ main() {
     check_given check_user "$user"
     check_given check_desktop "$desktop"
     check_given check_interface "$interface"
-    if [ -z "$user" ]; then
-        users=$(login_users)
-        [ -n "$users" ] || fail "There is no user to log in with. Run create-user.sh first."
-        table_rows 'User|ID|Home' "$(printf '%s\n' "$users" | user_rows)"
-        choose "User who opens the desktop" "$(only_one "$users")" "$table_body" "$table_head"
-        user=$answer
-        check check_user "$user"
-    else
-        from_flag "User who opens the desktop" --user "$user"
-    fi
-    if [ -z "$desktop" ]; then
-        desktop_now=$(desktop_of "$user")
-        debug "Desktop in the .xsession of '$user': $(quoted "$desktop_now")."
-        if [ -n "$desktop_now" ] && ! printf '%s\n' "$installed" | grep -qxF "$desktop_now"; then
-            debug "That desktop cannot be opened here, so it is not the default."
-            desktop_now=
-        fi
-        choose "Desktop to open" "${desktop_now:-$(only_one "$installed")}" "$installed" 'Desktop'
-        desktop=$answer
-        check check_desktop "$desktop"
-    else
-        from_flag "Desktop to open" --remote-desktop-session "$desktop"
-    fi
     # 1 when your own rule opens the port for some addresses only, and stays the only one.
     own_limit=0
-    if [ -z "$interface" ]; then
-        # The one that is open now is the default. Without that it is always asked, as this opens a port.
-        show_read ufw show added
-        open_now=$(ufw show added | interface_now)
-        interface=${open_now% *}
-        debug "Interface where port 3389 is open now, and for all or some addresses: $(quoted "$open_now")."
-        if [ -n "$interface" ] && [ -n "$(check_interface "$interface")" ]; then
-            debug "This system has no interface '$interface' now, so it is not the default."
-            interface=
-        fi
-        table_rows 'Interface|State|Addresses' "$(interface_rows)"
-        choose "Network interface to open Remote Desktop on. tailscale0 is the safest" "$interface" "$table_body" "$table_head"
-        interface=$answer
-        check check_interface "$interface"
-        [ "$open_now" != "$interface some" ] || own_limit=1
-    else
-        from_flag "Network interface to open Remote Desktop on" --remote-desktop-interface "$interface"
-    fi
+    back_run questions 'user desktop interface own_limit'
     session=$(desktop_session "$desktop")
     debug "User: $user. Desktop: $desktop ($session). Interface: $interface."
 
@@ -255,17 +237,19 @@ main() {
     # A separate session avoids clashes with a desktop that is already open on the screen.
     cat > "$work_dir/xsession" <<EOF
 #!/bin/sh
-# Written by remote-desktop.sh from $repo
-# Running it again for this user replaces this file.
+$(fus_header 'Remote Desktop session')
+# Only a run for this user replaces this file.
 unset DBUS_SESSION_BUS_ADDRESS
 unset XDG_RUNTIME_DIR
 exec $session
 EOF
     # The user controls this folder, so all of this runs as the user. As root, a planted link could lead to any file.
     session_file="$(home_of "$user")/.xsession"
-    # Earlier versions wrote the same file without the comment.
-    if [ -f "$session_file" ] && ! runuser -u "$user" -- cmp -s - "$session_file" <"$work_dir/xsession" &&
-        ! sed '/^# /d' "$work_dir/xsession" | runuser -u "$user" -- cmp -s - "$session_file"; then
+    # Earlier versions wrote the same commands with other comments, or with none.
+    our_comments="^# (${fus_mark}Remote Desktop session|Managed by fus|Manual changes to|Only a run for|Written by remote-desktop|Running it again)"
+    fus_text <"$work_dir/xsession" | grep -Ev "$our_comments" >"$work_dir/commands"
+    if [ -f "$session_file" ] &&
+        ! runuser -u "$user" -- cat "$session_file" </dev/null | fus_text | grep -Ev "$our_comments" | cmp -s - "$work_dir/commands"; then
         backup="$session_file.$(state_stamp).bak"
         run runuser -u "$user" -- cp -p "$session_file" "$backup" </dev/null || fail "Could not save '$session_file' as '$backup' as user '$user'."
         warn "Old '$session_file' saved as '$backup'."

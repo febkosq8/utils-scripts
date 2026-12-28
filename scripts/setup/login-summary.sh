@@ -1,6 +1,7 @@
 #!/bin/sh
-# Written by login-messages.sh from https://github.com/febkosq8/utils-scripts
-# Running it again replaces this file.
+# fus: login summary
+# Managed by fus: https://github.com/febkosq8/utils-scripts
+# Manual changes to this file will be lost at the next sync run.
 # Shows a short system summary at SSH login, as /etc/ssh/sshrc.
 # Run it again at any time with: LOGIN_SUMMARY_FORCE=1 sh /etc/ssh/sshrc
 

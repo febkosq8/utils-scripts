@@ -46,7 +46,10 @@ cp "$answers_file" "$test_folder/first-answers"
 test_case "saved answers: the file has nothing secret, risky or only for this container"
 check first-run "exit code 0" has_exit_code 0
 check first-run "root and password login were on" called_like "harden-ssh.sh .*--ssh-allow-root-login --ssh-allow-password-login"
-check first-run "the first line is the full time in UTC" grep -Eqx "$time_pattern" <(head -1 "$test_folder/first-answers")
+check first-run "the first lines are our header and the full time in UTC" \
+    equals "# fus: answers of the last run of ubuntu-container
+# Managed by fus: https://github.com/febkosq8/utils-scripts
+$script_time" "$(head -3 "$test_folder/first-answers")"
 check first-run "exactly these answers are in it" equals "disk 20
 memory 1024
 bridge vmbr1
@@ -56,7 +59,7 @@ start-on-boot n
 user me
 scripts harden-ssh docker|harden-ssh git tailscale docker node cloudflared vscode-tunnel
 settings-harden-ssh SSH Block | SSH Login Block X11
-ssh-port 2222" "$(tail -n +2 "$test_folder/first-answers" | tr '\t' ' ' | sed 's/ *$//')"
+ssh-port 2222" "$(tail -n +4 "$test_folder/first-answers" | tr '\t' ' ' | sed 's/ *$//')"
 check none "only root can read it" equals 0600 "$(file_mode "$answers_file")"
 
 test_case "saved answers: used"

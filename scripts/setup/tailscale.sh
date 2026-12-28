@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.1'
+version='1.8.0'
 title='Tailscale setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Tailscale, signs in and turns on automatic updates. It can also share networks or act as an exit node.'
@@ -117,6 +117,28 @@ ssh_is_closed() {
     [ -z "$ssh_rule" ]
 }
 
+# Asks for all that no option gave, with $rows. The networks go into $networks.
+questions() {
+    answer=
+    if [ -n "$rows" ]; then
+        table_rows 'Option|What it does' "$(printf '%s\n' "$rows" | cut -f 2-)"
+        tick "What else should Tailscale do on this device?" "$routes_now $exit_now $accept_now" "$table_body" check_anything "$table_head" \
+            "$(printf '%s\n' "$rows" | cut -f 1)"
+    fi
+    networks='' other_network=''
+    for row in $answer; do
+        case $row in
+            other) other_network=1 ;;
+            exit-node) exit_node=1 ;;
+            use-shared) accept_routes=1 ;;
+            *) networks="$networks${networks:+,}$row" ;;
+        esac
+    done
+    [ -n "$other_network" ] || return 0
+    ask "Other networks to share, separated by commas, such as 192.168.1.0/24. Leave empty for none" '' check_routes
+    networks=$(printf '%s\n' "$networks,$answer" | tr , '\n' | awk 'NF && !seen[$0]++' | paste -sd , -)
+}
+
 main() {
     load_shared common.sh questions.sh
     state_start "$@"
@@ -153,53 +175,45 @@ main() {
     machine_end
 
     check_given check_routes "$routes"
-    # What this device shares and uses already. This script never turns that off, so it is not asked again.
-    routes_now=
-    exit_given=$exit_node accept_given=$accept_routes
+    # What is on already starts ticked. Without a question these stay empty, so nothing is turned off then.
+    routes_now='' exit_now='' accept_now=''
     if can_ask && command -v tailscale >/dev/null 2>&1; then
         show_read tailscale debug prefs
         prefs=$(tailscale debug prefs 2>/dev/null | tr -d ' \t\n') || prefs=
         [ -n "$prefs" ] || debug "Tailscale showed no settings, so nothing counts as set already."
         routes_now=$(printf '%s\n' "$prefs" | sed -n 's/.*"AdvertiseRoutes":\[\([^]]*\)\].*/\1/p' | tr -d '"' | tr , '\n')
         # An exit node shares these two.
-        if [ -z "$exit_node" ] && printf '%s\n' "$routes_now" | grep -Fxq 0.0.0.0/0; then
-            exit_node=1
-            log "This device is offered as an exit node already."
-        fi
-        routes_now=$(printf '%s\n' "$routes_now" | grep -vx -e '0\.0\.0\.0/0' -e '::/0' | paste -sd , -)
-        debug "Networks this device shares now: $(quoted "$routes_now")."
-        case $accept_routes:$prefs in
-            :*'"RouteAll":true'*) accept_routes=1; log "This device uses the networks of your other devices already." ;;
-        esac
+        ! printf '%s\n' "$routes_now" | grep -Fxq 0.0.0.0/0 || exit_now=exit-node
+        routes_now=$(printf '%s\n' "$routes_now" | grep -vx -e '0\.0\.0\.0/0' -e '::/0' | paste -sd ' ' -)
+        case $prefs in *'"RouteAll":true'*) accept_now=use-shared ;; esac
+        debug "On now: networks $(quoted "$routes_now"), exit node $(quoted "$exit_now"), networks of other devices $(quoted "$accept_now")."
     elif can_ask; then
         debug "Tailscale is not installed yet, so it has no settings that could be the defaults."
     else
         debug "This run asks nothing, so the Tailscale settings of now were not read. What is on stays on."
     fi
-    if [ -z "$routes" ]; then
-        if can_ask; then
-            # Without the networks of Docker and of Tailscale itself.
-            near=$(ip -4 route show scope link 2>/dev/null | awk '$1 ~ "/" && !/ dev (docker|br-|veth|tailscale)/ && !seen[$1]++ { print $1 }' | paste -sd , -)
-            if [ -n "$near" ]; then log "Networks this device is on: $near"; else debug "Found no network that this device is on, next to the ones of Docker and Tailscale."; fi
-        fi
-        if [ -n "$routes_now" ]; then routes_empty='Enter keeps the ones it shares now'; else routes_empty='Leave empty for none'; fi
-        ask "Networks to share with your other Tailscale devices, separated by commas. $routes_empty" "$routes_now" check_routes
-        routes=$answer
-    else
+    networks=
+    if [ -n "$routes" ]; then
         from_flag "Networks to share" --tailscale-routes "$routes"
+    elif can_ask; then
+        # The ones this device is on, without those of Docker and of Tailscale itself, and then the other ones that it shares now.
+        networks=$(ip -4 route show scope link 2>/dev/null | awk '$1 ~ "/" && !/ dev (docker|br-|veth|tailscale)/ { print $1 }')
+        [ -n "$networks" ] || debug "Found no network that this device is on, next to the ones of Docker and Tailscale."
+        networks=$(printf '%s\n' "$networks" "$routes_now" | tr ' ' '\n' | awk 'NF && !seen[$0]++')
     fi
-    if [ -n "$exit_given" ]; then
-        from_flag "Offer this device as an exit node" --tailscale-exit-node yes
-    elif [ -z "$exit_node" ]; then
-        ask_yes "Offer this device as an exit node? Your other devices can then go online through it" n
-        exit_node=$answer
-    fi
-    if [ -n "$accept_given" ]; then
-        from_flag "Use the networks of your other devices" --tailscale-accept-routes yes
-    elif [ -z "$accept_routes" ]; then
-        ask_yes "Use the networks that your other devices share? This device can then reach them" n
-        accept_routes=$answer
-    fi
+    [ -z "$exit_node" ] || from_flag "Exit node" --tailscale-exit-node yes
+    [ -z "$accept_routes" ] || from_flag "Use shared networks" --tailscale-accept-routes yes
+    # The name of each row, and then its cells.
+    rows=$(
+        [ -n "$routes" ] || {
+            printf '%s\n' "$networks" | awk 'NF { print $1 "\tShare \047" $1 "\047\tYour other devices can reach it" }'
+            printf 'other\tShare another network\tYou type its range next\n'
+        }
+        [ -n "$exit_node" ] || printf 'exit-node\tExit node\tYour other devices can go online through it\n'
+        [ -n "$accept_routes" ] || printf 'use-shared\tUse shared networks\tThis device can reach what others share\n'
+    )
+    back_run questions 'exit_node accept_routes'
+    routes=${routes:-$networks} exit_node=${exit_node:-0} accept_routes=${accept_routes:-0}
     debug "Routes: ${routes:-$none_text}. Exit node: $exit_node. Accept routes: $accept_routes."
 
     work_dir=$(mktemp -d)
@@ -246,13 +260,17 @@ main() {
         [ "$set_updates" -eq 0 ] || run tailscale set --auto-update=true || warn "Automatic updates are not available here. Continuing."
     fi
     [ "$accept_routes" -eq 0 ] || apply --accept-routes=true "This device uses networks shared by other devices."
+    # What was on and lost its tick goes off. The networks and the exit node that stay are set again below, so neither can take the other along.
+    [ "$accept_routes" -eq 1 ] || [ -z "$accept_now" ] || apply --accept-routes=false "This device does not use shared networks anymore."
+    [ -n "$routes" ] || [ -z "$routes_now" ] || apply --advertise-routes= "This device shares no networks anymore."
+    [ "$exit_node" -eq 1 ] || [ -z "$exit_now" ] || apply --advertise-exit-node=false "This device is not an exit node anymore."
 
     if [ -n "$routes" ] || [ "$exit_node" -eq 1 ]; then
         debug "Forwarding before this: IPv4 $(quoted "$(cat /proc/sys/net/ipv4/ip_forward 2>/dev/null)"), IPv6 $(quoted "$(cat /proc/sys/net/ipv6/conf/all/forwarding 2>/dev/null)"). '1' is on."
         show_write /etc/sysctl.d/99-tailscale.conf
         cat > /etc/sysctl.d/99-tailscale.conf <<EOF
-# Written by tailscale.sh from $repo
-# Running it again with shared networks or an exit node replaces this file.
+$(fus_header 'network forwarding for Tailscale')
+# Only a run with shared networks or an exit node replaces this file.
 net.ipv4.ip_forward = 1
 net.ipv6.conf.all.forwarding = 1
 EOF

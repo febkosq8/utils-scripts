@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.1'
+version='1.6.0'
 title='Login messages setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Shows a warning banner before SSH login and a short system summary after it.'
@@ -82,7 +82,7 @@ load_shared() {
 
 # Usage: save_copy FILE DOWNLOAD. Saves a copy of FILE before DOWNLOAD replaces it, when the two differ.
 save_copy() {
-    if [ -f "$1" ] && ! cmp -s "$2" "$1"; then
+    if [ -f "$1" ] && ! fus_same "$1" "$2"; then
         backup="$1.$(state_stamp).bak"
         run cp -p "$1" "$backup"
         warn "Old '$1' saved as '$backup'."
@@ -128,14 +128,14 @@ main() {
     debug "Both downloads have text in them, and the shell can read login-summary.sh."
 
     save_copy "$banner_file" "$work_dir/login-banner.txt"
-    save_copy "$summary_file" "$work_dir/login-summary.sh"
+    fus_stamp <"$work_dir/login-summary.sh" >"$work_dir/sshrc"
+    save_copy "$summary_file" "$work_dir/sshrc"
     run install -m 644 "$work_dir/login-banner.txt" "$banner_file"
-    run install -m 644 "$work_dir/login-summary.sh" "$summary_file"
+    run install -m 644 "$work_dir/sshrc" "$summary_file"
 
     show_write "$config_file"
     cat > "$config_file" <<EOF
-# Written by login-messages.sh from $repo
-# Running it again replaces this file.
+$(fus_header 'login messages')
 Banner $banner_file
 PrintLastLog no
 EOF

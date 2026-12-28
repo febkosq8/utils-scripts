@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.1'
+version='1.8.0'
 title='Node.js setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs nvm and Node.js for the current user, and pnpm or PM2 when asked. A marked block in .bashrc and .zshrc loads them.'
@@ -133,8 +133,9 @@ same_as_registry() {
 }
 
 # Puts the global packages of the default Node.js version in $packages, one per line with a tab before the version, and the
-# names of those that must not be fetched by name in $left_out.
+# names of those that must not be fetched by name in $left_out. $problem stays empty, for once.
 find_packages() {
+    problem=
     old_bin=$(with_nvm nvm which default 2>/dev/null) || { debug "nvm has no default Node.js version, so there are no global packages to bring along."; return 0; }
     old_bin=${old_bin%/*}
     debug "Folder of the Node.js version of now: '$old_bin'."
@@ -176,12 +177,19 @@ EOF
     [ -z "$left_out" ] || warn "Not brought along, as they do not match the npm registry: $left_out. Add them again yourself."
 }
 
-# Shows the packages in $packages, and asks if they should come along.
-ask_packages() {
-    packages_count=$(printf '%s\n' "$packages" | wc -l | tr -d ' ')
+# Shows the packages in $packages, but not while kept answers are given again.
+packages_show() {
+    [ -z "$say_off" ] || return 0
     table_rows 'Package|Version now' "$packages"
     printf '  %s%s%s\n' "$color_bold$color_magenta" "$table_head" "$color_off"
     printf '%s\n' "$table_body" | awk '{ print "  " $0 }'
+}
+
+# Shows the packages in $packages, and asks if they should come along.
+ask_packages() {
+    packages_count=$(printf '%s\n' "$packages" | wc -l | tr -d ' ')
+    packages_show
+    ask_show=packages_show
     if [ "$packages_count" -eq 1 ]; then
         ask_yes "Bring your '1' global package along, in its newest version?" y
     else
@@ -261,6 +269,87 @@ find_other_node() {
     printf "version '%s' in '%s'\n" "$("$other_path" --version 2>/dev/null </dev/null || echo unknown)" "$other_path"
 }
 
+# Sets $version_now to the default for the question about the version. $problem stays empty, for once.
+find_version() {
+    problem=
+    # nvm keeps the version that was asked for here, such as 26 or lts/*.
+    version_now=$(head -n 1 "$NVM_DIR/alias/default" 2>/dev/null) || :
+    debug "Default version in '$NVM_DIR/alias/default': $(quoted "$version_now")."
+    [ -n "$version_now" ] && [ -n "$(check_version "$version_now")" ] || return 0
+    # It can be another name, such as stable. Then the version that nvm uses for it stays.
+    version_name=$version_now
+    version_now=$(with_nvm nvm version default 2>/dev/null) || :
+    [ -z "$(check_version "$version_now")" ] || version_now=
+    warn "The default Node.js version has the name '$version_name', which this script does not take. This run uses '${version_now:-lts/*}' as the default."
+}
+
+# Asks for all that no option gave.
+questions() {
+    if [ -z "$other_node" ]; then
+        debug "There is no Node.js from another source than '$NVM_DIR'."
+    elif [ -s "$NVM_DIR/nvm.sh" ]; then
+        warn "There is also a Node.js that is not from '$NVM_DIR': $other_node. It stays as it is."
+    else
+        warn "Node.js is here already, but not from '$NVM_DIR': $other_node. It stays, and this script installs a second one next to it."
+        if can_ask; then
+            ask_yes "Install a second Node.js with nvm? New terminals then use that one" n
+            [ "$answer" -eq 1 ] || { state_no=1; exit 1; }
+        fi
+    fi
+    if [ -z "$node_version" ]; then
+        once 'version_now problem' find_version
+        ask "Node.js version, such as 26. lts/* is the newest long-term version" "${version_now:-lts/*}" check_version
+        [ -z "$back" ] || return 0
+        node_version=$answer
+    else
+        from_flag "Node.js version" --node-version "$node_version"
+    fi
+
+    # Without an earlier nvm, there is nothing to bring along and no question.
+    if [ ! -s "$NVM_DIR/nvm.sh" ]; then
+        debug "There is no nvm in '$NVM_DIR' yet, so there are no global packages to bring along."
+    elif [ "$bring" -eq 0 ]; then
+        from_flag "Bring your global packages along" --node-skip-global-packages no
+    else
+        once 'packages left_out problem' find_packages
+        [ -z "$packages" ] || ask_packages
+        [ -z "$back" ] || return 0
+    fi
+    ! systemctl is-enabled --quiet "pm2-$(id -un)" 2>/dev/null || pm2_boot=1
+    if [ "$pm2_boot" -eq 1 ]; then debug "PM2 starts at boot already."; else debug "PM2 does not start at boot now."; fi
+    pnpm_given=$pnpm pm2_given=$pm2
+    # A package that comes along needs no question of its own. pnpm always takes its own step, as that allows its install script.
+    if [ "$bring" -eq 1 ] && [ -z "$pnpm" ] && brings pnpm; then
+        pnpm=1
+        log "pnpm is one of your global packages, so it is updated too."
+    fi
+    if can_ask && [ "$bring" -eq 1 ] && [ -z "$pm2" ] && [ "$pm2_boot" -eq 1 ] && brings pm2; then
+        pm2=1
+        log "PM2 is one of your global packages and starts at boot, so it is updated too."
+    fi
+    pnpm_own=
+    for pnpm_file in "$pnpm_home/bin/pnpm" "$pnpm_home/pnpm"; do
+        [ ! -e "$pnpm_file" ] || pnpm_own=$pnpm_file
+    done
+    if [ -n "$pnpm_own" ]; then
+        log "pnpm from its own installer is here: '$pnpm_own'. It stays as it is. To update it, run: pnpm self-update"
+        # A second one from npm only comes when it is asked for with an option, or is there already.
+        pnpm=${pnpm:-0}
+    fi
+    if [ -n "$pnpm_given" ]; then
+        from_flag "Install pnpm" --pnpm yes
+    elif [ -z "$pnpm" ]; then
+        ask_yes "Also install pnpm? It installs Node.js packages, faster than npm" n
+        pnpm=$answer
+    fi
+    if [ -n "$pm2_given" ]; then
+        from_flag "Install PM2 and start it at boot" --pm2 yes
+    elif [ -z "$pm2" ]; then
+        ask_yes "Also install PM2 and start it at boot? It keeps Node.js apps running" n
+        pm2=$answer
+    fi
+}
+
 main() {
     load_shared common.sh questions.sh
     state_start "$@"
@@ -300,79 +389,9 @@ main() {
     check_given check_version "$node_version"
     other_node=$(find_other_node)
     export NVM_DIR="$HOME/.nvm"
-    if [ -z "$other_node" ]; then
-        debug "There is no Node.js from another source than '$NVM_DIR'."
-    elif [ -s "$NVM_DIR/nvm.sh" ]; then
-        warn "There is also a Node.js that is not from '$NVM_DIR': $other_node. It stays as it is."
-    else
-        warn "Node.js is here already, but not from '$NVM_DIR': $other_node. It stays, and this script installs a second one next to it."
-        if can_ask; then
-            ask_yes "Install a second Node.js with nvm? New terminals then use that one" n
-            [ "$answer" -eq 1 ] || { state_no=1; exit 1; }
-        fi
-    fi
-    if [ -z "$node_version" ]; then
-        # nvm keeps the version that was asked for here, such as 26 or lts/*.
-        version_now=$(head -n 1 "$NVM_DIR/alias/default" 2>/dev/null) || :
-        debug "Default version in '$NVM_DIR/alias/default': $(quoted "$version_now")."
-        if [ -n "$version_now" ] && [ -n "$(check_version "$version_now")" ]; then
-            # It can be another name, such as stable. Then the version that nvm uses for it stays.
-            version_name=$version_now
-            version_now=$(with_nvm nvm version default 2>/dev/null) || :
-            [ -z "$(check_version "$version_now")" ] || version_now=
-            warn "The default Node.js version has the name '$version_name', which this script does not take. This run uses '${version_now:-lts/*}' as the default."
-        fi
-        ask "Node.js version, such as 26. lts/* is the newest long-term version" "${version_now:-lts/*}" check_version
-        node_version=$answer
-    else
-        from_flag "Node.js version" --node-version "$node_version"
-    fi
-
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
-
-    # Without an earlier nvm, there is nothing to bring along and no question.
-    if [ ! -s "$NVM_DIR/nvm.sh" ]; then
-        debug "There is no nvm in '$NVM_DIR' yet, so there are no global packages to bring along."
-    elif [ "$bring" -eq 0 ]; then
-        from_flag "Bring your global packages along" --node-skip-global-packages no
-    else
-        find_packages
-        [ -z "$packages" ] || ask_packages
-    fi
-    ! systemctl is-enabled --quiet "pm2-$(id -un)" 2>/dev/null || pm2_boot=1
-    if [ "$pm2_boot" -eq 1 ]; then debug "PM2 starts at boot already."; else debug "PM2 does not start at boot now."; fi
-    pnpm_given=$pnpm pm2_given=$pm2
-    # A package that comes along needs no question of its own. pnpm always takes its own step, as that allows its install script.
-    if [ "$bring" -eq 1 ] && [ -z "$pnpm" ] && brings pnpm; then
-        pnpm=1
-        log "pnpm is one of your global packages, so it is updated too."
-    fi
-    if can_ask && [ "$bring" -eq 1 ] && [ -z "$pm2" ] && [ "$pm2_boot" -eq 1 ] && brings pm2; then
-        pm2=1
-        log "PM2 is one of your global packages and starts at boot, so it is updated too."
-    fi
-    pnpm_own=
-    for pnpm_file in "$pnpm_home/bin/pnpm" "$pnpm_home/pnpm"; do
-        [ ! -e "$pnpm_file" ] || pnpm_own=$pnpm_file
-    done
-    if [ -n "$pnpm_own" ]; then
-        log "pnpm from its own installer is here: '$pnpm_own'. It stays as it is. To update it, run: pnpm self-update"
-        # A second one from npm only comes when it is asked for with an option, or is there already.
-        pnpm=${pnpm:-0}
-    fi
-    if [ -n "$pnpm_given" ]; then
-        from_flag "Install pnpm" --pnpm yes
-    elif [ -z "$pnpm" ]; then
-        ask_yes "Also install pnpm? It installs Node.js packages, faster than npm" n
-        pnpm=$answer
-    fi
-    if [ -n "$pm2_given" ]; then
-        from_flag "Install PM2 and start it at boot" --pm2 yes
-    elif [ -z "$pm2" ]; then
-        ask_yes "Also install PM2 and start it at boot? It keeps Node.js apps running" n
-        pm2=$answer
-    fi
+    back_run questions 'node_version bring packages left_out pnpm pm2'
     debug "Node.js version: $node_version. pnpm: $pnpm. PM2: $pm2. Bring global packages: $bring."
 
     # PM2 needs sudo at the very end, so its password is asked for now, with the other questions.

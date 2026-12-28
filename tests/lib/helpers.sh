@@ -26,6 +26,8 @@ public_key=$(cat "$test_folder/hostkey.pub")
 file_name_pattern='[0-9]{2}-[A-Z][a-z]{2}-[0-9]{4}_[0-9]{2}-[0-9]{2}-[0-9]{2}_UTC\.log'
 time_pattern='[0-9]{2}-[A-Z][a-z]{2}-[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} UTC'
 time_spent='([0-9]+m )?[0-9]+s'
+# The time in the log lines and the files of every run.
+script_time='25-Dec-2026 12:00:00 UTC'
 escape=$(printf '\033')
 
 # The options that ubuntu-container.sh needs in every run, and some for the extra steps.
@@ -36,13 +38,19 @@ edit_in_place() {
     if [ "$is_bsd" = 1 ]; then "$real_sed" -i '' "$@"; else "$real_sed" -i "$@"; fi
 }
 
+# Usage: make_older FILE COPY. Gives FILE an old time of the last sync, and saves it as COPY, for only_time_moved.
+make_older() {
+    edit_in_place 's/ Last sync: .*/ Last sync: 01-Jan-2026 00:00:00 UTC/' "$1"
+    cp "$1" "$2"
+}
+
 # The copies hold this part's own temp path, so they are made once per part, not per case.
 # Starting programs is what takes the time in a test run, so the copies run the most used fakes, and the clock time in front of each
 # log line, as shell functions. git.sh runs the way it is.
 copy_scripts() {
     mkdir -p "$test_folder/scripts/shared"
     {
-        echo 'date() { if [ "$*" = "-u +%d-%b-%Y %H:%M:%S UTC" ]; then echo "25-Dec-2026 12:00:00 UTC"; else command date "$@"; fi; }'
+        echo 'date() { if [ "$*" = "-u +%d-%b-%Y %H:%M:%S UTC" ]; then echo "'"$script_time"'"; else command date "$@"; fi; }'
         echo 'as_function() {'
         echo '    fake_file=$TEST_FOLDER/bin/$1.fake'
         echo '    [ -f "$fake_file" ] || fake_file=$STORE/$2/$1.fake'

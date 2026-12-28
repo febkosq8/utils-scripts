@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.2.0'
+version='1.3.0'
 title='Machine sync'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Sets this machine up again: finds what is set up here, and runs the newest version of each setup script that you tick.'
@@ -148,12 +148,6 @@ pick_user() {
     user_shell=${user_shell:-/bin/sh}
 }
 
-# Usage: written_by SCRIPT FILE. For a file name that others use too. Only the start of the line counts, as earlier versions wrote no
-# address behind it.
-written_by() {
-    grep -qs "^# Written by $1\\.sh" "$2"
-}
-
 # Usage: ssh_sets WORDS. Succeeds when the settings of the SSH server have a line that starts with one of WORDS, for grep -E. The files of
 # our scripts do not count, and neither does the one that a cloud image comes with.
 ssh_sets() {
@@ -167,6 +161,11 @@ ssh_sets() {
 # Usage: user_has_line PATTERN. Looks in the .bashrc of $user, as that user.
 user_has_line() {
     as_user grep -qs -e "$1" "$user_home/.bashrc"
+}
+
+# Usage: user_has_block NAME. The same for a block of update_block.
+user_has_block() {
+    as_user grep -Fxqs -e "$(block_marks "$1")" "$user_home/.bashrc"
 }
 
 # Usage: user_has_file PATH. The same for a file in the home folder.
@@ -204,9 +203,11 @@ look_for_tools() {
 }
 
 # Looks at the machine and makes the rows. It reads only the files, services and commands that show if something is set up. The settings
-# are the work of each script itself.
+# are the work of each script itself. $problem stays empty, for once.
 look_around() {
-    rows='' ticked='' found=$not_there note=
+    # With --verbose its debug lines show how far it is, and they would mix with a spinner.
+    [ "$verbose" -eq 1 ] || busy_start 'Looking at this machine...'
+    rows='' ticked='' found=$not_there note='' problem=
     without_ssh=
     command -v sshd >/dev/null 2>&1 || without_ssh=untick
     ufw_on='' ufw_rules=''
@@ -233,7 +234,7 @@ look_around() {
         add_row create-user untick
     fi
 
-    if written_by latest-git /etc/apt/sources.list.d/debian-backports.sources; then
+    if is_managed /etc/apt/sources.list.d/debian-backports.sources; then
         found=$by_us
     elif grep -rqs 'git-core/ppa' /etc/apt/sources.list /etc/apt/sources.list.d; then
         found=$by_someone
@@ -243,7 +244,7 @@ look_around() {
     if as_user git config --global user.name >/dev/null 2>&1 || as_user git config --global user.email >/dev/null 2>&1; then found=$by_someone; fi
     add_row git
 
-    if written_by tailscale /etc/sysctl.d/99-tailscale.conf; then
+    if is_managed /etc/sysctl.d/99-tailscale.conf; then
         found=$by_us
     elif command -v tailscale >/dev/null 2>&1; then
         found=$by_someone
@@ -260,7 +261,7 @@ look_around() {
     add_row harden-ssh "$without_ssh"
 
     case $ufw_rules in
-        *" comment '$ufw_mark"*) found=$by_us ;;
+        *" comment '$fus_mark"*) found=$by_us ;;
         ?*) found=$not_by_us ;;
         *) [ -z "$ufw_on" ] || found=$not_by_us ;;
     esac
@@ -282,12 +283,12 @@ look_around() {
     add_row fail2ban "$without_ssh"
 
     # Settings that were pasted by hand have the same lines around them.
-    ! user_has_line '^# <--Febkosq8 \.bashrc - start-->' || found=$by_someone
+    ! user_has_block .bashrc || found=$by_someone
     add_row shell-profile
 
     node_elsewhere=
     # shellcheck disable=SC2016 # The user's shell expands these.
-    if user_has_line '^# <--Febkosq8 node - start-->'; then
+    if user_has_block node; then
         found=$by_us
     elif user_has_file .nvm/nvm.sh; then
         found=$not_by_us
@@ -299,7 +300,7 @@ look_around() {
     ! command -v docker >/dev/null 2>&1 || found=$by_someone
     add_row docker
 
-    if written_by cloudflared /etc/apt/sources.list.d/cloudflared.list; then
+    if is_managed /etc/apt/sources.list.d/cloudflared.list; then
         found=$by_us
     elif command -v cloudflared >/dev/null 2>&1; then
         found=$by_someone
@@ -322,18 +323,25 @@ look_around() {
     if [ "$user" = root ]; then note='Needs a normal user'; add_row vscode-tunnel untick; else add_row vscode-tunnel; fi
 
     case $ufw_rules in
-        *" comment '${ufw_mark}Remote Desktop over"*) found=$by_us ;;
+        *" comment '${fus_mark}Remote Desktop over"*) found=$by_us ;;
         *) ! command -v xrdp >/dev/null 2>&1 || found=$not_by_us ;;
     esac
     [ -n "$ufw_on" ] || note='Needs UFW on'
-    add_row remote-desktop
+    find_desktops
+    if [ -n "$desktops_found" ]; then
+        tick_blocked=
+        add_row remote-desktop
+    else
+        tick_blocked=remote-desktop note='Needs a desktop'
+        add_row remote-desktop untick
+    fi
 
     if grep -Eqs '^#.*pam_motd\.so' /etc/pam.d/sshd /etc/pam.d/system-login && ! grep -Eqs '^[^#].*pam_motd\.so' /etc/pam.d/sshd /etc/pam.d/system-login; then
         found=$by_someone
     fi
     add_row quiet-messages
 
-    if [ -e /etc/apt/apt.conf.d/52auto-updates ] || [ -e /etc/systemd/system/auto-updates.service ] || written_by auto-updates /etc/dnf/automatic.conf; then
+    if [ -e /etc/apt/apt.conf.d/52auto-updates ] || [ -e /etc/systemd/system/auto-updates.service ] || is_managed /etc/dnf/automatic.conf; then
         found=$by_us
     elif command -v apt-config >/dev/null 2>&1; then
         show_read apt-config dump
@@ -344,6 +352,7 @@ look_around() {
         ! systemctl is-enabled --quiet dnf-automatic.timer dnf-automatic-install.timer dnf5-automatic.timer 2>/dev/null || found=$not_by_us
     fi
     add_row auto-updates
+    busy_stop
 }
 
 # Offers the ticks of the last run as the defaults, when they differ from the ones that look_around set.
@@ -366,13 +375,14 @@ offer_ticks() {
 # Asks for the steps, and sets $picked.
 pick_steps() {
     log "Looking at what is set up on $this_machine."
-    look_around
+    once 'rows ticked tick_blocked problem' look_around "$user"
     offer_ticks
     [ -z "$back" ] || return 0
     log "A ticked step runs the newest version of its script. '$by_someone' without more words means that nobody can tell who did it."
     table_rows 'Step|Current state|Note' "${rows%"$back_nl"}"
     save_as=steps
     tick "Steps to run" "$ticked" "$table_body" check_picked "$table_head"
+    tick_blocked=
     picked=$answer
 }
 
@@ -590,6 +600,11 @@ main() {
         for step in $all_steps; do
             case "$steps_given," in *",$step,"*) picked="$picked${picked:+ }$step" ;; esac
         done
+        case " $picked " in
+            *' remote-desktop '*)
+                find_desktops
+                [ -n "$desktops_found" ] || fail "The step 'remote-desktop' cannot run here: $no_desktop" ;;
+        esac
     fi
     check_given check_user "$user"
 

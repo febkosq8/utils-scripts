@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.8.1'
+version='1.9.0'
 title='Fail2ban setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Fail2Ban and bans addresses with too many failed SSH logins. By default for one hour, after three in ten minutes.'
@@ -129,6 +129,38 @@ time_text() {
     esac
 }
 
+# Asks for all that no option gave.
+questions() {
+    if [ -z "$extra" ]; then
+        # The question does not take these, such as a host name.
+        [ -z "$never_odd" ] || log "These stay on the list of addresses to never ban, as they are set now: $(quoted "${never_odd# }")."
+        ignore=$ignore$never_odd
+        ask_kept "Addresses to never ban, next to this computer and Tailscale devices, separated by spaces" "$never_now" check_addresses
+        extra=$answer
+    else
+        from_flag "Addresses to never ban" --fail2ban-never-ban "$(each_once "$extra")"
+    fi
+    if [ -n "$failed_logins" ]; then
+        from_flag "Failed logins before a ban" --fail2ban-ban-after-failed-logins "$failed_logins"
+    elif [ -n "$failed_now" ] && [ -n "$(check_failed_logins "$failed_now")" ]; then
+        failed_logins=$failed_now
+        log "Failed logins before a ban stay at '$failed_now', which the question does not take. To change that, use --fail2ban-ban-after-failed-logins <failedLoginCount>."
+    else
+        ask "Failed logins before a ban" "${failed_now:-3}" check_failed_logins
+        failed_logins=$answer
+    fi
+    [ -z "$back" ] || return 0
+    if [ -n "$duration" ]; then
+        from_flag "Ban time" --fail2ban-ban-duration "$duration"
+    elif [ -n "$ban_now" ] && [ -n "$(check_duration "$ban_now")" ]; then
+        duration=$ban_now
+        log "The ban time stays at '$ban_now', which the question does not take. In Fail2Ban, a time below 0 is a ban without an end. To change that, use --fail2ban-ban-duration <banDuration>."
+    else
+        ask "Ban time, such as 30m, 1h or 7d" "${ban_now:-1h}" check_duration
+        duration=$answer
+    fi
+}
+
 main() {
     load_shared common.sh questions.sh
     state_start "$@"
@@ -178,33 +210,7 @@ main() {
     ! set_on_purpose findtime "$window_now" 10m || window=$window_now
     debug "Defaults from that: failed logins $(quoted "$failed_now"), ban time $(quoted "$ban_now"). An empty one was not set on purpose or could not be read, so the usual default is used."
     [ "$window" = 10m ] || log "Failed logins count together within '$window', as now."
-    if [ -z "$extra" ]; then
-        # The question does not take these, such as a host name.
-        [ -z "$never_odd" ] || log "These stay on the list of addresses to never ban, as they are set now: $(quoted "${never_odd# }")."
-        ignore=$ignore$never_odd
-        ask_kept "Addresses to never ban, next to this computer and Tailscale devices, separated by spaces" "$never_now" check_addresses
-        extra=$answer
-    else
-        from_flag "Addresses to never ban" --fail2ban-never-ban "$(each_once "$extra")"
-    fi
-    if [ -n "$failed_logins" ]; then
-        from_flag "Failed logins before a ban" --fail2ban-ban-after-failed-logins "$failed_logins"
-    elif [ -n "$failed_now" ] && [ -n "$(check_failed_logins "$failed_now")" ]; then
-        failed_logins=$failed_now
-        log "Failed logins before a ban stay at '$failed_now', which the question does not take. To change that, use --fail2ban-ban-after-failed-logins <failedLoginCount>."
-    else
-        ask "Failed logins before a ban" "${failed_now:-3}" check_failed_logins
-        failed_logins=$answer
-    fi
-    if [ -n "$duration" ]; then
-        from_flag "Ban time" --fail2ban-ban-duration "$duration"
-    elif [ -n "$ban_now" ] && [ -n "$(check_duration "$ban_now")" ]; then
-        duration=$ban_now
-        log "The ban time stays at '$ban_now', which the question does not take. In Fail2Ban, a time below 0 is a ban without an end. To change that, use --fail2ban-ban-duration <banDuration>."
-    else
-        ask "Ban time, such as 30m, 1h or 7d" "${ban_now:-1h}" check_duration
-        duration=$answer
-    fi
+    back_run questions 'ignore extra failed_logins duration'
     ignore=$(each_once "$ignore $extra")
 
     run mkdir -p /run/sshd
@@ -236,8 +242,7 @@ main() {
     log "Fail2Ban will watch SSH on port '$ports'."
     show_write "$config_file"
     cat > "$config_file" <<EOF
-# Written by fail2ban.sh from $repo
-# Running it again replaces this file.
+$(fus_header 'Fail2Ban settings for SSH')
 [sshd]
 enabled = true
 port = $ports

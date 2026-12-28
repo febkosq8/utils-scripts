@@ -1,4 +1,6 @@
-# <--Febkosq8 .zshrc - start-->
+# fus: .zshrc settings - start
+# Managed by fus: https://github.com/febkosq8/utils-scripts
+# Manual changes between the start and end line will be lost at the next sync run.
 
 # Load time. The clock starts here and stops right before the first prompt, so blocks added later in this file count too.
 if [[ -o interactive ]]; then
@@ -167,4 +169,4 @@ if [[ -o interactive ]]; then
   add-zsh-hook precmd show_load_time
 fi
 
-# <--Febkosq8 .zshrc - end-->
+# fus: .zshrc settings - end

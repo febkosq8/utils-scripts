@@ -163,7 +163,7 @@ check all-typed "exit code 0" has_exit_code 0
 check all-typed "one error for the container ID that is taken" shows_times 1 "\[ERROR\].*'101' is already"
 check all-typed "one error for the CPU cores" shows_times 1 "\[ERROR\].*cores: 'badinput'"
 check all-typed "one error for the own address as the gateway" shows_times 1 "\[ERROR\].*gateway cannot be the address"
-check all-typed "one error for an answer that is not yes or no" shows_times 1 "\[ERROR\].*not 'dawda'"
+check all-typed "one error for an answer that is not yes or no" shows_times 1 "\[ERROR\].*y for yes.*not 'd'"
 check all-typed "one error for no public SSH key" shows_times 1 "\[ERROR\].*needs an SSH key. Tick at least one row"
 check all-typed "one error for the only key without its tick" shows_times 1 "\[ERROR\].*needs an SSH key. Tick at least one\.$"
 check all-typed "one error for the login tries" shows_times 1 "\[ERROR\].*login tries: '11'"
@@ -739,6 +739,44 @@ check stopped "the spinner was there" file_has "$runs/stopped/output.raw" " Chec
 check stopped "the last line says Ctrl-C" shows "You stopped this with Ctrl-C"
 check stopped "no process of the script is left" no_process_left
 check stopped "the terminal has its old settings" shows "^TTY SAME"
+
+#@ ubuntu-container
+# The lookup before the second question has a spinner of its own. After it, the lookup goes on until the one of the way back turned again,
+# so a sign that ends too early makes this hang. The spinner sleeps 0.1 seconds between two drawings.
+reset_system
+test_case "ask: one loading sign until the question before is on the screen"
+fake sleep '
+    [ "$1" != 0.1 ] || echo nap >> "$TEST_FOLDER/naps"
+    exec '"$real_sleep"' "$@"'
+answer_function going-back shared/questions.sh 'one|two|$|new|y' '
+    spinner_turns() {
+        : > "$TEST_FOLDER/naps"
+        while [ "$(grep -c nap "$TEST_FOLDER/naps")" -lt 5 ]; do sleep 0.2; done
+    }
+    slow_lookup() {
+        busy_start "Looking..."
+        spinner_turns
+        busy_stop
+        [ -z "$say_off" ] || spinner_turns
+        log "The lookup is done."
+    }
+    ask_all() {
+        ask First "" check_anything
+        first_answer=$answer
+        slow_lookup
+        ask Second "" check_anything
+        second_answer=$answer
+        ask_yes "Last?" y
+    }
+    back_run ask_all "first_answer second_answer"
+    echo "got $first_answer $second_answer"'
+tr -d '\n\r' < "$runs/going-back/output.raw" | sed 's/.*Last? (Y\/n): [$]//' > "$test_folder/after-back"
+check going-back "exit code 0" has_exit_code 0
+check going-back "the new answer is used" shows '^got one new$'
+check going-back "the sign shows, and its row is clean before the question" \
+    file_has "$test_folder/after-back" "Going back\.\.\.$escape\[K[^|/-]*==> Second"
+check going-back "the lookup shows no sign of its own then" not file_has "$test_folder/after-back" 'Looking\.\.\.'
+check going-back "the lookup has no second log line" shows_times 1 'The lookup is done'
 
 #@ ubuntu-container
 # \t is Tab and \x7f is Backspace. The $ after a Tab goes back to the second question.

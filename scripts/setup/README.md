@@ -9,12 +9,15 @@ They work on systems that use systemd and `apt`, `dnf` or `pacman`, such as Debi
 > [!TIP]
 > You can run a script again. It updates its own settings and leaves the rest alone.
 
+A file that a script manages as a whole starts with a line such as `# fus: SSH server settings`. fus is short for febkosq8-utils-scripts. Put your own lines in another file, as the next run replaces all of it. In a file that is also yours, such as `.bashrc`, our part is between a line that ends in `- start` and one that ends in `- end`. Put your own lines outside of those two. The line `# Last sync:` has the time of the last run that wrote it.
+
 ## Options
 
 Every setting has an option. The script checks each answer at once, and asks again if something is wrong.
 
 > [!TIP]
-> - The script asks about most options you leave out. Enter picks the default. In `(y/N)` the default is the capital letter.
+> - The script asks about most options you leave out. Enter picks the default. In `(y/N)` the default is the capital letter. Press `y` or `n` to answer. That needs no Enter, except on a simple terminal.
+> - Press `$` to go back to the question before, in every script that asks more than one. Your earlier answers are the defaults then. In Machine sync it does not go back to the step before.
 > - It does not ask what it knows already or what has only one answer, but says what it uses. Most defaults are what is set on the machine now, also when you set it by hand.
 > - A list takes one entry: `[Up/Down] Move`, `[Enter] Accept`. A number jumps to that row.
 > - A checkbox list takes several: `[Up/Down] Move`, `[Space] Select`, `[Enter] Accept`, `[A] Select all`, `[C] Clear all selection`.
@@ -150,6 +153,8 @@ What is set up starts ticked, and `base-system` always does. These do not, also 
 | `node` | When Node.js does not come from nvm in your home folder |
 | `vscode-tunnel` | When there is no normal user |
 
+You cannot tick `remote-desktop` on a machine without a desktop that xRDP can open. Its box is `[-]` then, and `--steps remote-desktop` stops with an error. See [Remote Desktop](#remote-desktop) for the desktops that work.
+
 With `--defaults`, Tailscale and VS Code Tunnel do not wait for a sign-in. With `--state-dir`, only the steps that run as root write their state file there.
 
 ## Base System
@@ -213,7 +218,7 @@ Creates the user, or updates it if it exists. A new user can use `sudo` and read
 | `--add-user-public-ssh-keys <existingUserName>` | Also accept the public SSH keys of this existing user. Keys that only run a command, have an end date or are of the old type `ssh-dss` are left out. | `<none>` |
 | `--add-github-user-public-ssh-keys` | Also accept the public SSH keys of the `--github-user` account. | Off |
 | `--add-url-public-ssh-keys <urlToPublicKeys>` | Also accept the public SSH keys in a text file on the web, one per line. The address must start with `https://` and open without a sign-in. | `<none>` |
-| `--add-febkosq8-public-ssh-keys` | Also accept Febkosq8's own public SSH keys, using the [SSH key setup](../ssh/README.md). Febkosq8 can then log in as this user. | Off |
+| `--add-febkosq8-public-ssh-keys` | Also accept Febkosq8's own public SSH keys, the same ones as the [SSH key setup](../ssh/README.md). Febkosq8 can then log in as this user. | Off |
 | `--only-public-ssh-keys <pathToPublicKeys>` | Of the public SSH keys from the options above, add only those that are in this file too. Keys that the user has already stay. | `<none>`, and all keys are added |
 | `--add-private-ssh-key <pathToPrivateKey>` | Copies this private SSH key to the user's `~/.ssh`, so the user can sign in to other places, such as GitHub. Repeat it for a key of another type. | `<none>` |
 | `--passwordless-sudo` | `sudo` never asks for a password. An existing user who cannot use `sudo` for everything gets that too. | Off, and stays on when it is on already, also by a rule of a cloud image or a group |
@@ -237,9 +242,16 @@ The script reads all chosen sources first. Then it shows one list with every key
 
 With only the options above, it shows a table and does not ask. A key that would go then has a warning and a table of its own. From GitHub and the web, only plain public keys are used. Lines with anything in front of the key are left out.
 
-On a rerun, a source that is in the file already starts ticked. If you untick it, its keys stay as they are. For the GitHub account, the script suggests the one in the file, or else looks for yours: it runs `ssh -T git@github.com` once for each private key in the `~/.ssh` of root and the login users, and then looks in their Git settings. You can change the suggestion.
+On a rerun, GitHub, the web address and Febkosq8 start ticked when the file has keys from them. If you untick a source, its keys stay as they are. For the GitHub account, the script suggests the one in the file, or else looks for yours: it runs `ssh -T git@github.com` once for each private key in the `~/.ssh` of root and the login users, and then looks in their Git settings. You can change the suggestion.
 
-The keys from GitHub and from an address each sit in their own marked block, and running the script again replaces that block. Each key is in the file once: on your own line if you have one, else with Febkosq8's keys, else with those from the address, else with those from GitHub. If they cannot be read, nothing changes. The log keeps the address, so do not use one with a secret in it.
+All keys that the script adds sit in one block, between `# fus: SSH keys - start` and `# fus: SSH keys - end`. Above each key is a line with its source: the address it was read from, or `User` and a name for a key of another user on this system.
+
+- A rerun replaces only the keys of the sources that you choose. Another GitHub account or address is another source, so the keys of the old one stay until you untick them.
+- Your own lines stay outside of the block, as they are. A line with options, such as `from=`, always stays, and its key is not added again without them.
+- Each key is there once: on your own line if you have one, else with Febkosq8's keys, else with those from an address, from GitHub or from another user.
+- The blocks of older versions become this one block on the next run that adds keys.
+
+If a source cannot be read, nothing changes. The log and the file keep the address, so do not use one with a secret in it.
 
 The script does not delete the old default user. To do that, run the command below with the old name, such as `ubuntu`.
 
@@ -365,12 +377,7 @@ Shared networks and exit nodes also need your approval in the [Tailscale admin c
 
 A sign-in ends after 180 days by default. For a server, open its menu in the admin console and choose **Disable key expiry**.
 
-Settings from an earlier run stay on when you leave the option out. To stop sharing networks:
-
-```sh
-# Stop sharing networks
-sudo tailscale set --advertise-routes=
-```
+Settings from an earlier run stay on when you leave the option out. When the script asks, they start ticked. What you untick is turned off.
 
 > [!IMPORTANT]
 > A Proxmox container needs `/dev/net/tun` first. In Proxmox, open the container, then **Resources** > **Add** > **Device Passthrough**, and enter `/dev/net/tun`.

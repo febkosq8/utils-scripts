@@ -2,6 +2,7 @@
 Usage: ptyrun.py SCRIPT OUTPUT_FILE ANSWERS_SEPARATED_BY_| [OPTIONS...]
 A checkbox list is a question too: its answer is the raw keys, and Enter is added as for the others. No Enter comes after an answer
 that is only a $, or after a $ at the end of the keys for a list, as that goes back at once.
+A \\2 at the end of an answer also leaves out the Enter, for a yes/no question that must take the letter alone.
 A \\1 in an answer is a pause, until the status line has been drawn twice more.
 A run that hangs, asks before the start block or leaves answers over prints a line with TEST FAULT, which makes run.py fail the case.
 The output ends with TTY SAME when the terminal has the settings it had before the script, or else with a TTY CHANGED line for
@@ -68,7 +69,8 @@ while time.time() - last_news < QUIET_LIMIT:
             break
         seen = len(buf)
         answer = answers.pop(0)
-        answer += "" if answer == "$" or answer.endswith("$") and not asked else "\n"
+        answer += "" if answer == "$" or answer.endswith("\2") or answer.endswith("$") and not asked else "\n"
+        answer = answer.replace("\2", "")
         for number, part in enumerate(answer.split("\1")):
             # A Ctrl-C drops what was not read yet, so this reads during the pause. Only the status line clears a whole row.
             pause_end, drawings_wanted = time.time() + PAUSE_LIMIT, buf.count(b"\x1b[2K") + 2

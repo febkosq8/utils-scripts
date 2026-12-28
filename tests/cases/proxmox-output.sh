@@ -223,6 +223,9 @@ check setup "nothing asks for another restart" not shows "to restart container"
 test_case "container to-do script: made by the setup"
 check setup "exit code 0" has_exit_code 0
 check setup "only root can use the script" equals 0700 "$(file_mode "$todo_script")"
+check setup "it has our header below the first line" equals "# fus: to-do script for container 100
+# Managed by fus: https://github.com/febkosq8/utils-scripts" "$(sed -n 2,3p "$todo_script")"
+check setup "it says when it was made" grep -Eq "^# Made: $time_pattern, by ubuntu-container.sh " "$todo_script"
 check setup "one plain line runs it" shows "^sh $todo_script$"
 check setup "the state file has that line too" state_file_has "^sh $todo_script$"
 check setup "the setup itself does not sign in" not called_like "tailscale up"

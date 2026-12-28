@@ -147,23 +147,47 @@ make_source_keys() {
     own_line="from=\"10.0.0.1\" $(plain_key key-2) mine"
 }
 
-# Usage: add_keys_from RUN SOURCE KEY_NUMBER... The source now lists these keys, and its block in $authorized_keys is made again.
-# GitHub and URL are blocks of create-user.sh, and that needs only its function. Repository is the block of add-keys.sh.
+# The addresses that the scripts read keys from in these cases, as they stand above a key.
+febkosq8_source=https://github.com/febkosq8/utils-scripts/releases/latest/download/ssh-keys.pub
+github_source=https://github.com/octocat.keys
+web_source=https://keys.example/k
+
+# Usage: key_block SOURCE LINE [SOURCE LINE]... The block of these scripts in authorized_keys, with these keys in it.
+key_block() {
+    echo "# fus: SSH keys - start"
+    echo "# Managed by fus: https://github.com/febkosq8/utils-scripts"
+    echo "# Manual changes between the start and end line will be lost at the next sync run."
+    echo "# Last sync: $script_time"
+    while [ $# -gt 0 ]; do
+        printf '# Source: %s\n%s\n' "$1" "$2"
+        shift 2
+    done
+    echo "# fus: SSH keys - end"
+}
+
+# Usage: listed_key KEY_NUMBER. The line of this key at each source.
+listed_key() {
+    echo "$(plain_key "key-$1") listed"
+}
+
+# Usage: list_keys SOURCE_FILE KEY_NUMBER... SOURCE_FILE is keys for this repository, github or web.
+list_keys() {
+    local source_file=$1 key_number
+    shift
+    for key_number in "$@"; do listed_key "$key_number"; done > "$test_folder/$source_file"
+}
+
+# Usage: add_keys_from RUN SOURCE KEY_NUMBER... The source now lists these keys, and its script runs. SOURCE is as for list_keys.
 add_keys_from() {
-    local run_name=$1 source_name=$2 key_number
+    local run_name=$1 source_file=$2
     shift 2
-    for key_number in "$@"; do echo "$(plain_key "key-$key_number") listed"; done > "$test_folder/keys"
-    if [ "$source_name" = Repository ]; then
-        run_script "$run_name" add-keys.sh
-    else
-        run_function "$run_name" create-user.sh '
-            keys_file=$HOME/.ssh/authorized_keys
-            work_dir=$(mktemp -d)
-            trap "rm -rf \"\$work_dir\"" 0
-            keys_block '"$source_name"' "$(cat "$TEST_FOLDER/keys")" "$keys_file"
-            drop_doubles "$keys_file"'
-    fi
-    check "$run_name" "$source_name with key $*: exit code 0" has_exit_code 0
+    list_keys "$source_file" "$@"
+    case $source_file in
+        keys) run_script "$run_name" add-keys.sh ;;
+        github) run_script "$run_name" create-user.sh --user me --github-user octocat --add-github-user-public-ssh-keys ;;
+        web) run_script "$run_name" create-user.sh --user me --add-url-public-ssh-keys "$web_source" ;;
+    esac
+    check "$run_name" "$source_file with key $*: exit code 0" has_exit_code 0
 }
 
 # Usage: check_shared_key SOURCE OTHER_SOURCE. Both list key 1, and then the first one drops it.
@@ -181,25 +205,20 @@ check_shared_key() {
     check dropped "key 2 is only on your own line" equals 1 "$(count_lines "$authorized_keys" "$(key_text key-2)")"
 }
 
-# The key file without the time of the last sync.
-keys_without_time() {
-    sed 's/Last sync.*//' "$authorized_keys"
-}
-
 # Usage: check_limited_rerun SOURCE. A plain key in the block stays next to a limited line of your own, but no plain one is added
 # next to it.
 check_limited_rerun() {
-    local keys_before
     reset_system
     test_case "limits on your own lines are neither lifted nor cost a login: reruns of $1"
     : > "$authorized_keys"
     add_keys_from without-limit "$1" 1 2
     echo "$own_line" >> "$authorized_keys"
-    keys_before=$(keys_without_time)
+    cp "$authorized_keys" "$test_folder/keys-before"
     add_keys_from with-limit "$1" 1 2
-    check with-limit "the first rerun leaves the file as it was" equals "$keys_before" "$(keys_without_time)"
-    add_keys_from with-limit-again "$1" 1 2
-    check with-limit-again "the second rerun too" equals "$keys_before" "$(keys_without_time)"
+    check with-limit "a rerun leaves the file as it was" cmp "$test_folder/keys-before" "$authorized_keys"
+    echo "$own_line" > "$authorized_keys"
+    add_keys_from only-limited "$1" 1 2
+    check only-limited "only the other key is added" equals 1 "$(count_lines "$authorized_keys" "$(key_text key-2)")"
 }
 
 #@ common questions firewall
@@ -342,17 +361,16 @@ mkdir -p "$test_folder/root/home/new"
 test_case "create user"
 run_script first create-user.sh --user new --add-user-public-ssh-keys ubuntu --add-febkosq8-public-ssh-keys --passwordless-sudo
 check first "exit code 0" has_exit_code 0
-check first "2 keys in the key file" equals 2 "$(grep -c . "$new_user_keys")"
+check first "2 keys in the key file" equals 2 "$(grep -c "^ssh-" "$new_user_keys")"
 check first "a sudo rule without a password" file_has "$sudo_rule" "NOPASSWD: ALL"
-check first "the sudo rule says where it comes from" \
-    file_has "$sudo_rule" "^# Written by create-user.sh from https://github.com/febkosq8/utils-scripts$"
+check first "the sudo rule has our header" has_header "$sudo_rule" "sudo rule for new"
 check first "the key step runs as the new user" called_like "runuser -u new"
 check first "without --full-name, the name of the account stays" not called_like "^usermod -c"
 
 test_case "again: no double keys, sudo without a password stays"
 run_script again create-user.sh --user new --add-user-public-ssh-keys ubuntu --defaults
 check again "exit code 0" has_exit_code 0
-check again "still 2 keys" equals 2 "$(grep -c . "$new_user_keys")"
+check again "still 2 keys" equals 2 "$(grep -c "^ssh-" "$new_user_keys")"
 check again "the sudo rule still asks for no password" file_has "$sudo_rule" "NOPASSWD: ALL"
 check again "one line says that it stays" shows_times 1 "without a password now, and that stays"
 answer_script only-enter create-user.sh '||' --user new
@@ -375,7 +393,7 @@ check option "the option: a warning, as the user has no password" shows "WARN.*h
 fake passwd 'echo "$2 P x"'
 rm -f "$sudo_rule"
 echo "new ALL=(ALL:ALL) NOPASSWD: ALL" > "$sudo_rule"
-answer_script answer create-user.sh '|n' --user new
+answer_script answer create-user.sh '||n' --user new
 check answer "the answer no: exit code 0" has_exit_code 0
 check answer "the answer no: the rule asks for a password" not file_has "$sudo_rule" NOPASSWD
 
@@ -481,7 +499,7 @@ cat "$test_folder/second-key.pub" >> "$root_keys"
 run_script copied create-user.sh --user new --add-user-public-ssh-keys root
 check copied "a normal key too: exit code 0" has_exit_code 0
 check copied "a normal key too: it is the only one that is copied, without the one in authorized_keys2" \
-    equals "$(cat "$test_folder/second-key.pub")" "$(cat "$new_user_keys")"
+    equals "$(key_block "User root" "$(cat "$test_folder/second-key.pub")")" "$(cat "$new_user_keys")"
 check copied "a warning about the 1 other key" \
     shows "WARN.*Left out '1' keys of 'root' that only run a command, have an end date or are of the old type ssh-dss"
 printf '# only a comment\n%s\n' "$command_key" > "$new_user_keys"
@@ -569,15 +587,15 @@ check first "exit code 0" has_exit_code 0
 check first "the old sshrc has a backup" equals old "$(cat "$ssh_folder"/sshrc.*.bak)"
 check first "the edited banner has a backup" equals mine "$(cat "$ssh_folder"/login-banner.txt.*.bak)"
 check first "SSH shows the login banner" grep -rq "^Banner .*login-banner.txt$" "$ssh_folder/sshd_config.d"
-for file_name in sshrc sshd_config.d/10-login-messages.conf; do
-    check first "$file_name says where it comes from" \
-        file_has "$ssh_folder/$file_name" "^# Written by login-messages.sh from https://github.com/febkosq8/utils-scripts$"
-done
+check first "sshrc has our header" has_header "$ssh_folder/sshrc" "login summary"
+check first "the SSH settings have our header" has_header "$ssh_folder/sshd_config.d/10-login-messages.conf" "login messages"
 
 test_case "again: no second backup"
+make_older "$ssh_folder/sshrc" "$test_folder/sshrc-before"
 run_script again login-messages.sh
 check again "exit code 0" has_exit_code 0
 check again "still 1 backup of each file" equals 2 "$(ls "$ssh_folder"/*.bak | grep -c .)"
+check again "only the time of the last sync is new in sshrc" only_time_moved "$ssh_folder/sshrc" "$test_folder/sshrc-before"
 
 #@ login-messages
 reset_system
@@ -706,11 +724,10 @@ stamp-apt-daily.timer" "$(grep -A5 "^systemctl stop" "$runs/default/calls")"
 for timer_name in $timers; do
     check default "$timer_name catches up after a missed time" \
         file_has "$systemd_folder/$timer_name.d/override.conf" "^Persistent=true$"
-    check default "the file for $timer_name says where it comes from" file_has "$systemd_folder/$timer_name.d/override.conf" \
-        "^# Written by auto-updates.sh from https://github.com/febkosq8/utils-scripts$"
+    check default "the file for $timer_name has our header" \
+        has_header "$systemd_folder/$timer_name.d/override.conf" "time of automatic updates"
 done
-check default "the apt settings say where they come from" \
-    file_has "$apt_update_settings" "^// Written by auto-updates.sh from https://github.com/febkosq8/utils-scripts$"
+check default "the apt settings have our header" has_header "$apt_update_settings" "automatic updates" //
 check default "the updates run at 03:00" file_has "$systemd_folder/apt-daily-upgrade.timer.d/override.conf" "03:00"
 check default "it restarts when an update needs it" file_has "$apt_update_settings" 'Automatic-Reboot "true"'
 check default "it restarts 20 minutes after the update" file_has "$apt_update_settings" 'Automatic-Reboot-Time "+20"'
@@ -780,6 +797,11 @@ check never "no: exit code 0" has_exit_code 0
 check never "no: automatic restart is off" file_has "$apt_update_settings" 'Automatic-Reboot "false"'
 check never "no: it does not ask when" not shows "When to restart"
 
+test_case "ask: updates, going back changes an answer"
+TERM=dumb answer_script back auto-updates.sh 'y|2|$|1|50'
+check back "exit code 0" has_exit_code 0
+check back "minutes count, not the time" file_has "$apt_update_settings" 'Automatic-Reboot-Time "+50"'
+
 #@ auto-updates
 use_system debian
 test_case "updates on Debian"
@@ -823,8 +845,11 @@ echo '# Written by auto-updates.sh. Running it again replaces this file.' > "$dn
 run_script earlier-version auto-updates.sh
 check earlier-version "exit code 0" has_exit_code 0
 check earlier-version "the only copy is the one of before" equals mine "$(cat "$dnf_settings".*.bak)"
-check earlier-version "the file says where it comes from" \
-    file_has "$dnf_settings" "^# Written by auto-updates.sh from https://github.com/febkosq8/utils-scripts$"
+check earlier-version "the file has our marks" has_marks "$dnf_settings" "automatic updates"
+echo '# mine' | cat "$dnf_settings" - | sed '/^\[emitters\]$/,/^emit_via/d' > "$test_folder/own-line"
+cp "$test_folder/own-line" "$dnf_settings"
+run_script own-line auto-updates.sh
+check own-line "a line below our end line stays, with no empty line more" cmp "$test_folder/own-line" "$dnf_settings"
 
 #@ auto-updates
 use_system arch pacman
@@ -849,10 +874,8 @@ check clock-time "a time: it restarts at 03:45" \
 check clock-time "1 warning about steps by hand" shows_times 1 "WARN.*step by hand"
 check clock-time "the updates run at 03:00" file_has "$arch_timer" "03:00"
 check clock-time "the timer catches up after a missed time" file_has "$arch_timer" "^Persistent=true$"
-for settings_file in "$arch_service" "$arch_timer"; do
-    check clock-time "${settings_file##*/} says where it comes from" \
-        file_has "$settings_file" "^# Written by auto-updates.sh from https://github.com/febkosq8/utils-scripts$"
-done
+check clock-time "the service has our header" has_header "$arch_service" "automatic updates"
+check clock-time "the timer has our header" has_header "$arch_timer" "time of automatic updates"
 check clock-time "the timer is on" called "systemctl enable --quiet auto-updates.timer"
 check clock-time "the timer has a stamp" test -f "$test_folder/root/var/lib/systemd/timers/stamp-auto-updates.timer"
 
@@ -895,9 +918,18 @@ touch "$test_folder/flag.backports"
 run_script in-backports latest-git.sh
 check in-backports "exit code 0" has_exit_code 0
 check in-backports "the backports source is there" file_has "$backports_source" "^Suites: trixie-backports$"
-check in-backports "the source says where it comes from" \
-    file_has "$backports_source" "^# Written by latest-git.sh from https://github.com/febkosq8/utils-scripts$"
+check in-backports "the source has our header" has_header "$backports_source" "Debian backports package source"
 check in-backports "Git comes from the backports" called_like "^apt-get .*install -y -t trixie-backports git$"
+
+use_debian
+test_case "latest git on Debian, the source is from an earlier version"
+printf '%s\n' '# Written by latest-git.sh from https://github.com/febkosq8/utils-scripts' 'Types: deb' > "$backports_source"
+fake apt-cache '[ "$1" != policy ] || echo " release o=Debian Backports,n=trixie-backports"'
+run_script old-source latest-git.sh
+check old-source "exit code 0" has_exit_code 0
+check old-source "the source has the new header, and stays without Git in it" \
+    has_header "$backports_source" "Debian backports package source"
+check old-source "the old mark is gone" not file_has "$backports_source" "Written by"
 
 use_debian
 test_case "latest git on Debian, the backports do not have it"
@@ -922,12 +954,13 @@ check first "exit code 0" has_exit_code 0
 check first "your own line above the block stays" file_has "$bashrc" "^mine1$"
 check first "your own line below the block stays" file_has "$bashrc" "^mine2$"
 check first "the old text of the block is gone" not file_has "$bashrc" "^old$"
-check first "1 start line" equals 1 "$(grep -c "^# <--Febkosq8 .bashrc - start-->$" "$bashrc")"
-check first "1 end line" equals 1 "$(grep -c "^# <--Febkosq8 .bashrc - end-->$" "$bashrc")"
-cp "$bashrc" "$test_folder/bashrc-before"
+check first "the block has our marks, once" has_marks "$bashrc" ".bashrc settings"
+check first "the marks of an earlier version are gone" not file_has "$bashrc" "<--Febkosq8"
+make_older "$bashrc" "$test_folder/bashrc-before"
 run_script again shell-profile.sh
 check again "a second run: exit code 0" has_exit_code 0
-check again "a second run changes nothing" cmp "$test_folder/bashrc-before" "$bashrc"
+check again "a second run changes only the time of the last sync" only_time_moved "$bashrc" "$test_folder/bashrc-before"
+check again "a second run saves no copy" not shows " saved as "
 
 reset_system
 printf '# <--Febkosq8 .bashrc - start-->\nkeep me\n' > "$bashrc"
@@ -1287,7 +1320,7 @@ watch_root
 test_case "create user keeps the keys that were there"
 run_script copied create-user.sh --user new --add-user-public-ssh-keys ubuntu
 check copied "exit code 0" has_exit_code 0
-check copied "3 keys in the file" equals 3 "$(grep -c . "$new_user_keys")"
+check copied "3 keys in the file" equals 3 "$(grep -c "^ssh-" "$new_user_keys")"
 check copied "the old key is one of them" file_has "$new_user_keys" "^ssh-ed25519 AAAAold old$"
 
 test_case "create user: file modes"
@@ -1338,8 +1371,8 @@ check rows "the key file stays as it is" cmp "$test_folder/keys-before" "$author
 check rows "with only Enter a user without sudo gets none" not test -e "$test_folder/root/etc/sudoers.d/90-me"
 
 #@ create-user keys
-# me has a line with a limit, and a GitHub block with a key that is still on GitHub and one that is not. The web page has the first one too,
-# and one with a comment that tries to change the terminal.
+# me has a line with a limit, and a GitHub block of an older version with a key that is still on GitHub and one that is not.
+# The web page has the first one too, and one with a comment that tries to change the terminal.
 reset_system
 make_key kept-key
 make_key dropped-key
@@ -1356,10 +1389,7 @@ limited_line="from=\"192.0.2.1\" $(plain_key limited-key)"
 plain_key kept-key > "$test_folder/github"
 cat "$test_folder/kept-key.pub" "$test_folder/web-key.pub" > "$test_folder/web"
 expected_keys="$limited_line
-# <--Febkosq8 URL keys - start-->
-$(plain_key kept-key) https://keys.example/k
-$(plain_key web-key) https://keys.example/k
-# <--Febkosq8 URL keys - end-->"
+$(key_block "$web_source" "$(plain_key kept-key) mine" "$web_source" "$(plain_key web-key) at [31mwork")"
 # Usage: short_key NAME. The key as the table shows it.
 short_key() {
     local key_data
@@ -1400,9 +1430,7 @@ answer_script unticked create-user.sh "|| $untick_last|y|" --user me
 check unticked "exit code 0" has_exit_code 0
 check unticked "one question for both" shows_times 1 "Remove these '2' SSH keys of 'me'? .*(y/N)"
 check unticked "one key can still log in, so there is no warning" not shows "locked out"
-one_key="# <--Febkosq8 URL keys - start-->
-$(plain_key kept-key) https://keys.example/k
-# <--Febkosq8 URL keys - end-->"
+one_key=$(key_block "$web_source" "$(plain_key kept-key) mine")
 check unticked "only the other key is left" equals "$one_key" "$(cat "$authorized_keys")"
 
 test_case "ask: create user, a rerun keeps an unticked key out, and no key at all gives a warning"
@@ -1421,9 +1449,27 @@ check kept-out "exit code 0" has_exit_code 0
 check kept-out "one line about the key without a tick" shows_times 1 "SSH keys that start without a tick: '1'"
 check kept-out "it has no tick" shows "    \[ \] ssh-ed25519  $(short_key web-key)  "
 check kept-out "a warning before the last key goes" shows_times 1 "WARN.*'me' may be locked out"
-check kept-out "after a no and Enter, the key of the address stays" equals "$one_key" "$(head -3 "$authorized_keys")"
-check kept-out "the key that both sources dropped stays once, as its first line" \
-    equals "$(plain_key dropped-key) https://keys.example/k" "$(tail -n +4 "$authorized_keys")"
+check kept-out "after a no and Enter, the key of the address stays, and the one that both sources dropped is a line of your own" \
+    equals "$one_key
+$(plain_key dropped-key)" "$(cat "$authorized_keys")"
+
+#@ create-user
+# The answers: only keys from an address, that address, no first key, and yes to removing it. Then twice back, the first key again, no
+# second key, and only Enter.
+reset_system
+make_key first-key
+make_key second-key
+make_key web-key
+cp "$test_folder/web-key.pub" "$test_folder/web"
+{ plain_key first-key; plain_key second-key; } > "$authorized_keys"
+only_address=$'\e[B\e[B '
+other_key=$' \e[B '
+test_case "ask: create user, going back asks again before another key is removed"
+answer_script back create-user.sh "$only_address|https://keys.example/k| |y|\$|\$|$other_key||||" --user me
+check back "exit code 0" has_exit_code 0
+check back "the first key stays" file_has "$authorized_keys" "$(plain_key first-key)"
+check back "the yes for the first key does not remove the second one" file_has "$authorized_keys" "$(plain_key second-key)"
+check back "the key of the address is added" file_has "$authorized_keys" "$(plain_key web-key)"
 
 #@ create-user
 # usermod runs after the keys were shown, and here it adds a key to the file. That file is behind a link.
@@ -1444,10 +1490,15 @@ check changed "one warning" shows_times 1 "WARN.*The SSH keys of 'me' changed in
 check changed "the table comes again" shows_times 2 "SSH keys that 'me' has after this"
 check changed "the new key stays, and the chosen one is added" equals "$public_key
 $(cat "$test_folder/late-key.pub")
-# <--Febkosq8 GitHub keys - start-->
-$(plain_key github-key) github.com/octocat
-# <--Febkosq8 GitHub keys - end-->" "$(cat "$linked_file")"
+$(key_block "$github_source" "$(cat "$test_folder/github-key.pub")")" "$(cat "$linked_file")"
 check changed "the link stays a link" test -L "$authorized_keys"
+
+#@ shell-profile
+reset_system
+test_case "ask: shell, going back changes an answer"
+answer_script back shell-profile.sh 'y|$|n'
+check back "exit code 0" has_exit_code 0
+check back "there are no Zsh settings" not test -e "$test_folder/root/home/me/.zshrc"
 
 #@ shell-profile
 reset_system
@@ -1501,14 +1552,37 @@ check by-hand-again "it saves no copy" not shows " saved as "
 
 rm "$zshrc"
 run_script new-zsh shell-profile.sh --zsh
-check new-zsh "a new .zshrc loads nvm when .bashrc does" file_has "$zshrc" "^# <--Febkosq8 node - start-->$"
+check new-zsh "a new .zshrc loads nvm when .bashrc does" has_marks "$zshrc" "node settings"
 
 reset_system
 test_case "shell profile: a new user gets no node block, no copy and no zsh"
 run_script new-user shell-profile.sh --defaults
 check new-user "exit code 0" has_exit_code 0
-check new-user "only the .bashrc block" equals 1 "$(grep -c "Febkosq8 .* - start-->$" "$bashrc")"
+check new-user "only the .bashrc block" equals 1 "$(grep -c "^# fus: .* settings - start$" "$bashrc")"
 check new-user "only .bashrc is made" equals .bashrc "$(ls -A "$test_folder/root/home/me" | grep -v "^\.ssh$")"
+
+#@ common questions
+# The \2 leaves out the Enter behind the letter. The others have one, which must not answer the question after it.
+reset_system
+test_case "ask: a yes/no question takes the letter without Enter"
+answer_function one-key shared/questions.sh $'n\2||yes|web|N|' '
+    ask_yes "Only a letter?" y
+    letter_answer=$answer
+    ask_yes "Only Enter?" y
+    enter_answer=$answer
+    ask_yes "A letter and Enter?" n
+    word_answer=$answer
+    ask "Host name" unseen check_anything
+    host_answer=$answer
+    ask_yes "A capital letter?" y
+    capital_answer=$answer
+    choose Disk b "$(printf "a\nb")"
+    echo "got $letter_answer $enter_answer $word_answer $host_answer $capital_answer $answer"'
+check one-key "exit code 0" has_exit_code 0
+check one-key "each question gets its own answer, and Enter alone takes the default" shows "got 0 1 1 web 0 b$"
+check one-key "the letter shows behind the question" shows "==> Only a letter? (Y/n): n$"
+check one-key "of a whole word, only the first letter shows" shows "==> A letter and Enter? (y/N): y$"
+check one-key "the terminal has its old settings" shows "^TTY SAME"
 
 #@ common questions
 # The list is redrawn after each key, so the last 8 lines up to its help are the table as it ends up.
@@ -1547,9 +1621,7 @@ printf '%s\n\n# mine\n' "$public_key" > "$new_user_keys"
 expected_keys="$public_key
 
 # mine
-# <--Febkosq8 GitHub keys - start-->
-$(plain_key github-key) github.com/some-name
-# <--Febkosq8 GitHub keys - end-->"
+$(key_block https://github.com/some-name.keys "$(cat "$test_folder/github-key.pub")")"
 test_case "GitHub keys: block, own lines kept, bad lines dropped, rerun the same"
 run_script first create-user.sh --user new --github-user @some-name --add-github-user-public-ssh-keys
 check first "exit code 0" has_exit_code 0
@@ -1557,7 +1629,7 @@ check first "your own lines, and a block with the 1 new key" equals "$expected_k
 check first "mode 0600" equals 0600 "$(file_mode "$new_user_keys")"
 check first "it says that 2 lines are left out" shows "Left out '2' lines"
 github_key=$(key_text github-key)
-check first "the start and the end of the key are shown" shows "  ${github_key:0:15}\.\.\.${github_key: -15}  <none> .* GitHub$"
+check first "the start and the end of the key are shown" shows "  ${github_key:0:15}\.\.\.${github_key: -15}  mine .* GitHub$"
 check first "with options there is no question" not shows "Use these"
 run_script again create-user.sh --user new --github-user github.com/some-name.keys --add-github-user-public-ssh-keys
 check again "a rerun: exit code 0" has_exit_code 0
@@ -1599,13 +1671,10 @@ both_sources="--github-user some-name --add-github-user-public-ssh-keys --add-ur
 cp "$test_folder/first-key.pub" "$test_folder/github"
 cat "$test_folder/first-key.pub" "$test_folder/hostkey.pub" "$test_folder/second-key.pub" > "$test_folder/web"
 expected_keys="$public_key
-# <--Febkosq8 URL keys - start-->
-$(plain_key first-key) $key_address
-$(plain_key second-key) $key_address
-# <--Febkosq8 URL keys - end-->"
+$(key_block "$key_address" "$(cat "$test_folder/first-key.pub")" "$key_address" "$(cat "$test_folder/second-key.pub")")"
 run_script both create-user.sh --user new $both_sources
 check both "GitHub too: exit code 0" has_exit_code 0
-check both "GitHub too: each key is there once, and there is no empty GitHub block" \
+check both "GitHub too: each key is there once" \
     equals "$expected_keys" "$(cat "$new_user_keys")"
 check both "GitHub too: one line about the 2 keys that are left out" shows_times 1 "INFO.*Left out '2' SSH keys"
 run_script again create-user.sh --user new $both_sources
@@ -1670,69 +1739,50 @@ check no-network "without a network: Enter takes none" shows "^Account: <>$"
 
 #@ create-user add-keys
 make_source_keys
-check_shared_key GitHub URL
-check_shared_key URL Repository
-check_shared_key Repository URL
+check_shared_key github web
+check_shared_key web keys
 
 #@ create-user add-keys
-# Full runs with all sources, so add-keys.sh really runs here.
 reset_system
 make_source_keys
 give_sudo_with_password
 from_github="--github-user octocat --add-github-user-public-ssh-keys"
-from_address="--add-url-public-ssh-keys https://keys.example/k"
+from_address="--add-url-public-ssh-keys $web_source"
+from_user="--add-user-public-ssh-keys ubuntu"
 
-# Usage: list_keys SOURCE_FILE KEY_NUMBER... SOURCE_FILE is keys for this repository, github or web.
-list_keys() {
-    local source_file=$1 key_number
-    shift
-    for key_number in "$@"; do echo "$(plain_key "key-$key_number") listed"; done > "$test_folder/$source_file"
-}
-
-# Usage: repository_block KEY_NUMBER... The block of add-keys.sh, without the time.
-repository_block() {
-    local marker_address=https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/ssh-keys.pub key_number
-    echo "# <-- BEGIN $# keys from $marker_address -->"
-    for key_number in "$@"; do echo "$(plain_key "key-$key_number") listed"; done
-    echo "# <-- END keys from $marker_address | "
-}
-
-# Usage: web_block TITLE COMMENT KEY_NUMBER...
-web_block() {
-    local title=$1 comment=$2 key_number
-    shift 2
-    echo "# <--Febkosq8 $title keys - start-->"
-    for key_number in "$@"; do echo "$(plain_key "key-$key_number") $comment"; done
-    echo "# <--Febkosq8 $title keys - end-->"
-}
-
-test_case "Febkosq8's keys and GitHub in one run: each key once"
-list_keys keys 1 2
+test_case "all four sources in one run: one block, with the source above each key"
+list_keys keys 1
+list_keys web 1 2
 list_keys github 1 2 3
-: > "$authorized_keys"
-run_script fresh create-user.sh --user me --add-febkosq8-public-ssh-keys $from_github
+listed_key 4 > "$test_folder/root/home/ubuntu/.ssh/authorized_keys"
+hand_made=$'# by hand\n\nssh-rsa   AAAAown  own'
+echo "$hand_made" > "$authorized_keys"
+run_script fresh create-user.sh --user me --add-febkosq8-public-ssh-keys $from_address $from_github $from_user
 check fresh "exit code 0" has_exit_code 0
-check fresh "GitHub has only the key that the other block lacks" \
-    equals "$(repository_block 1 2; web_block GitHub github.com/octocat 3)" "$(keys_without_time)"
-check fresh "one line about the 2 keys that are left out" shows_times 1 "INFO.*Left out '2' SSH keys"
+all_keys=$(key_block "$febkosq8_source" "$(listed_key 1)" "$web_source" "$(listed_key 2)" \
+    "$github_source" "$(listed_key 3)" "User ubuntu" "$(listed_key 4)")
+check fresh "the whole file" equals "$hand_made
+$all_keys" "$(cat "$authorized_keys")"
+check fresh "one line about the 2 keys that more sources have" shows_times 1 "INFO.*Left out '2' SSH keys"
+
+test_case "one source again: the others keep their keys, and a line below the block stays there"
+echo "ssh-rsa AAAAlate late" >> "$authorized_keys"
+make_older "$authorized_keys" "$test_folder/keys-older"
+run_script no-source create-user.sh --user me --defaults
+check no-source "without a source, only the time of the last sync is new" only_time_moved "$authorized_keys" "$test_folder/keys-older"
+run_script one-again create-user.sh --user me $from_github
+check one-again "exit code 0" has_exit_code 0
+check one-again "the file is the same" equals "$hand_made
+$all_keys
+ssh-rsa AAAAlate late" "$(cat "$authorized_keys")"
+
+test_case "with --only-public-ssh-keys, only the keys in that file come from the sources"
 list_keys listed 1 3 4
 : > "$authorized_keys"
 run_script only-listed create-user.sh --user me --add-febkosq8-public-ssh-keys $from_github --only-public-ssh-keys "$test_folder/listed"
-check only-listed "with a list, only the keys in it come from the sources" \
-    equals "$(repository_block 1; web_block GitHub github.com/octocat 3)" "$(keys_without_time)"
+check only-listed "the block has keys 1 and 3" \
+    equals "$(key_block "$febkosq8_source" "$(listed_key 1)" "$github_source" "$(listed_key 3)")" "$(cat "$authorized_keys")"
 check only-listed "a warning about the key that no source has" shows "WARN.*that no chosen source has: '1'"
-
-test_case "a rerun takes out the doubles of an older version"
-list_keys github 1 2
-own_key="$(plain_key key-4) own"
-{
-    repository_block 1 2 | sed '$s/$/Last sync: 25-Dec-2026 17:05:04 UTC -->/'
-    echo "$own_key"
-    web_block GitHub github.com/octocat 1 2
-} > "$authorized_keys"
-run_script cleaned create-user.sh --user me --add-febkosq8-public-ssh-keys $from_github
-check cleaned "exit code 0" has_exit_code 0
-check cleaned "only the first block and your own line are left" equals "$(repository_block 1 2; echo "$own_key")" "$(keys_without_time)"
 
 test_case "a key that one chosen source drops stays when another has it"
 list_keys keys 1
@@ -1741,7 +1791,8 @@ list_keys github 2 3
 : > "$authorized_keys"
 run_script all-sources create-user.sh --user me --add-febkosq8-public-ssh-keys $from_address $from_github
 check all-sources "the address comes before GitHub" \
-    equals "$(repository_block 1; web_block URL https://keys.example/k 2 3)" "$(keys_without_time)"
+    equals "$(key_block "$febkosq8_source" "$(listed_key 1)" "$web_source" "$(listed_key 2)" "$web_source" "$(listed_key 3)")" \
+    "$(cat "$authorized_keys")"
 list_keys keys 4
 list_keys web 3
 list_keys github 1 2
@@ -1759,44 +1810,102 @@ check one-source "exit code 0" has_exit_code 0
 check one-source "key 3 is gone" equals 0 "$(count_lines "$authorized_keys" "$(key_text key-3)")"
 check one-source "a warning about the 1 key" shows "WARN.*SSH keys that 'me' loses.*: '1'\."
 
-test_case "a copied key that a block has is there once"
-list_keys web 1 2
-: > "$authorized_keys"
-run_script before-copy create-user.sh --user me $from_address
-echo "$(plain_key key-1) copied" > "$test_folder/root/home/ubuntu/.ssh/authorized_keys"
-run_script copied create-user.sh --user me --add-user-public-ssh-keys ubuntu
-check copied "it is your own line now, and the block keeps the other" \
-    equals "$(web_block URL https://keys.example/k 2; echo "$(plain_key key-1) copied")" "$(cat "$authorized_keys")"
-
-test_case "add-keys: takes its keys out of the GitHub block"
+#@ create-user add-keys
+# Both scripts, one after the other, from the same file. Key 1 is at two sources.
+reset_system
+make_source_keys
+give_sudo_with_password
 list_keys keys 1 2
-{ echo "$own_line"; web_block GitHub github.com/octocat 1 2 3; } > "$authorized_keys"
-run_script some-moved add-keys.sh
-check some-moved "exit code 0" has_exit_code 0
-check some-moved "each key once, and the one next to your limited line stays a login" \
-    equals "$(echo "$own_line"; web_block GitHub github.com/octocat 3; echo; repository_block 1 2)" "$(keys_without_time)"
-check some-moved "one line about the 2 keys" shows_times 1 "INFO.*Keys taken out of the GitHub and URL blocks.*: 2\."
-web_block GitHub github.com/octocat 1 2 > "$authorized_keys"
-run_script all-moved add-keys.sh
-check all-moved "a block without keys goes away" equals "$(repository_block 1 2)" "$(keys_without_time)"
+list_keys github 1 3
+listed_key 4 > "$test_folder/root/home/ubuntu/.ssh/authorized_keys"
+create_options="--user me --github-user octocat --add-github-user-public-ssh-keys --add-user-public-ssh-keys ubuntu"
+expected_keys="$public_key
+$(key_block "$febkosq8_source" "$(listed_key 1)" "$febkosq8_source" "$(listed_key 2)" \
+    "$github_source" "$(listed_key 3)" "User ubuntu" "$(listed_key 4)")"
+
+# Usage: check_same_file RUN.
+check_same_file() {
+    check "$1" "exit code 0" has_exit_code 0
+    check "$1" "the file is as expected" equals "$expected_keys" "$(cat "$authorized_keys")"
+}
+
+test_case "create-user, then add-keys, twice: the same file"
+echo "$public_key" > "$authorized_keys"
+run_script create-first create-user.sh $create_options
+run_script add-second add-keys.sh
+check_same_file add-second
+run_script create-third create-user.sh $create_options
+check_same_file create-third
+run_script add-fourth add-keys.sh
+check_same_file add-fourth
+
+test_case "add-keys, then create-user, twice: the same file"
+echo "$public_key" > "$authorized_keys"
+run_script add-first add-keys.sh
+run_script create-second create-user.sh $create_options
+check_same_file create-second
+run_script add-third add-keys.sh
+check_same_file add-third
+run_script create-fourth create-user.sh $create_options
+check_same_file create-fourth
+
+#@ create-user add-keys
+# A file of older versions: a block of add-keys.sh, one of GitHub and one of an address, with doubles, lines of your own around them, a key
+# with a limit in the first block, and one without a source that was typed into the GitHub block.
+reset_system
+make_source_keys
+give_sudo_with_password
+make_key hand-key
+list_keys keys 1 2
+listed_key 4 > "$test_folder/web"
+hand_line="$(plain_key hand-key) my laptop"
+{
+    echo "$public_key"
+    echo "# <-- BEGIN 2 keys from https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/ssh-keys.pub -->"
+    listed_key 1
+    listed_key 2
+    echo "$own_line"
+    echo "# <-- END keys from https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/ssh-keys.pub | Last sync: x -->"
+    echo "# between"
+    echo "# <--Febkosq8 GitHub keys - start-->"
+    echo "$(plain_key key-1) github.com/octocat"
+    echo "$(plain_key key-3) github.com/octocat"
+    echo "$hand_line"
+    echo "# <--Febkosq8 GitHub keys - end-->"
+    echo "# <--Febkosq8 URL keys - start-->"
+    echo "$(plain_key key-3) $web_source"
+    echo "$(plain_key key-4) $web_source"
+    echo "# <--Febkosq8 URL keys - end-->"
+    echo "# last"
+} > "$test_folder/old-file"
+
+# Usage: expected_file SOURCE LINE... The new file, with these keys behind those of the first block.
+expected_file() {
+    echo "$public_key"
+    key_block "$febkosq8_source" "$(listed_key 1)" "$febkosq8_source" "$(listed_key 2)" "$febkosq8_source" "$own_line" "$@"
+    printf '%s\n' "# between" "$hand_line" "# last"
+}
+
+test_case "the blocks of older versions become one: add-keys"
+cp "$test_folder/old-file" "$authorized_keys"
+run_script add-keys add-keys.sh
+check add-keys "exit code 0" has_exit_code 0
+check add-keys "each key once with its source, and your own lines outside" \
+    equals "$(expected_file "$web_source" "$(plain_key key-3)" "$web_source" "$(plain_key key-4)")" "$(cat "$authorized_keys")"
+
+test_case "the blocks of older versions become one: create-user"
+listed_key 4 > "$test_folder/root/home/ubuntu/.ssh/authorized_keys"
+cp "$test_folder/old-file" "$authorized_keys"
+run_script create-user create-user.sh --user me --add-user-public-ssh-keys ubuntu
+check create-user "exit code 0" has_exit_code 0
+check create-user "the same file" \
+    equals "$(expected_file "$web_source" "$(plain_key key-3)" "$web_source" "$(plain_key key-4)")" "$(cat "$authorized_keys")"
+check create-user "no key is lost, so there is no warning about that" not shows "WARN.*loses"
 
 #@ create-user add-keys
 make_source_keys
-check_limited_rerun GitHub
-check_limited_rerun URL
-check_limited_rerun Repository
-
-# An older add-keys.sh pulled lines with options into its block.
-test_case "limits on your own lines are neither lifted nor cost a login: a limited line in an old block"
-awk -v own_line="$own_line" '
-    $0 == own_line { next }
-    { print }
-    /^# <-- BEGIN/ { print own_line }' "$authorized_keys" > "$test_folder/old-block"
-cp "$test_folder/old-block" "$authorized_keys"
-add_keys_from old-block Repository 1 2
-check old-block "the limited line moves below the block" \
-    equals "$own_line" "$(sed -n '/^# <-- END/,$p' "$authorized_keys" | tail -1)"
-check old-block "the plain key in the block stays too" equals 2 "$(count_lines "$authorized_keys" "$(key_text key-2)")"
+check_limited_rerun github
+check_limited_rerun keys
 
 reset_system
 test_case "limits on your own lines are neither lifted nor cost a login: copied keys"
@@ -1806,53 +1915,104 @@ run_script copied create-user.sh --user me --add-user-public-ssh-keys ubuntu
 check copied "exit code 0" has_exit_code 0
 check copied "the key you have limited is left out, and the other one is added" \
     equals "$own_line
-$(plain_key key-3) other" "$(cat "$authorized_keys")"
+$(key_block "User ubuntu" "$(plain_key key-3) other")" "$(cat "$authorized_keys")"
 check copied "a warning about the 1 key" shows "WARN.*Left out '1' "
 
 #@ create-user add-keys
-# With a start or end line of another block missing or doubled, it is not clear which lines are your own, so all four ways to add keys
-# must refuse: from GitHub, an address, another user and this repository.
+# With a start or end line missing or doubled, it is not clear which lines are your own, so both scripts must refuse.
 make_source_keys
-plain_key key-1 > "$test_folder/keys"
+start_mark="# fus: SSH keys - start"
+end_mark="# fus: SSH keys - end"
+old_start_mark="# <--Febkosq8 GitHub keys - start-->"
 
-# Usage: write_unclear_block TITLE MARK... MARK is start or end.
-write_unclear_block() {
-    local title=$1 mark
-    shift
-    for mark in "$@"; do echo "# <--Febkosq8 $title keys - $mark-->"; done > "$authorized_keys"
-    echo "$own_line" >> "$authorized_keys"
-    cp "$authorized_keys" "$test_folder/keys-before"
-}
-
-for unclear_block in "GitHub start" "URL end" "URL start start end" "GitHub start end end"; do
+for unclear_marks in "$start_mark" "$end_mark" "$start_mark"$'\n'"$start_mark"$'\n'"$end_mark" "$old_start_mark"$'\n'"$end_mark"; do
     reset_system
-    test_case "a block with only these lines is refused: $unclear_block"
-    write_unclear_block $unclear_block
-    run_function web-sources create-user.sh '
-        keys_file=$HOME/.ssh/authorized_keys
-        work_dir=$(mktemp -d)
-        trap "rm -rf \"\$work_dir\"" 0
-        for title in GitHub URL; do
-            (keys_block "$title" "$(cat "$TEST_FOLDER/keys")" "$keys_file") || echo "$title: exit code $?"
-        done'
-    check web-sources "GitHub is refused" shows "^GitHub: exit code 1$"
-    check web-sources "an address is refused" shows "^URL: exit code 1$"
-    check web-sources "1 error for each" shows_times 2 "ERROR.*do not match up"
-    check web-sources "the key file is unchanged" cmp "$test_folder/keys-before" "$authorized_keys"
-    run_script repository add-keys.sh
-    check repository "add-keys.sh: exit code 1" has_exit_code 1
-    check repository "add-keys.sh: 1 error" shows_times 1 "ERROR.*do not match up"
-    check repository "add-keys.sh: the key file is unchanged" cmp "$test_folder/keys-before" "$authorized_keys"
+    test_case "a file with only these marks is refused: ${unclear_marks//$'\n'/, }"
+    printf '%s\n' "$unclear_marks" "$own_line" > "$authorized_keys"
+    cp "$authorized_keys" "$test_folder/keys-before"
+    run_script create-user create-user.sh --user me --add-user-public-ssh-keys ubuntu
+    check create-user "create-user.sh: exit code 1" has_exit_code 1
+    check create-user "create-user.sh: 1 error" shows_times 1 "ERROR.*do not match up"
+    check create-user "create-user.sh: the key file is unchanged" cmp "$test_folder/keys-before" "$authorized_keys"
+    run_script add-keys add-keys.sh
+    check add-keys "add-keys.sh: exit code 1" has_exit_code 1
+    check add-keys "add-keys.sh: 1 error" shows_times 1 "ERROR.*do not match up"
+    check add-keys "add-keys.sh: the key file is unchanged" cmp "$test_folder/keys-before" "$authorized_keys"
 done
 
-# A full run for one of these blocks, as the keys of another user are copied outside of a function.
+# SSH uses the first line that has the key. One block for all keys would put the line from GitHub before the one with command= here.
+for other_options in '' 'from="10.0.0.1" '; do
+    reset_system
+    test_case "a key with command= and again with '$other_options': the line that counts stays the first one"
+    {
+        printf '%s\n' "# <-- BEGIN 1 keys from x -->" "$(plain_key key-1)" "# <-- END keys from x -->"
+        echo "command=\"backup\" $(plain_key key-2)"
+        printf '%s\n' "$old_start_mark" "$other_options$(plain_key key-2) github.com/octocat" "# <--Febkosq8 GitHub keys - end-->"
+    } > "$authorized_keys"
+    cp "$authorized_keys" "$test_folder/keys-before"
+    list_keys keys 1
+    run_script limit-create-user create-user.sh --user me --add-febkosq8-public-ssh-keys
+    run_script limit-add-keys add-keys.sh
+    for run_name in limit-create-user limit-add-keys; do
+        check "$run_name" "$run_name: exit code 1" has_exit_code 1
+        check "$run_name" "$run_name: an error that names the line" shows_times 1 "ERROR.*in line '4' .* Keep only one line"
+    done
+    check none "the key file is unchanged" cmp "$test_folder/keys-before" "$authorized_keys"
+done
+
 reset_system
-test_case "a block that is not clear stops create-user.sh"
-write_unclear_block GitHub start
-run_script other-user create-user.sh --user me --add-user-public-ssh-keys ubuntu
-check other-user "exit code 1" has_exit_code 1
-check other-user "1 error" shows_times 1 "ERROR.*do not match up"
-check other-user "the key file is unchanged" cmp "$test_folder/keys-before" "$authorized_keys"
+test_case "a key with from= first: the order of its other lines stays too"
+{
+    echo "from=\"192.0.2.1\" $(plain_key key-2)"
+    printf '%s\n' "# <-- BEGIN 1 keys from x -->" "$(plain_key key-1)" "# <-- END keys from x -->"
+    echo "command=\"backup\" $(plain_key key-2)"
+    printf '%s\n' "$old_start_mark" "$(plain_key key-2) github.com/octocat" "# <--Febkosq8 GitHub keys - end-->"
+} > "$authorized_keys"
+cp "$authorized_keys" "$test_folder/keys-before"
+list_keys keys 1
+run_script limit-create-user create-user.sh --user me --add-febkosq8-public-ssh-keys
+check limit-create-user "create-user.sh: an error that names the line" shows_times 1 "ERROR.*in line '1' .* Keep only one line"
+run_script limit-add-keys add-keys.sh
+check limit-add-keys "add-keys.sh: an error that names the line" shows_times 1 "ERROR.*in line '1' .* Keep only one line"
+check none "the key file is unchanged" cmp "$test_folder/keys-before" "$authorized_keys"
+
+reset_system
+test_case "a limited line in the block stays, with your own line without limits below it"
+{
+    key_block "https://github.com/octocat.keys" "command=\"backup\" $(plain_key key-1)" "User ubuntu" "no-pty $(plain_key key-2)"
+    printf '%s\n' "$(plain_key key-1)" "$(plain_key key-2)"
+} > "$authorized_keys"
+cp "$authorized_keys" "$test_folder/keys-before"
+echo "no-pty $(plain_key key-2)" > "$test_folder/root/home/ubuntu/.ssh/authorized_keys"
+list_keys keys 1
+run_script limit-create-user create-user.sh --user me --add-febkosq8-public-ssh-keys --add-user-public-ssh-keys ubuntu
+check limit-create-user "create-user.sh: exit code 0" has_exit_code 0
+check none "create-user.sh: the key file is unchanged" cmp "$test_folder/keys-before" "$authorized_keys"
+run_script limit-add-keys add-keys.sh
+check limit-add-keys "add-keys.sh: exit code 0" has_exit_code 0
+check none "add-keys.sh: the key file is unchanged" cmp "$test_folder/keys-before" "$authorized_keys"
+
+reset_system
+test_case "a copied line with other limits is left out"
+{
+    key_block "$febkosq8_source" "$(listed_key 1)"
+    echo "command=\"backup\" $(plain_key key-2)"
+} > "$authorized_keys"
+cp "$authorized_keys" "$test_folder/keys-before"
+echo "from=\"10.0.0.1\" $(plain_key key-2)" > "$test_folder/root/home/ubuntu/.ssh/authorized_keys"
+run_script copied create-user.sh --user me --add-user-public-ssh-keys ubuntu
+check copied "exit code 0" has_exit_code 0
+check copied "a warning about the 1 key" shows "WARN.*Left out '1' "
+check none "the key file is unchanged" cmp "$test_folder/keys-before" "$authorized_keys"
+
+# The marks of an old block in a file from Windows.
+reset_system
+test_case "an old block with carriage returns is taken over"
+printf '%s\r\n' "# <-- BEGIN 1 keys from x -->" "$(plain_key key-1)" "# <-- END keys from x -->" > "$authorized_keys"
+list_keys keys 1
+run_script windows-block add-keys.sh
+check windows-block "exit code 0" has_exit_code 0
+check windows-block "one new block" equals "$(key_block "$febkosq8_source" "$(listed_key 1)")" "$(cat "$authorized_keys")"
 
 #@ create-user
 # This key can log in as root here.
@@ -2056,6 +2216,6 @@ run_script second-profile shell-profile.sh --zsh
 run_script second-node node.sh --node-version 24
 check second-profile "shell-profile.sh: exit code 0" has_exit_code 0
 check second-node "node.sh: exit code 0" has_exit_code 0
-check none "the Bash file has 2 blocks" equals 2 "$(grep -c "Febkosq8 .* - start-->$" "$bashrc")"
+check none "the Bash file has 2 blocks" equals 2 "$(grep -c "^# fus: .* settings - start$" "$bashrc")"
 check none "the Bash file is the same" cmp "$test_folder/bashrc-before" "$bashrc"
 check none "the Zsh file is the same" cmp "$test_folder/zshrc-before" "$zshrc"

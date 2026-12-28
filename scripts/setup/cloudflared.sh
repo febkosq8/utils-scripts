@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.6'
+version='1.5.0'
 title='Cloudflare Tunnel setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs cloudflared, the Cloudflare Tunnel program. It does not create or start a tunnel.'
@@ -101,13 +101,16 @@ main() {
         run install -D -m 644 "$work_dir/key" /usr/share/keyrings/cloudflare-main.gpg
         show_write /etc/apt/sources.list.d/cloudflared.list
         cat > /etc/apt/sources.list.d/cloudflared.list <<EOF
-# Written by cloudflared.sh from $repo
-# Running it again replaces this file.
+$(fus_header 'Cloudflare package source')
 deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main
 EOF
     elif command -v dnf >/dev/null 2>&1; then
         run curl -fsSL https://pkg.cloudflare.com/cloudflared.repo -o "$work_dir/repo" || fail "Could not download the Cloudflare package source."
-        run install -m 644 "$work_dir/repo" /etc/yum.repos.d/cloudflared.repo
+        cat > "$work_dir/marked" <<EOF
+$(fus_header 'Cloudflare package source')
+$(cat "$work_dir/repo")
+EOF
+        run install -m 644 "$work_dir/marked" /etc/yum.repos.d/cloudflared.repo
     fi
     install_packages cloudflared
     success "Installed: $(cloudflared --version)"

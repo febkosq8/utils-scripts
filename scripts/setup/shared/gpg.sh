@@ -2,7 +2,7 @@
 # Reads private GPG keys, for signing Git commits. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.3.1
+# Version: 1.3.2
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Succeeds when all of gpg that these functions need is here.
@@ -144,8 +144,9 @@ gpg_has_mail() {
 }
 
 # Usage: ask_git_email QUESTION DEFAULT. Lists the emails of the GPG key and of GitHub, if there are any. A default from elsewhere
-# gets a row too.
+# gets a row too. What $ask_about says counts for both questions.
 ask_git_email() {
+    email_about=$ask_about
     email_rows=$({
         gpg_emails | awk '{ print $0 "\tGPG key" }'
         [ -z "$github_email" ] || printf '%s\t%s\n' "$github_email" "$github_email_from"
@@ -163,6 +164,7 @@ Other	-"
         choose "$1" "$2" "$(row_values)" "$table_head"
         [ "$answer" = other ] || return 0
     fi
+    ask_about=$email_about
     ask "$1" "$2" check_git_email
 }
 

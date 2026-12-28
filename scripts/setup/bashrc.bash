@@ -1,4 +1,6 @@
-# <--Febkosq8 .bashrc - start-->
+# fus: .bashrc settings - start
+# Managed by fus: https://github.com/febkosq8/utils-scripts
+# Manual changes between the start and end line will be lost at the next sync run.
 
 # Load time. The clock starts here and stops right before the first prompt, so blocks added later in this file count too.
 if [[ $- == *i* ]]; then
@@ -128,4 +130,4 @@ if [[ $- == *i* ]]; then
   PROMPT_COMMAND="show_load_time; $PROMPT_COMMAND"
 fi
 
-# <--Febkosq8 .bashrc - end-->
+# fus: .bashrc settings - end

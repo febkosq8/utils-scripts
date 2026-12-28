@@ -2,7 +2,7 @@
 # Reads SSH keys and names from GitHub, the web and this machine. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.12.0
+# Version: 1.12.1
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Usage: github_name VALUE. Prints the account name in a name or github.com address, or nothing if it is neither.
@@ -394,8 +394,9 @@ key_table() {
             source[++count] = substr($0, 1, at - 1)
             line[count] = (key_options == "" ? "" : key_options " ") key_type " " key_data
             name[count] = length(key_data) > 20 ? substr(key_data, length(key_data) - 19) : key_data
-            gsub(/[^A-Za-z0-9+\/=]/, "_", name[count])
-            # The same key can also be there with options.
+            # The same key can also be there with options. They are in the name, as the order can be another one in the next table.
+            if (key_options != "") name[count] = name[count] "-" key_options
+            gsub(/[^A-Za-z0-9+\/=-]/, "_", name[count])
             while (name[count] in named) name[count] = name[count] "-"
             named[name[count]] = 1
             sub(/@openssh\.com$/, "", key_type)
@@ -542,7 +543,8 @@ keys_read() {
         return 0
     fi
     # Files made on Windows can start with a byte order mark, and end their lines with a carriage return.
-    LC_ALL=C tr -d '\r' <"$fetch_dir/answer" | LC_ALL=C sed "1s/^$(printf '\357\273\277')//" >"$fetch_dir/lines"
+    # Other control characters go too, as the comment of a key ends up in authorized_keys.
+    LC_ALL=C tr -d '\000-\010\013-\037\177' <"$fetch_dir/answer" | LC_ALL=C sed "1s/^$(printf '\357\273\277')//" >"$fetch_dir/lines"
     if LC_ALL=C grep -Eq 'BEGIN .*PRIVATE KEY|PRIVATE KEY FILE FORMAT|^PuTTY-User-Key-File' "$fetch_dir/lines"; then
         fetch_kind=private
         problem="There is a private key in '$fetch_name'. Nothing from it was used. Others may have read that key, so stop using it, and give the address of the public key."
@@ -558,7 +560,7 @@ keys_read() {
             *) key= ;;
         esac
         case $key in ''|*[!A-Za-z0-9+/=]*) fetch_bad=$((fetch_bad + 1)); continue ;; esac
-        fetch_note="$type $key $comment"
+        fetch_note="$type $key${comment:+ $comment}"
         [ -n "${1-}" ] && [ -n "$comment" ] || comment=$fetch_name
         printf '%s %s %s\n' "$type" "$key" "$comment" >"$fetch_dir/key"
         if ! ssh-keygen -l -f "$fetch_dir/key" >/dev/null 2>&1 </dev/null; then
@@ -587,6 +589,8 @@ ask_keys() {
         # Without a value, this forgets the keys of an answer before this one.
         "$1" ''
         back_mark=$back_done
+        # The keys of one user are no default for another one.
+        ask_about=${user-}
         if [ -n "$keys_default" ]; then ask "$2" "$keys_default" "$3"; else ask "$2. Leave empty for none" '' "$3"; fi
         keys_default=
         [ -n "$answer" ] || return 0
@@ -837,11 +841,13 @@ ask_private_keys() {
     [ "$answer" -eq 1 ] || return 0
     while :; do
         private_keys=
+        back_mark=$back_done
         table_rows 'Key|File|Public key' "$(printf '%s\n' "$keys_offered" | awk -F '\t' '{ print "key" NR "\t" $1 ($3 == "" ? "" : " (" $3 ")") "\t" $2 }')
 file	Another file	-"
         tick "Private SSH keys to copy to '$1', one of each type" '' "$table_body" check_anything "$table_head"
         for key_choice in $answer; do
             if [ "$key_choice" = file ]; then
+                ask_about=$1
                 ask "Private SSH key file. Leave empty for none" '' check_private_key
             else
                 answer=$(printf '%s\n' "$keys_offered" | cut -f 1 | sed -n "${key_choice#key}p")
@@ -849,9 +855,11 @@ file	Another file	-"
             [ -z "$answer" ] || private_keys="$private_keys${private_keys:+
 }$answer"
         done
+        [ -z "$back" ] || return 0
         private_keys_check "$private_keys"
         [ -n "$problem" ] || return 0
         error "$problem"
+        back_done=$back_mark
     done
 }
 

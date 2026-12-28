@@ -163,6 +163,11 @@ check masked "masked, only Enter: it stays off" not called_like "set-ntp"
 answer_script yes base-system.sh '|y'
 check yes "masked, a yes: it is turned on" called_before "systemctl unmask systemd-timesyncd.service" "timedatectl set-ntp true"
 
+test_case "ask: base system, going back changes an answer"
+answer_script back base-system.sh '|$|Europe/London|'
+check back "exit code 0" has_exit_code 0
+check back "the new time zone counts" called_like "set-timezone Europe/London"
+
 test_case "another time program is left alone"
 echo active > "$test_folder/flag.time-program"
 run_script other-program base-system.sh --defaults
@@ -213,6 +218,9 @@ check only-enter "only Enter: no sudo rule" not test -e "$own_rule"
 answer_script yes create-user.sh '|y|' --user me
 check yes "a yes: full sudo, with a password" file_has "$own_rule" "^me ALL=(ALL:ALL) ALL$"
 rm -f "$own_rule"
+answer_script back create-user.sh '|y|$|n' --user me
+check back "going back from the next question, then a no: exit code 0" has_exit_code 0
+check back "going back from the next question, then a no: no sudo rule" not test -e "$own_rule"
 run_script option create-user.sh --user me --defaults --passwordless-sudo
 check option "the option: full sudo" file_has "$own_rule" "NOPASSWD: ALL"
 rm -f "$own_rule"

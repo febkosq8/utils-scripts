@@ -67,6 +67,7 @@ check_step_options() {
     reset_system
     fake_users me
     fake_all_steps
+    fake xfce4-session ':'
     test_case "sync-machine: these scripts know the options they get: $*"
     run_script options sync-machine.sh --defaults --verbose --state-dir "$test_folder/logs" --user me \
         --steps "$(printf '%s\n' "$*" | tr ' ' ,)"
@@ -122,7 +123,7 @@ docker: Not set up
 cloudflared: Not set up
 login-messages: Not set up, Needs an SSH server
 vscode-tunnel: Not set up
-remote-desktop: Not set up, Needs UFW on
+remote-desktop: Not set up, Needs a desktop
 quiet-messages: Not set up
 auto-updates: Not set up
 Ticked: base-system" "$(cat "$runs/bare/output")"
@@ -146,10 +147,10 @@ mkdir -p "$etc_folder/apt/sources.list.d" "$home_folder/.local/bin"
 touch "$etc_folder/sudoers.d/90-me" "$etc_folder/ssh/sshd_config.d/00-harden-ssh.conf" "$etc_folder/fail2ban/jail.d/zz-sshd.local" \
     "$etc_folder/ssh/sshd_config.d/10-login-messages.conf" "$etc_folder/apt/apt.conf.d/52auto-updates" "$home_folder/.local/bin/code"
 echo '# Written by latest-git.sh' > "$etc_folder/apt/sources.list.d/debian-backports.sources"
-echo '# Written by tailscale.sh from here' > "$etc_folder/sysctl.d/99-tailscale.conf"
+echo '# fus: network forwarding for Tailscale' > "$etc_folder/sysctl.d/99-tailscale.conf"
 echo '# Written by cloudflared.sh from here' > "$etc_folder/apt/sources.list.d/cloudflared.list"
 echo '#session optional pam_motd.so' > "$etc_folder/pam.d/sshd"
-printf '# <--Febkosq8 %s - start-->\n' .bashrc node > "$home_folder/.bashrc"
+printf '%s\n' '# <--Febkosq8 .bashrc - start-->' '# fus: node settings - start' > "$home_folder/.bashrc"
 HOME=$home_folder git config --global user.name me
 # As the real one, Git stops in a folder that the user cannot read, such as /root. Here that is every folder but the home folder.
 real_git=$(command -v git)
@@ -161,6 +162,7 @@ printf "ufw %s comment 'fus: %s'\n" 'allow 22/tcp' 'SSH over eth0' 'allow 3389/t
     > "$test_folder/flag.firewall-rules"
 test_case "sync-machine: every step that our scripts set up is found and starts ticked"
 fake_tools
+fake xfce4-session ':'
 find_steps ours
 check ours "the marks of our scripts are found" equals \
 "base-system: Set up, Updates all packages
@@ -198,6 +200,7 @@ echo 'ufw allow 2222/tcp' > "$test_folder/flag.firewall-rules"
 fake apt-config "echo 'APT::Periodic::Unattended-Upgrade \"1\";'"
 fake tailscale ':'
 fake xrdp ':'
+fake xfce4-session ':'
 fake node ':'
 test_case "sync-machine: what was set up by hand is found and starts ticked, but not Node.js from elsewhere"
 find_steps by-hand
@@ -214,6 +217,7 @@ check by-hand "create-user and node have no tick" shows \
 reset_system
 fake_users me
 fake_all_steps
+fake xfce4-session ':'
 mkdir "$test_folder/temporary"
 test_case "sync-machine: --defaults runs the steps in a fixed order, as root or as the user"
 TMPDIR=$test_folder/temporary NVM_DIR=/root/.nvm SUDO_USER=me run_script every-step sync-machine.sh --defaults --verbose \
@@ -279,6 +283,41 @@ check asked "exit code 0" has_exit_code 0
 check asked "the ticked steps run" equals 'base-system latest-git' "$(steps_run asked)"
 check asked "the steps get no --defaults" equals '' "$(options_of asked base-system)"
 
+#@ sync-machine
+# An arrow up from the first row goes to the last one, so the third is on remote-desktop. GNOME 49 is no desktop that xRDP can open.
+reset_system
+fake_users me
+fake_all_steps
+fake gnome-session ':'
+fake gnome-shell 'echo "GNOME Shell 49.1"'
+fake xrdp ':'
+to_remote_desktop=$'\e[A\e[A\e[A'
+without_remote_desktop=${all_steps/ remote-desktop/}
+test_case "sync-machine: remote-desktop cannot be ticked without a desktop"
+answer_script no-desktop sync-machine.sh "a$to_remote_desktop |y"
+check no-desktop "exit code 0" has_exit_code 0
+check no-desktop "the row is off limits and says why" shows '^  > \[-\] remote-desktop  *Set up, not by our script  *Needs a desktop$'
+check no-desktop "Select all and Space leave it out" equals "$without_remote_desktop" "$(steps_run no-desktop)"
+TERM=dumb answer_script numbers sync-machine.sh $'none|15||\x03' --no-state-file
+check numbers "its number does nothing, so nothing is ticked" shows 'ERROR.*Tick at least one step'
+run_script no-questions sync-machine.sh --defaults
+check no-questions "--defaults leaves it out" not called_like '^remote-desktop options'
+run_script given sync-machine.sh --defaults --steps docker,remote-desktop
+check given "--steps: exit code 1" has_exit_code 1
+check given "--steps: the reason of remote-desktop.sh" \
+    shows "ERROR.*'remote-desktop' cannot run here: no desktop was found that xRDP can open\. Install xfce or kde first"
+check given "--steps: no step runs" equals '' "$(steps_run given)"
+
+test_case "sync-machine: remote-desktop can be ticked with a desktop"
+fake xfce4-session ':'
+answer_script with-desktop sync-machine.sh "c$to_remote_desktop |y" --no-state-file
+check with-desktop "exit code 0" has_exit_code 0
+check with-desktop "it runs" equals remote-desktop "$(steps_run with-desktop)"
+
+#@ sync-machine
+reset_system
+fake_users me ubuntu
+fake_all_steps
 test_case "sync-machine: Ctrl-C in a step stops all of it"
 fake_step latest-git "printf '==> Ready: '; read -r reply </dev/tty"
 SUDO_USER=me answer_script stopped sync-machine.sh $'|\x03' --steps base-system,latest-git,docker
@@ -292,12 +331,21 @@ check stopped "the status line was there" screen_drew " Step 2 of 3: Latest-git 
 check stopped "the whole screen scrolls again" whole_screen_scrolls
 
 test_case "sync-machine: no as the last answer changes nothing"
-answer_script refused sync-machine.sh 'n' --steps docker
+# The y inside another word is no answer.
+answer_script refused sync-machine.sh 'maybe|n' --steps docker
 check refused "exit code 1" has_exit_code 1
+check refused "the state file has the answer" state_file_has "Answer to \"Run '1' step now?\": n (default: y)$"
 check refused "the last line says that nothing was changed" shows 'You stopped this .*Nothing was changed\.$'
 check refused "no step runs" equals '' "$(steps_run refused)"
 check refused "the status line was there" screen_drew " Questions \\($time_spent\\) \\| Total $time_spent"
 check refused "the whole screen scrolls again" whole_screen_scrolls
+
+test_case "sync-machine: Ctrl-C at the yes/no question puts the terminal back"
+answer_script stopped-at-question sync-machine.sh $'\x03' --steps docker
+check stopped-at-question "exit code 130" has_exit_code 130
+check stopped-at-question "a line says Ctrl-C" shows 'You stopped this with Ctrl-C .*Nothing was changed\.$'
+check stopped-at-question "the terminal has its old settings" shows "^TTY SAME"
+check stopped-at-question "the whole screen scrolls again" whole_screen_scrolls
 
 #@ sync-machine
 # A list of 35 rows fits on the 40 rows of the terminal with its question, its keys and the status line. One of 36 would need the last row.

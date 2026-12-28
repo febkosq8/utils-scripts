@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.11.0'
+version='1.12.0'
 title='User setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates a sudo user and gives it SSH keys. An existing user is kept and updated.'
@@ -13,7 +13,8 @@ usage='create-user.sh [--user <userName>] [--full-name <fullName>] [--add-user-p
   --add-febkosq8-public-ssh-keys lets Febkosq8 log in as the user, with the SSH keys Febkosq8 owns.
   --only-public-ssh-keys adds only those keys of the other options that are in this file too.'
 
-add_keys_url='https://github.com/febkosq8/utils-scripts/releases/latest/download/add-keys.sh'
+# add-keys.sh reads the same address, and writes it as the source too.
+febkosq8_url='https://github.com/febkosq8/utils-scripts/releases/latest/download/ssh-keys.pub'
 
 # The name in the log lines and of the state file.
 state_script='create-user'
@@ -146,84 +147,145 @@ sudo_allows() {
         END { exit !(wanted == "full" ? full : free) }'
 }
 
-# Usage: own_lines FILE. Puts the lines of FILE that are in no Febkosq8 block, also not in the one of add-keys.sh, into
-# $work_dir/own, and adds the others to $work_dir/in_blocks, with single spaces. When a start or end line is missing or doubled, it is
-# not clear which lines are your own, so it stops.
-own_lines() {
-    : >>"$work_dir/in_blocks"
-    awk -v in_blocks="$work_dir/in_blocks" '
-        /^# <--Febkosq8 .* keys - start-->$/ { name = $2 " " $3; start = 1 }
-        /^# <--Febkosq8 .* keys - end-->$/ { name = $2 " " $3; end = 1 }
-        /^# <-- BEGIN [0-9]+ keys from .* -->$/ { name = "add-keys.sh"; start = 1 }
-        /^# <-- END keys from / { name = "add-keys.sh"; end = 1 }
-        start { if (inside != "") exit bad = 1; inside = name }
-        end { if (inside != name) exit bad = 1; inside = "" }
-        inside == "" && !/^[[:space:]]*#/ { print }
-        inside != "" { $1 = $1; print >> in_blocks }
-        { start = end = 0 }
+# Splits $work_dir/old. The lines that no script added go into $work_dir/above and $work_dir/below, for above and below the block of these
+# scripts. The keys in the block go into $work_dir/old_block, as rows for key_rows: the source, a tab and the line. Fails when a start or
+# end line is missing or doubled, as it is then not clear which lines are your own.
+# It also takes the marks of older versions: a block of add-keys.sh, and one for GitHub and for an address. In the last two, the comment of
+# a key is its source. A key that has no source there was put in by hand, so it counts as your own.
+keys_split() {
+    : >"$work_dir/above"
+    : >"$work_dir/below"
+    LC_ALL=C awk -v febkosq8="$febkosq8_url" -v above="$work_dir/above" -v below="$work_dir/below" "$key_awk"'
+        # Your own lines keep the carriage return of Windows, if they have one.
+        { start = end = ""; own_line = $0; sub(/\r$/, "") }
+        /^# fus: SSH keys - start$/ { start = "fus" }
+        /^# fus: SSH keys - end$/ { end = "fus" }
+        /^# <-- BEGIN [0-9]+ keys from .* -->$/ { start = "add-keys" }
+        /^# <-- END keys from / { end = "add-keys" }
+        /^# <--Febkosq8 .* keys - start-->$/ { start = $3 }
+        /^# <--Febkosq8 .* keys - end-->$/ { end = $3 }
+        start != "" {
+            if (inside != "") exit bad = 1
+            inside = start
+            placed = 1
+            source = start == "add-keys" ? febkosq8 : ""
+            next
+        }
+        end != "" {
+            if (inside != end) exit bad = 1
+            inside = ""
+            next
+        }
+        inside == "" { print own_line > (placed ? below : above); next }
+        inside == "fus" && /^# Source: / { source = substr($0, 11); next }
+        !key_parse($0) { next }
+        { text = $0 }
+        inside != "fus" && inside != "add-keys" {
+            source = key_note
+            if (sub(/^github\.com\//, "https://github.com/", source)) source = source ".keys"
+            if (source !~ /^https:\/\/[^ ]+$/) source = ""
+            else if (key_options == "") text = key_type " " key_data
+        }
+        source == "" { print own_line > below; next }
+        { print source "\t" text }
         END { exit bad || inside != "" }
-    ' "$1" >"$work_dir/own" ||
-        fail "The start and end lines of a Febkosq8 block in '$keys_file' do not match up. Fix them by hand first."
+    ' "$work_dir/old" >"$work_dir/old_block"
 }
 
-# Usage: keys_block TITLE KEYS FILE. Puts KEYS into a marked block in FILE, in place of the one from an earlier run.
-# A key that one of your own lines limits, such as with from=, is left out. Only one that is in a block already, or was at the start,
-# stays next to such a line, as removing it would take a login away. Run drop_doubles after the last block.
-keys_block() {
-    begin="# <--Febkosq8 $1 keys - start-->"
-    end="# <--Febkosq8 $1 keys - end-->"
-    block_keys=$2
-    shift 2
-    rm -f "$work_dir/block.new"
-    own_lines "$1"
-    # With single spaces, for the search below. Your own lines may have tabs.
-    tr -s '\t ' '  ' <"$work_dir/own" >"$work_dir/own_keys"
-    printf '%s\n' "$block_keys" | while read -r type key comment; do
-        # A line that starts with the key has no options, so it has no limits.
-        if ! grep -q "^ *$type $key" "$work_dir/own_keys" "$work_dir/in_blocks" && grep -Fq -e "$type $key" "$work_dir/own_keys"; then continue; fi
-        printf '%s %s %s\n' "$type" "$key" "$comment"
-    done >"$work_dir/block"
-    debug "Keys for the block '$begin': '$(wc -l <"$work_dir/block" | tr -d ' ')' of '$(printf '%s\n' "$block_keys" | wc -l | tr -d ' ')'. The others are on lines of the user with options, such as from=."
-    if grep -Fxq -e "$begin" "$1"; then debug "The block of an earlier run is replaced."; else debug "There is no such block of an earlier run."; fi
-    [ ! -s "$work_dir/block" ] || printf '%s\n%s\n%s\n' "$begin" "$(cat "$work_dir/block")" "$end" >"$work_dir/block.new"
-    awk -v begin="$begin" -v end="$end" -v block="$work_dir/block.new" '
-        function add() { while ((getline line < block) > 0) print line; close(block); added = 1 }
-        $0 == begin { inside = 1; if (!added) add() }
-        !inside { print }
-        $0 == end { inside = 0 }
-        END { if (!added) add() }
-    ' "$1" >"$work_dir/new"
-    mv "$work_dir/new" "$1"
+# Makes $work_dir/new_block from the keys that are in the block now and those of $work_dir/new_keys, which has the same kind of rows. A
+# source in new_keys replaces its own keys, and the others stay. Each key is there once. Your own line keeps it first, then Febkosq8, a web
+# address, GitHub and another user. The keys that this leaves out go into $work_dir/doubles.
+# A line with options, such as from=, always stays, and no other line of that key is added next to it, as that would lift the limit. Those keys
+# go into $work_dir/left_out. Only a line that was there already stays next to it, as removing it would take a login away.
+keys_merge() {
+    : >"$work_dir/doubles"
+    : >"$work_dir/left_out"
+    LC_ALL=C awk -v febkosq8="$febkosq8_url" -v doubles="$work_dir/doubles" -v left_out="$work_dir/left_out" "$key_awk"'
+        function rank(from) {
+            if (from == febkosq8) return 1
+            if (from ~ /^User /) return 4
+            return from ~ /^https:\/\/github\.com\/[^\/]+\.keys$/ ? 3 : 2
+        }
+        function put(row,    line_id, is_new) {
+            line_id = options[row] SUBSEP key[row]
+            is_new = !(line_id in there)
+            if ((line_id in keeper) || (options[row] == "" ? key[row] in own_plain : is_new && ((SUBSEP key[row]) in there))) {
+                if (keeper[line_id] != name[row]) print key[row] > doubles
+            } else if (is_new && (options[row] == "" ? key[row] in limited : key[row] in limited_there)) {
+                print key[row] > left_out
+            } else {
+                keeper[line_id] = name[row]
+                print source[row] "\t" text[row]
+            }
+        }
+        part == "own" {
+            if (!key_parse($0)) next
+            keeper[key_options SUBSEP key_type " " key_data] = "own"
+            there[key_options SUBSEP key_type " " key_data] = 1
+            if (key_options == "") own_plain[key_type " " key_data] = 1
+            else limited[key_type " " key_data] = limited_there[key_type " " key_data] = 1
+            next
+        }
+        {
+            tab = index($0, "\t")
+            source[++count] = substr($0, 1, tab - 1)
+            text[count] = substr($0, tab + 1)
+            # The name of a GitHub account can be written with other capital letters.
+            name[count] = rank(source[count]) == 3 ? tolower(source[count]) : source[count]
+            key_parse(text[count])
+            key[count] = key_type " " key_data
+            options[count] = key_options
+            if (key_options != "") limited[key[count]] = 1
+            if (part == "old") {
+                old_count = count
+                there[key_options SUBSEP key[count]] = 1
+                if (key_options != "") limited_there[key[count]] = 1
+            } else {
+                chosen[name[count]] = 1
+                if (key_options != "") new_limited[key[count]] = 1
+            }
+        }
+        END {
+            for (place = 1; place <= 4; place++) for (at = 1; at <= count; at++) {
+                if (rank(source[at]) != place) continue
+                # The new keys of a source take the place of its first old one.
+                if ((name[at] in chosen) && !placed[name[at]]++)
+                    for (new_at = old_count + 1; new_at <= count; new_at++) if (name[new_at] == name[at]) put(new_at)
+                # A line without options also stays when its source has the key only with options now.
+                if (at <= old_count && (!(name[at] in chosen) || options[at] != "" || (key[at] in new_limited))) put(at)
+            }
+        }
+    ' part=own "$work_dir/above" "$work_dir/below" part=old "$work_dir/old_block" part=new "$work_dir/new_keys" >"$work_dir/new_block"
 }
 
-# Usage: drop_doubles FILE. Leaves each key of the Febkosq8 blocks in FILE once, and adds the ones it takes out to $work_dir/doubles.
-# Your own line keeps a key first, then the block of add-keys.sh, then the web address, then GitHub. A line with options is never taken
-# out, and does not count. A block without keys goes away. The start and end lines must match up, see own_lines.
-drop_doubles() {
-    awk -v doubles="$work_dir/doubles" '
-        FNR == 1 { pass++; rank = 1 }
-        /^# <-- BEGIN [0-9]+ keys from .* -->$/ { rank = 2 }
-        /^# <--Febkosq8 URL keys - start-->$/ { rank = 3 }
-        /^# <--Febkosq8 GitHub keys - start-->$/ { rank = 4 }
-        { key = $1 ~ /^(ssh|ecdsa|sk)-/ ? $1 " " $2 : "" }
-        pass == 1 {
-            if (key != "" && (!(key in keeper) || rank < keeper[key])) keeper[key] = rank
-            if (/^# <-- END keys from / || /^# <--Febkosq8 .* keys - end-->$/) rank = 1
-            next
-        }
-        rank == 1 { print; next }
-        /^# <-- BEGIN / || /^# <--Febkosq8 .* keys - start-->$/ { start_line = $0; lines = ""; count = 0; next }
-        /^# <-- END keys from / || /^# <--Febkosq8 .* keys - end-->$/ {
-            # Only the start line of add-keys.sh has the number of keys.
-            sub(/^# <-- BEGIN [0-9]+/, "# <-- BEGIN " count, start_line)
-            if (count) printf "%s\n%s%s\n", start_line, lines, $0
-            rank = 1
-            next
-        }
-        key != "" && (rank > keeper[key] || (key in kept)) { print key >> doubles; next }
-        { if (key != "") kept[key] = 1; lines = lines $0 "\n"; count++ }
-    ' "$1" "$1" >"$work_dir/new"
-    mv "$work_dir/new" "$1"
+# Usage: keys_print KEYS. Prints the new authorized_keys, from your own lines and $work_dir/new_block, but without KEYS.
+keys_print() {
+    keys_without "$1" <"$work_dir/above"
+    print_rows=$(keys_without "$1" rows <"$work_dir/new_block")
+    if [ -n "$print_rows" ]; then
+        fus_start 'SSH keys'
+        printf '%s\n' "$print_rows" | LC_ALL=C awk '{ tab = index($0, "\t"); print "# Source: " substr($0, 1, tab - 1); print substr($0, tab + 1) }'
+        fus_end 'SSH keys'
+    fi
+    keys_without "$1" <"$work_dir/below"
+}
+
+# Usage: keys_order FILE. SSH uses the first line of a key that fits, such as its from=. So this stops when the lines of a key in FILE do not
+# start with the options that they have in the authorized_keys of now, in the same order. A command= could then no longer limit the key. A key
+# that is not in FILE at all is fine, as the user gets a warning or a question about it. With questions, a line that is not in FILE does not
+# count: the user said yes to that.
+keys_order() {
+    order_line=$(LC_ALL=C awk -v asked="$keys_asked" "$key_awk"'
+        !key_parse($0) { next }
+        { id = key_type " " key_data }
+        seen[part, id, key_options]++ { next }
+        part == "new" { now[id] = now[id] key_options SUBSEP; next }
+        !(id in now) || (asked && !(("new", id, key_options) in seen)) { next }
+        !(id in line) { line[id] = FNR }
+        { before[id] = before[id] key_options SUBSEP }
+        END { for (id in before) if (index(now[id], before[id]) != 1) { print line[id]; exit } }
+    ' part=new "$1" part=old "$work_dir/old")
+    [ -z "$order_line" ] || fail "This run would change the options that count for the SSH key in line '$order_line' of '$keys_file', such as command= or from=. SSH uses the first line of a key that fits, so nothing was changed. Keep only one line with this key, by hand, and run it again."
 }
 
 # state_end calls it when the script ends, also after Ctrl-C at a question.
@@ -244,127 +306,92 @@ keys_now() {
     [ -z "$keys_home" ] || [ ! -f "$keys_file" ] || runuser -u "$user" -- cat "$keys_file" </dev/null >"$1"
 }
 
-# Usage: block_comment TITLE. Prints the comment of the first key in a block of keys_block in $work_dir/old, which says where it is from.
-block_comment() {
-    sed -n "/^# <--Febkosq8 $1 keys - start-->\$/,/^# <--Febkosq8 $1 keys - end-->\$/p" "$work_dir/old" | awk '!/^#/ && NF > 2 { print $3; exit }'
+# Usage: keys_write FILE. Makes FILE the authorized_keys of $user. A link stays, and the file it leads to gets the keys. The user writes it,
+# so it leads nowhere the user cannot write.
+keys_write() {
+    [ ! -L "$keys_file" ] || keys_file=$(runuser -u "$user" -- readlink -f "$keys_file" </dev/null) || fail "'$keys_file' is a link that leads nowhere."
+    user_write "$user" "$keys_file" 600 <"$1" || fail "Could not write '$keys_file' as user '$user'."
 }
 
 # Makes the new authorized_keys of $user in $work_dir/keys, from the file that is there and the chosen sources. Nothing changes yet, so the
 # user can see every key first. That same file is then written, and no list of keys is read again in between.
 keys_plan() {
     keys_now "$work_dir/old" || fail "Could not read '$keys_file' as user '$user'. It must belong to '$user'."
-    for plan_file in in_blocks doubles left_out copied; do : >"$work_dir/$plan_file"; done
-    debug "Lines in '$keys_file' before this: '$(wc -l <"$work_dir/old" | tr -d ' ')'. They all stay, except in a block that is replaced."
-    # The lines that are there stay as they are. This also ends the last line, if it has no end.
-    awk 1 "$work_dir/old" >"$work_dir/keys"
-    own_lines "$work_dir/keys"
-    # This comes before the other blocks, as they leave out what is in the one of add-keys.sh. It gets a copy in a home folder of its own.
+    keys_split || fail "The start and end lines of a block of SSH keys in '$keys_file' do not match up. Fix them by hand first."
+    debug "In '$keys_file' before this: '$(wc -l <"$work_dir/old" | tr -d ' ')' lines, with '$(wc -l <"$work_dir/old_block" | tr -d ' ')' keys that these scripts added."
     if [ "$add_febkosq8_ssh_keys" -eq 1 ]; then
-        run curl -fsSL "$add_keys_url" -o "$work_dir/add-keys.sh" || fail "Could not download add-keys.sh."
-        mkdir -p "$work_dir/home/.ssh"
-        cat "$work_dir/keys" >"$work_dir/home/.ssh/authorized_keys"
-        show_command env HOME="$work_dir/home" sh "$work_dir/add-keys.sh"
-        env HOME="$work_dir/home" sh "$work_dir/add-keys.sh" >"$work_dir/add-keys.log" 2>&1 </dev/null ||
-            fail "Could not add Febkosq8's SSH keys: $(tail -n 1 "$work_dir/add-keys.log" | sed 's/^.*\[add-keys\] //')"
-        while IFS= read -r plan_line; do debug "add-keys.sh: ${plan_line#*"[add-keys] "}"; done <"$work_dir/add-keys.log"
-        cat "$work_dir/home/.ssh/authorized_keys" >"$work_dir/keys"
-        own_lines "$work_dir/keys"
+        problem=
+        keys_fetch_once "$febkosq8_url" "$febkosq8_url" -L --max-redirs 5 --proto-redir '=https'
+        [ -z "$problem" ] || fail "Could not read Febkosq8's SSH keys. $problem"
+        keys_show
+        febkosq8_keys=$fetched_notes
     fi
-    # From the other user come only keys that are not among your own yet, and no key that one of your own lines limits, such as with from=:
-    # a second line would lift that limit.
     if [ -n "$copy_from" ]; then
-        keys_to_copy "$copy_from" >"$work_dir/login_keys"
+        copied_keys=$(keys_to_copy "$copy_from")
+        printf '%s\n' "$copied_keys" >"$work_dir/login_keys"
         no_login=$(grep -v '^[[:space:]]*#' "$(home_of "$copy_from")/.ssh/authorized_keys" | grep -E '(ssh-|ecdsa-|sk-)[^ ]+ +AAAA' | grep -cvxF -f "$work_dir/login_keys") || :
         [ "$no_login" -eq 0 ] ||
             warn "Left out '$no_login' keys of '$copy_from' that only run a command, have an end date or are of the old type ssh-dss."
-        awk -v left_out="$work_dir/left_out" -v doubles="$work_dir/doubles" '
-            {
-                key = ""
-                for (at = 1; at < NF && key == ""; at++)
-                    if ($at ~ /^(ssh|ecdsa|sk)-/ && $(at + 1) ~ /^AAAA/) key = $at " " $(at + 1)
-            }
-            # The loop also counts once after the key, so a key without options in front of it ends at 2.
-            own { seen[$0] = 1; if (key != "" && at > 2) limited[key] = 1; if (key != "" && at == 2) plain[key] = 1; next }
-            !NF || /^[[:space:]]*#/ { next }
-            key in plain { print key >> doubles; next }
-            seen[$0]++ { next }
-            key in limited { print > left_out; next }
-            { if (key != "" && at == 2) plain[key] = 1; print }
-        ' own=1 "$work_dir/own" own=0 "$work_dir/login_keys" >"$work_dir/copied"
-        cat "$work_dir/copied" >>"$work_dir/keys"
-        left_out=$(wc -l <"$work_dir/left_out" | tr -d ' ')
-        debug "Lines after adding the ones of '$copy_from' that were not there yet: '$(wc -l <"$work_dir/keys" | tr -d ' ')'."
-        [ "$left_out" -eq 0 ] ||
-            warn "Left out '$left_out' keys of '$copy_from', because '$user' has them on lines with options, such as from=."
     fi
-    [ -z "$url" ] || keys_block URL "$url_keys" "$work_dir/keys"
-    [ -z "$github" ] || keys_block GitHub "$github_keys" "$work_dir/keys"
+    {
+        [ "$add_febkosq8_ssh_keys" -eq 0 ] || key_rows "$febkosq8_url" "$febkosq8_keys"
+        [ -z "$url" ] || key_rows "$url" "$url_notes"
+        [ -z "$github" ] || key_rows "https://github.com/$github.keys" "$github_notes"
+        [ -z "$copy_from" ] || key_rows "User $copy_from" "$copied_keys"
+    } >"$work_dir/new_keys"
+    keys_merge
+    left_out=$(sort -u "$work_dir/left_out" | wc -l | tr -d ' ')
+    [ "$left_out" -eq 0 ] || warn "Left out '$left_out' SSH keys, because '$user' has them on lines with options, such as from=."
     if [ -n "$only_keys" ]; then
         # The new keys that are not in the list of --only-public-ssh-keys.
-        not_listed=$(keys_without "$only_keys$back_nl$(cat "$work_dir/old")" <"$work_dir/keys")
-        keys_without "$not_listed" <"$work_dir/keys" >"$work_dir/listed"
-        mv "$work_dir/listed" "$work_dir/keys"
-        not_found=$(printf '%s\n' "$only_keys" | keys_without "$(cat "$work_dir/keys")" | grep -c .) || :
-        [ "$not_found" -eq 0 ] || warn "Keys of --only-public-ssh-keys that no chosen source has: '$not_found'. They are not added."
+        not_listed=$(keys_without "$only_keys$back_nl$(cat "$work_dir/old")" rows <"$work_dir/new_block" | cut -f 2-)
+        keys_without "$not_listed" rows <"$work_dir/new_block" >"$work_dir/listed"
+        mv "$work_dir/listed" "$work_dir/new_block"
     fi
-    drop_doubles "$work_dir/keys"
+    keys_print '' >"$work_dir/keys"
+    keys_order "$work_dir/keys"
+    debug "Keys in the block after this: '$(wc -l <"$work_dir/new_block" | tr -d ' ')'. Keys that the chosen sources have: '$(wc -l <"$work_dir/new_keys" | tr -d ' ')'."
+    [ -n "$only_keys" ] || return 0
+    not_found=$(printf '%s\n' "$only_keys" | keys_without "$(cat "$work_dir/keys")" | grep -c .) || :
+    [ "$not_found" -eq 0 ] || warn "Keys of --only-public-ssh-keys that no chosen source has: '$not_found'. They are not added."
 }
 
-# Usage: plan_rows FILE. Prints the keys of FILE, which is $work_dir/old or one made from it, as rows for key_table. The source is the block
-# that a key is in. A key from the web shows the comment that it came with, as the one in the file is only its address.
+# Usage: plan_rows BLOCK. Prints your own keys and those of BLOCK, which is $work_dir/old_block or $work_dir/new_block, as rows for
+# key_table, with a short name for each source.
 plan_rows() {
-    printf '%s\n' "$url_notes" >"$work_dir/url_notes"
-    LC_ALL=C awk -v notes="$work_dir/url_notes" -v copied="$work_dir/copied" -v copied_from="User $copy_from" "$key_awk"'
-        BEGIN {
-            while ((getline line < notes) > 0) if (key_parse(line)) web_note[key_type, key_data] = key_note
-            while ((getline line < copied) > 0) is_copied[line] = 1
-            source = "In file"
-        }
-        /^# <-- BEGIN [0-9]+ keys from .* -->$/ { source = "Febkosq8" }
-        /^# <--Febkosq8 URL keys - start-->$/ { source = "Web address" }
-        /^# <--Febkosq8 GitHub keys - start-->$/ { source = "GitHub" }
-        /^# <-- END keys from / || /^# <--Febkosq8 .* keys - end-->$/ { source = "In file" }
-        !key_parse($0) { next }
+    {
+        key_rows 'In file' "$(cat "$work_dir/above")"
+        cat "$1"
+        key_rows 'In file' "$(cat "$work_dir/below")"
+    } | LC_ALL=C awk -v febkosq8="$febkosq8_url" "$key_awk"'
         {
-            row_source = source
-            if (source == "In file" && ($0 in is_copied)) row_source = copied_from
-            if (source == "Web address") {
-                if (key_note ~ /^https:\/\//) {
-                    row_source = substr(key_note, 9)
-                    sub(/[\/?#].*/, "", row_source)
-                }
-                key_note = web_note[key_type, key_data]
-            }
-            if (source == "GitHub") key_note = ""
-            print row_source "\t" (key_options == "" ? "" : key_options " ") key_type " " key_data " " key_note
-        }' "$1"
+            tab = index($0, "\t")
+            if (!key_parse(substr($0, tab + 1))) next
+            source = substr($0, 1, tab - 1)
+            if (source == febkosq8) source = "Febkosq8"
+            else if (source ~ /^https:\/\/github\.com\/[^\/]+\.keys$/) source = "GitHub"
+            else if (sub(/^https:\/\//, "", source)) sub(/[\/?#].*/, "", source)
+            print source substr($0, tab)
+        }'
 }
 
-# Usage: keys_same FILE. Checks if FILE has the same keys as $work_dir/old, each one as often. The order and the comments do not count.
-keys_same() {
-    for same_file in "$work_dir/old" "$1"; do
-        LC_ALL=C awk "$key_awk"'key_parse($0) { print key_options, key_type, key_data }' "$same_file" | LC_ALL=C sort >"$same_file.sorted"
-    done
-    cmp -s "$work_dir/old.sorted" "$1.sorted"
+# Shows the keys that would go, from key_table.
+lost_show() {
+    log "SSH keys that '$user' has now and loses:"
+    key_table_show
+    [ -n "$(key_lines "$work_dir/ticked" "$keys_home/.ssh/authorized_keys2")" ] ||
+        warn "No SSH key would be left that can log in as '$user', so '$user' may be locked out."
 }
 
 # Lets the user tick the keys of keys_plan, and puts the result into $work_dir/keys. A key that is there now, or is from a source that is new
 # in this run, starts ticked. When keys that are there now would go, it asks once more.
 keys_choose() {
-    plan_rows "$work_dir/keys" >"$work_dir/rows"
-    plan_rows "$work_dir/old" >"$work_dir/old_rows"
-    # The sources that the file had already, by their names in the table.
-    rows_there=
-    for there_source in $sources_there; do
-        case $there_source in
-            febkosq8) rows_there="$rows_there Febkosq8" ;;
-            github) [ "$github" != "$github_there" ] || rows_there="$rows_there GitHub" ;;
-            url) [ "$url" != "$url_there" ] || { url_host=${url#https://}; rows_there="$rows_there ${url_host%%[/?#]*}"; } ;;
-        esac
-    done
-    # Such a key can be one that the user left out last time. $keys_seen has the keys of an earlier table in this run.
-    left_rows=$(keys_without "$keys_seen$back_nl$(cat "$work_dir/old")" rows <"$work_dir/rows" |
-        awk -F '\t' -v there="$rows_there " 'index(there, " " $1 " ")')
+    plan_rows "$work_dir/new_block" >"$work_dir/rows"
+    plan_rows "$work_dir/old_block" >"$work_dir/old_rows"
+    # New keys of a source that the file had already. Such a key can be one that the user left out last time. $keys_seen has the keys of an
+    # earlier table in this run.
+    left_rows=$(awk -F '\t' 'FNR == NR { there[tolower($1)] = 1; next } tolower($1) in there' "$work_dir/old_block" "$work_dir/new_block" |
+        keys_without "$keys_seen$back_nl$(cat "$work_dir/old")" rows)
     key_table "$left_rows"
     [ "$key_table_count" -eq 0 ] ||
         log "SSH keys that start without a tick: '$key_table_count'. Their source was in the file already, but they were not. You left them out before, or they are new there."
@@ -378,29 +405,31 @@ keys_choose() {
     keys_seen=$keys_seen$back_nl$(cut -f 2- "$work_dir/rows")
     while :; do
         key_tick "SSH keys that can log in as '$user'" "$(cat "$work_dir/rows")" "$keys_off" check_anything
+        [ -z "$back" ] || return 0
         keys_off=$key_off
-        keys_without "$keys_off" <"$work_dir/keys" >"$work_dir/ticked"
+        keys_print "$keys_off" >"$work_dir/ticked"
         # A key that its source no longer has becomes a line of its own.
-        keys_without "$keys_off$back_nl$(cat "$work_dir/keys")" <"$work_dir/old" | LC_ALL=C awk "$key_awk"'key_parse($0) && !seen[key_options, key_type, key_data]++' >>"$work_dir/ticked"
-        drop_doubles "$work_dir/ticked"
+        keys_without "$keys_off$back_nl$(cat "$work_dir/keys")" rows <"$work_dir/old_block" | cut -f 2- |
+            LC_ALL=C awk "$key_awk"'key_parse($0) && !seen[key_options, key_type, key_data]++' >>"$work_dir/ticked"
         lost_rows=$(keys_without "$(cat "$work_dir/ticked")" rows <"$work_dir/old_rows")
         [ -n "$lost_rows" ] || break
         key_table "$lost_rows"
-        log "SSH keys that '$user' has now and loses:"
-        key_table_show
-        [ -n "$(key_lines "$work_dir/ticked" "$keys_home/.ssh/authorized_keys2")" ] ||
-            warn "No SSH key would be left that can log in as '$user', so '$user' may be locked out."
-        ask_show=key_table_show
+        lost_show
+        ask_show=lost_show
+        # An earlier yes only counts for the same keys.
+        ask_about=$(printf '%s\n' "$lost_rows" | cut -f 2- | tr '\t\n' '  ')
         if [ "$key_table_count" -eq 1 ]; then
             ask_yes "Remove this SSH key of '$user'? It can then no longer log in" n
         else
             ask_yes "Remove these '$key_table_count' SSH keys of '$user'? They can then no longer log in" n
         fi
+        [ -z "$back" ] || return 0
         [ "$answer" -eq 0 ] || break
         log "These SSH keys have their tick again."
         keys_off=$(printf '%s\n' "$keys_off" | keys_without "$(printf '%s\n' "$lost_rows" | cut -f 2-)")
     done
-    if keys_same "$work_dir/ticked"; then
+    keys_order "$work_dir/ticked"
+    if fus_same "$work_dir/old" "$work_dir/ticked"; then
         copy_from='' github='' url='' add_febkosq8_ssh_keys=0
         log "The SSH keys of '$user' stay as they are."
     else
@@ -411,15 +440,14 @@ keys_choose() {
 # Shows the keys of keys_plan, with a warning for those that leave the file. When the user chose a source in a question, keys_choose does that.
 keys_confirm() {
     [ "$keys_asked" -eq 0 ] || { keys_choose; return 0; }
-    # The end line of add-keys.sh has the time of the last run.
-    if [ "$(awk '!/^# <-- END keys from /' "$work_dir/old")" = "$(awk '!/^# <-- END keys from /' "$work_dir/keys")" ]; then
+    if fus_same "$work_dir/old" "$work_dir/keys"; then
         log "User '$user' has all these SSH keys already, so the list stays the same."
         return 0
     fi
     doubles=$(sort -u "$work_dir/doubles" | wc -l | tr -d ' ')
     [ "$doubles" -eq 0 ] || log "Left out '$doubles' SSH keys that are in the file already, so each key is there once."
-    plan_rows "$work_dir/keys" >"$work_dir/rows"
-    plan_rows "$work_dir/old" >"$work_dir/old_rows"
+    plan_rows "$work_dir/new_block" >"$work_dir/rows"
+    plan_rows "$work_dir/old_block" >"$work_dir/old_rows"
     # A source that was not chosen now can still have such a key, and nothing in the file shows that.
     gone_rows=$(keys_without "$(cat "$work_dir/keys")" rows <"$work_dir/old_rows")
     if [ -n "$gone_rows" ]; then
@@ -503,6 +531,164 @@ key_private() {
     runuser -u "$user" -- env HOME="$user_home" sh -c 'cd "$HOME/.ssh" || exit 1
 [ ! -L "$1" ] || exit 0
 case $(ls -ld "$1") in -???------*) ;; *) chmod 600 "$1" && echo changed ;; esac' sh "$1" </dev/null
+}
+
+# Asks for all that no option gave, and plans the new authorized_keys in $work_dir. The user is not changed yet.
+questions() {
+    if [ -z "$user" ]; then
+        there=$(login_users)
+        ! can_ask || log "Login users on this machine: $(printf '%s\n' "${there:-$none_text}" | paste -sd ' ' -)"
+        if [ -n "${SUDO_USER:-}" ] && printf '%s\n' "$there" | grep -Fxq -e "$SUDO_USER"; then
+            default_user=$SUDO_USER
+            debug "Default user: '$default_user', who called sudo."
+        elif [ "$(printf '%s\n' "$there" | wc -l)" -eq 1 ]; then
+            default_user=$there
+            debug "Default user: $(quoted "$default_user"), the only login user."
+        else
+            default_user=
+            debug "There is no default user, as nobody called sudo and there is more than one login user."
+        fi
+        ask "User to create or update" "$default_user" check_new_user
+        user=$answer
+        can_ask || log "User to update: '$user'."
+    else
+        from_flag "User to create or update" --user "$user"
+    fi
+
+    # A source that is in the file already starts ticked, and its account or address is the default. Without questions nothing is added by
+    # itself.
+    keys_asked=0 sources_there='' github_there='' url_there='' keys_off='' keys_seen=''
+    if can_ask; then
+        keys_now "$work_dir/old" 2>/dev/null || debug "Could not read '$keys_file' as user '$user', so no source starts ticked."
+        keys_split || { : >"$work_dir/old_block"; debug "The start and end lines in '$keys_file' do not match up, so no source starts ticked."; }
+        cut -f 1 "$work_dir/old_block" | awk '/^https:/ && !seen[$0]++' >"$work_dir/sources"
+        while IFS= read -r there_source; do
+            there_name=$(printf '%s\n' "$there_source" | sed -n 's#^https://github\.com/\([^/]*\)\.keys$#\1#p')
+            if [ "$there_source" = "$febkosq8_url" ]; then
+                sources_there="$sources_there febkosq8"
+            elif [ -n "$there_name" ]; then
+                github_there=${github_there:-$(github_name "$there_name")}
+            elif [ -z "$url_there" ]; then
+                find_problem check_url "$there_source"
+                [ -n "$problem" ] || url_there=$there_source
+            fi
+        done <"$work_dir/sources"
+        [ -z "$github_there" ] || sources_there="$sources_there github"
+        [ -z "$url_there" ] || sources_there="$sources_there url"
+        debug "In the SSH keys of '$user' now: sources $(quoted "${sources_there# }"), GitHub account $(quoted "$github_there"), address $(quoted "$url_there")."
+    fi
+
+    if [ -n "$github" ]; then
+        from_flag "GitHub account" --github-user "$github"
+    elif [ "$add_github" -eq 1 ]; then
+        keys_asked=1
+        ask_github_keys "$github_there"
+        [ -z "$back" ] || return 0
+    fi
+
+    # Where the user's SSH keys come from, without what an option already set.
+    if can_ask && printf '%s\n' "$users_with_keys" | grep -Fxq -e "$user"; then
+        log "User '$user' has SSH keys already. They stay, and what you choose is added."
+    fi
+    # Copying from the user itself would do nothing. With one other user, the row says who that is, as that is not asked then.
+    with_keys=$(printf '%s\n' "$users_with_keys" | grep -vxF -e "$user" |
+        while read -r name; do [ -z "$(keys_to_copy "$name")" ] || printf '%s\n' "$name"; done) || :
+    copy_only=$(only_one "$with_keys")
+    sources=
+    tab=$(printf '\t')
+    if [ -n "$copy_from" ]; then
+        from_flag "Copy the SSH keys of" --add-user-public-ssh-keys "$copy_from"
+    elif [ -n "$with_keys" ]; then
+        sources="user${tab}Lets in whoever logs in as $(if [ -n "$copy_only" ]; then echo "'$copy_only'"; else echo 'another user of this system'; fi)
+"
+    fi
+    if [ "$add_github" -eq 1 ]; then
+        from_flag "Add the SSH keys of the GitHub account" --add-github-user-public-ssh-keys yes
+    else
+        sources="${sources}github${tab}All keys of a GitHub profile. Handy if it is yours
+"
+    fi
+    if [ -n "$url" ]; then
+        from_flag "SSH keys from a web page" --add-url-public-ssh-keys "$url"
+    else
+        sources="${sources}url${tab}Keys from a web page. Its owner decides who gets in
+"
+    fi
+    if [ -n "$add_febkosq8_ssh_keys" ]; then
+        from_flag "Let Febkosq8 log in" --add-febkosq8-public-ssh-keys yes
+    else
+        sources="${sources}febkosq8${tab}Lets Febkosq8 log in. Only for Febkosq8's own servers
+"
+    fi
+    add_febkosq8_ssh_keys=${add_febkosq8_ssh_keys:-0}
+    if [ -n "$sources" ]; then
+        table_rows 'Source|What it adds' "${sources%?}"
+        tick "Public SSH keys that can log in as '$user'" "${sources_there# }" "$table_body" check_anything "$table_head"
+        [ -z "$answer" ] || keys_asked=1
+        for source in $answer; do
+            case $source in
+                user)
+                    table_rows 'User|ID|Home' "$(printf '%s\n' "$with_keys" | user_rows)"
+                    ask_about=$user
+                    choose "Copy the SSH keys of" "$copy_only" "$table_body" "$table_head"
+                    copy_from=$answer ;;
+                github) ask_github_keys "$github_there" ;;
+                url) ask_keys url_fetch "The https address of the keys. Whoever controls it decides who can log in" check_url "$url_there" ;;
+                febkosq8) add_febkosq8_ssh_keys=1 ;;
+            esac
+            [ -z "$back" ] || return 0
+        done
+        [ -z "$back" ] || return 0
+    fi
+    if keys_chosen; then
+        keys_plan
+        keys_confirm
+        [ -z "$back" ] || return 0
+    fi
+    if [ -n "$private_keys" ]; then
+        from_flag "Private SSH keys to copy" --add-private-ssh-key "$(printf '%s\n' "$private_keys" | paste -sd ' ' -)"
+    else
+        # A new user has no folder yet, and then this path is of no key.
+        ask_private_keys "$user" "$(home_of "$user")/.ssh"
+        [ -z "$back" ] || return 0
+    fi
+    passwordless_now=0
+    ! sudo_is_free "$user" || passwordless_now=1
+    debug "By 'sudo -l -U $user', '$user' can use sudo for everything without a password now: '$passwordless_now'."
+    # Full sudo is a new power for a user who is there and lacks it, so that takes a yes or --passwordless-sudo. In a new container of
+    # ubuntu-container.sh, which sets FEBKOSQ8_STEP, the user of the template gets it too.
+    give_sudo=1
+    if ! id "$user" >/dev/null 2>&1; then
+        debug "User '$user' is new, so it gets full sudo."
+    elif sudo_is_full "$user"; then
+        debug "User '$user' has full sudo already."
+    elif [ "$passwordless" = 1 ] || [ "${FEBKOSQ8_STEP:-}" = 1 ]; then
+        debug "User '$user' lacks full sudo now, and gets it because of $(if [ "$passwordless" = 1 ]; then echo --passwordless-sudo; else echo 'the setup of a new container'; fi)."
+    else
+        ask_yes "User '$user' cannot use sudo for everything now. Let '$user' run every command as root with sudo?" n
+        [ -z "$back" ] || return 0
+        give_sudo=$answer
+        [ "$give_sudo" -eq 1 ] || log "What '$user' can do with sudo stays as it is."
+    fi
+    if [ "$give_sudo" -eq 0 ]; then
+        passwordless=$passwordless_now
+    elif [ "$passwordless" = 1 ]; then
+        from_flag "Sudo without a password" --passwordless-sudo yes
+    elif [ "$passwordless" = 0 ]; then
+        from_flag "Sudo without a password" --no-passwordless-sudo no
+    elif [ "$passwordless_now" -eq 0 ]; then
+        ask_yes "Let '$user' use sudo without a password?" n
+        passwordless=$answer
+    else
+        # A user without a password could not use sudo any more, so only a clear no takes the rule away.
+        if can_ask; then
+            log "User '$user' can use sudo without a password now. With no, sudo asks for it again."
+        else
+            log "User '$user' can use sudo without a password now, and that stays. The option --no-passwordless-sudo takes it away."
+        fi
+        ask_yes "Let '$user' use sudo without a password?" y
+        passwordless=$answer
+    fi
 }
 
 main() {
@@ -591,151 +777,13 @@ main() {
         [ -z "$problem" ] || fail "$problem"
     fi
 
-    if [ -z "$user" ]; then
-        there=$(login_users)
-        ! can_ask || log "Login users on this machine: $(printf '%s\n' "${there:-$none_text}" | paste -sd ' ' -)"
-        if [ -n "${SUDO_USER:-}" ] && printf '%s\n' "$there" | grep -Fxq -e "$SUDO_USER"; then
-            default_user=$SUDO_USER
-            debug "Default user: '$default_user', who called sudo."
-        elif [ "$(printf '%s\n' "$there" | wc -l)" -eq 1 ]; then
-            default_user=$there
-            debug "Default user: $(quoted "$default_user"), the only login user."
-        else
-            default_user=
-            debug "There is no default user, as nobody called sudo and there is more than one login user."
-        fi
-        ask "User to create or update" "$default_user" check_new_user
-        user=$answer
-        can_ask || log "User to update: '$user'."
-    else
-        from_flag "User to create or update" --user "$user"
-    fi
-
     work_dir=$(mktemp -d)
     state_hook=work_end
-    # A source that is in the file already starts ticked, and its account or address is the default. Without questions nothing is added by
-    # itself.
-    keys_asked=0 sources_there='' github_there='' url_there='' keys_off='' keys_seen=''
-    if can_ask; then
-        keys_now "$work_dir/old" 2>/dev/null || debug "Could not read '$keys_file' as user '$user', so no source starts ticked."
-        github_there=$(github_name "$(block_comment GitHub | sed -n 's#^github\.com/##p')")
-        url_there=$(block_comment URL)
-        find_problem check_url "$url_there"
-        [ -z "$problem" ] || url_there=
-        ! grep -q '^# <--Febkosq8 GitHub keys - start-->$' "$work_dir/old" || sources_there="$sources_there github"
-        ! grep -q '^# <--Febkosq8 URL keys - start-->$' "$work_dir/old" || sources_there="$sources_there url"
-        ! grep -Eq '^# <-- BEGIN [0-9]+ keys from .* -->$' "$work_dir/old" || sources_there="$sources_there febkosq8"
-        debug "In the SSH keys of '$user' now: sources $(quoted "${sources_there# }"), GitHub account $(quoted "$github_there"), address $(quoted "$url_there")."
-    fi
+    users_with_keys=$(key_users)
+    debug "Users on this machine who have public SSH keys: $(quoted "$users_with_keys")."
+    back_run questions 'user copy_from github github_keys github_notes url url_keys url_notes add_febkosq8_ssh_keys private_keys passwordless'
 
-    if [ -n "$github" ]; then
-        from_flag "GitHub account" --github-user "$github"
-    elif [ "$add_github" -eq 1 ]; then
-        keys_asked=1
-        ask_github_keys "$github_there"
-    fi
-
-    # Where the user's SSH keys come from, without what an option already set.
-    with_keys=$(key_users)
-    debug "Users on this machine who have public SSH keys: $(quoted "$with_keys")."
-    if can_ask && printf '%s\n' "$with_keys" | grep -Fxq -e "$user"; then
-        log "User '$user' has SSH keys already. They stay, and what you choose is added."
-    fi
-    # Copying from the user itself would do nothing. With one other user, the row says who that is, as that is not asked then.
-    with_keys=$(printf '%s\n' "$with_keys" | grep -vxF -e "$user" |
-        while read -r name; do [ -z "$(keys_to_copy "$name")" ] || printf '%s\n' "$name"; done) || :
-    copy_only=$(only_one "$with_keys")
-    sources=
-    tab=$(printf '\t')
-    if [ -n "$copy_from" ]; then
-        from_flag "Copy the SSH keys of" --add-user-public-ssh-keys "$copy_from"
-    elif [ -n "$with_keys" ]; then
-        sources="user${tab}Lets in whoever logs in as $(if [ -n "$copy_only" ]; then echo "'$copy_only'"; else echo 'another user of this system'; fi)
-"
-    fi
-    if [ "$add_github" -eq 1 ]; then
-        from_flag "Add the SSH keys of the GitHub account" --add-github-user-public-ssh-keys yes
-    else
-        sources="${sources}github${tab}All keys of a GitHub profile. Handy if it is yours
-"
-    fi
-    if [ -n "$url" ]; then
-        from_flag "SSH keys from a web page" --add-url-public-ssh-keys "$url"
-    else
-        sources="${sources}url${tab}Keys from a web page. Its owner decides who gets in
-"
-    fi
-    if [ -n "$add_febkosq8_ssh_keys" ]; then
-        from_flag "Let Febkosq8 log in" --add-febkosq8-public-ssh-keys yes
-    else
-        sources="${sources}febkosq8${tab}Lets Febkosq8 log in. Only for Febkosq8's own servers
-"
-    fi
-    add_febkosq8_ssh_keys=${add_febkosq8_ssh_keys:-0}
-    if [ -n "$sources" ]; then
-        table_rows 'Source|What it adds' "${sources%?}"
-        tick "Public SSH keys that can log in as '$user'" "${sources_there# }" "$table_body" check_anything "$table_head"
-        [ -z "$answer" ] || keys_asked=1
-        for source in $answer; do
-            case $source in
-                user)
-                    table_rows 'User|ID|Home' "$(printf '%s\n' "$with_keys" | user_rows)"
-                    choose "Copy the SSH keys of" "$copy_only" "$table_body" "$table_head"
-                    copy_from=$answer ;;
-                github) ask_github_keys "$github_there" ;;
-                url) ask_keys url_fetch "The https address of the keys. Whoever controls it decides who can log in" check_url "$url_there" ;;
-                febkosq8) add_febkosq8_ssh_keys=1 ;;
-            esac
-        done
-    fi
-    if keys_chosen; then
-        keys_plan
-        keys_confirm
-    fi
-    if [ -n "$private_keys" ]; then
-        from_flag "Private SSH keys to copy" --add-private-ssh-key "$(printf '%s\n' "$private_keys" | paste -sd ' ' -)"
-    else
-        # A new user has no folder yet, and then this path is of no key.
-        ask_private_keys "$user" "$(home_of "$user")/.ssh"
-    fi
-    passwordless_now=0
-    ! sudo_is_free "$user" || passwordless_now=1
-    debug "By 'sudo -l -U $user', '$user' can use sudo for everything without a password now: '$passwordless_now'."
-    # Full sudo is a new power for a user who is there and lacks it, so that takes a yes or --passwordless-sudo. In a new container of
-    # ubuntu-container.sh, which sets FEBKOSQ8_STEP, the user of the template gets it too.
-    give_sudo=1
-    if ! id "$user" >/dev/null 2>&1; then
-        debug "User '$user' is new, so it gets full sudo."
-    elif sudo_is_full "$user"; then
-        debug "User '$user' has full sudo already."
-    elif [ "$passwordless" = 1 ] || [ "${FEBKOSQ8_STEP:-}" = 1 ]; then
-        debug "User '$user' lacks full sudo now, and gets it because of $(if [ "$passwordless" = 1 ]; then echo --passwordless-sudo; else echo 'the setup of a new container'; fi)."
-    else
-        ask_yes "User '$user' cannot use sudo for everything now. Let '$user' run every command as root with sudo?" n
-        give_sudo=$answer
-        [ "$give_sudo" -eq 1 ] || log "What '$user' can do with sudo stays as it is."
-    fi
-    if [ "$give_sudo" -eq 0 ]; then
-        passwordless=$passwordless_now
-    elif [ "$passwordless" = 1 ]; then
-        from_flag "Sudo without a password" --passwordless-sudo yes
-    elif [ "$passwordless" = 0 ]; then
-        from_flag "Sudo without a password" --no-passwordless-sudo no
-    elif [ "$passwordless_now" -eq 0 ]; then
-        ask_yes "Let '$user' use sudo without a password?" n
-        passwordless=$answer
-    else
-        # A user without a password could not use sudo any more, so only a clear no takes the rule away.
-        if can_ask; then
-            log "User '$user' can use sudo without a password now. With no, sudo asks for it again."
-        else
-            log "User '$user' can use sudo without a password now, and that stays. The option --no-passwordless-sudo takes it away."
-        fi
-        ask_yes "Let '$user' use sudo without a password?" y
-        passwordless=$answer
-    fi
-
-    debug "User: $user. Copy keys from: ${copy_from:-$none_text}. GitHub: ${github:-$none_text}. Address: ${url:-$none_text}. Febkosq8's keys: $add_febkosq8_ssh_keys. Private keys: $(printf '%s\n' "${private_keys:-$none_text}" | paste -sd ' ' -). Full sudo: $give_sudo. Passwordless sudo: $passwordless."
+    debug "User:$user. Copy keys from: ${copy_from:-$none_text}. GitHub: ${github:-$none_text}. Address: ${url:-$none_text}. Febkosq8's keys: $add_febkosq8_ssh_keys. Private keys: $(printf '%s\n' "${private_keys:-$none_text}" | paste -sd ' ' -). Full sudo: $give_sudo. Passwordless sudo: $passwordless."
 
     mkdir "$work_dir/private"
     private_keys_read "$private_keys" "$work_dir/private"
@@ -779,7 +827,7 @@ main() {
     # The other questions and the new user came after the plan. So the file can be another one by now, and then the user sees the keys again.
     if keys_chosen; then
         keys_now "$work_dir/now" || fail "Could not read '$keys_file' as user '$user'. It must belong to '$user'."
-        if ! cmp -s "$work_dir/now" "$work_dir/old"; then
+        if ! fus_same "$work_dir/now" "$work_dir/old"; then
             warn "The SSH keys of '$user' changed in the meantime, so the list is made again."
             keys_plan
             keys_confirm
@@ -789,9 +837,7 @@ main() {
         # shellcheck disable=SC2016 # The user's shell expands these.
         run runuser -u "$user" -- sh -c 'umask 077; mkdir -p "$1" && chmod 700 "$1"' sh "$user_home/.ssh" </dev/null ||
             fail "Could not set up '$user_home/.ssh' as user '$user'. It must belong to '$user'."
-        # A link stays, and the file it leads to gets the keys. The user writes it, so it leads nowhere the user cannot write.
-        [ ! -L "$keys_file" ] || keys_file=$(runuser -u "$user" -- readlink -f "$keys_file" </dev/null) || fail "'$keys_file' is a link that leads nowhere."
-        user_write "$user" "$keys_file" 600 <"$work_dir/keys" || fail "Could not write '$keys_file' as user '$user'."
+        keys_write "$work_dir/keys"
         if [ "$keys_asked" -eq 1 ]; then
             success "The SSH keys that you ticked for '$user' are in place."
         else
@@ -801,14 +847,24 @@ main() {
             [ -z "$url" ] || success "SSH keys from '$url' are in place."
         fi
     else
-        debug "No new public SSH keys were chosen, so this step does not change authorized_keys."
+        debug "No new public SSH keys were chosen, so only the time of the last sync changes in authorized_keys."
+        if keys_now "$work_dir/now"; then
+            fus_stamp <"$work_dir/now" >"$work_dir/keys"
+            cmp -s "$work_dir/now" "$work_dir/keys" || keys_write "$work_dir/keys"
+        fi
     fi
 
     for key_part in "$work_dir"/private/id_*; do
         [ ! -d "$key_part" ] || private_key_write "$key_part"
     done
 
-    [ "$give_sudo" -eq 0 ] || give_full_sudo
+    sudo_file=/etc/sudoers.d/90-$user
+    if [ "$give_sudo" -eq 1 ]; then
+        give_full_sudo
+    elif [ -f "$sudo_file" ]; then
+        fus_stamp <"$sudo_file" >"$work_dir/sudoers"
+        cmp -s "$sudo_file" "$work_dir/sudoers" || sudo_write
+    fi
 
     if [ -z "$(login_key_lines "$user")" ]; then
         warn "User '$user' has no SSH key that opens a login yet. Add one before you run harden-ssh.sh."
@@ -823,19 +879,23 @@ main() {
     "$warn_login" "Log in as '$user' from a new terminal before you remove any other user."
 }
 
+# Puts $work_dir/sudoers in place, after a check.
+sudo_write() {
+    show_read visudo -cf "$work_dir/sudoers"
+    visudo -cf "$work_dir/sudoers" >/dev/null || fail "The sudo rule is not valid. Nothing was changed for sudo."
+    run install -m 440 -o root -g root "$work_dir/sudoers" "$sudo_file"
+}
+
 # Writes the sudo rule of $user, and sees to a password when sudo asks for one.
 give_full_sudo() {
     # The admin group has a different name on each Linux system, so give the user a rule of their own.
     sudo_tag=
     [ "$passwordless" -eq 0 ] || sudo_tag='NOPASSWD: '
     cat > "$work_dir/sudoers" <<EOF
-# Written by create-user.sh from $repo
-# Running it again for this user replaces this file.
+$(fus_header "sudo rule for $user")
 $user ALL=(ALL:ALL) ${sudo_tag}ALL
 EOF
-    show_read visudo -cf "$work_dir/sudoers"
-    visudo -cf "$work_dir/sudoers" >/dev/null || fail "The sudo rule is not valid. Nothing was changed for sudo."
-    run install -m 440 -o root -g root "$work_dir/sudoers" "/etc/sudoers.d/90-$user"
+    sudo_write
 
     # Sudo reads the files by name, and the last rule wins. So one in 90-cloud-init-users wins from 90-admin, but not from 90-ubuntu.
     if [ "$passwordless" -eq 1 ] && sudo_is_free "$user"; then

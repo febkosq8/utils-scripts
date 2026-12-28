@@ -21,6 +21,7 @@
       "notes": [
         "If you are connected over SSH, run it in tmux or on the console.",
         "A step that fails does not stop the others.",
+        "The step remote-desktop needs a desktop that xRDP can open: xfce, kde, or GNOME up to version 48.",
         "It does not run on a Proxmox host. Run it inside each container or VM."
       ],
       "options": [
@@ -323,7 +324,7 @@
           "description": "Also accept the public SSH keys in a text file on the web, one per line. The address must start with https:// and open without a sign-in.",
           "default": "none",
           "example": "https://example.com/keys.pub",
-          "warning": "Whoever controls the address when the script runs decides who can log in. The log keeps the address, so do not use one with a secret in it.",
+          "warning": "Whoever controls the address when the script runs decides who can log in. The log and the file with the keys keep the address, so do not use one with a secret in it.",
           "checks": [
             {
               "pattern": "^\\S+$",
@@ -352,7 +353,7 @@
           "type": "boolean",
           "group": "Setup",
           "section": "SSH keys",
-          "description": "Also accept Febkosq8's own public SSH keys, using the SSH key setup.",
+          "description": "Also accept Febkosq8's own public SSH keys, the same ones as the SSH key setup.",
           "default": false,
           "warning": "Febkosq8 can then log in as this user."
         },
@@ -624,7 +625,7 @@
       "notes": [
         "Shared networks and exit nodes also need your approval in the Tailscale admin console.",
         "A sign-in ends after 180 days by default. For a server, disable key expiry in the admin console.",
-        "Settings from an earlier run stay on when you leave the option out. On a device that is signed in already, Tailscale DNS and automatic updates stay off if you turned them off.",
+        "Settings from an earlier run stay on when you leave the option out. When the script asks, they start ticked. What you untick is turned off. On a device that is signed in already, Tailscale DNS and automatic updates stay off if you turned them off.",
         "A Proxmox container needs /dev/net/tun first: Resources > Add > Device Passthrough, then enter /dev/net/tun."
       ],
       "options": [

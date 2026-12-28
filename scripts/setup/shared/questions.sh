@@ -2,7 +2,7 @@
 # Questions, lists to choose from, the status line, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.14.0
+# Version: 1.15.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
@@ -142,7 +142,8 @@ find_problem() {
 
 # Usage: busy_start TEXT. Shows a spinner with TEXT on the terminal when the work until busy_stop takes longer than about 0.3
 # seconds. The work stays in this shell. It must print nothing and read nothing from the terminal, so never use it around a
-# password. Nothing shows in a run without questions, or while kept answers are given again.
+# password. Nothing shows in a run without questions. While kept answers are given again, back_run has a spinner for all of it, which
+# this and busy_stop leave alone.
 # shortcut: an Enter that is typed during the work leaves a copy of the line. Turn echo off too if that bothers someone.
 busy_start() {
     [ -z "$busy_pid$say_off" ] && can_ask || return 0
@@ -154,7 +155,7 @@ busy_start() {
 
 # Ends the spinner. Its line is gone when this returns.
 busy_stop() {
-    [ -n "$busy_pid" ] || return 0
+    [ -n "$busy_pid" ] && [ -z "$say_off" ] || return 0
     # Not TERM: this script has a trap for that, so a spinner that has just started would lose it and never end.
     kill -s USR1 "$busy_pid" 2>/dev/null || :
     wait "$busy_pid" 2>/dev/null || :
@@ -233,18 +234,20 @@ question_gap() {
     line_before=empty_line
 }
 
-# The way back: with $ the user goes back to the question before. A script that wants this asks all its questions in one
+# The way back: with $ the user goes back to the question before. A script with more than one question asks them all in one
 # function and starts that with back_run. sh cannot jump out of nested functions, so going back ends that function early and
 # starts it again from the same values. The answers that stay are then given again, without a word on the screen.
 # They are only in these variables, never in a file. Each line has the question, a tab and the answer.
 back_key=         # 1 when this is on.
 back_hint=        # The line above a typed question that shows the key.
+back_told=        # 1 once a line named the key.
 back=             # 1 from the $ until the questions start again. Every question then returns at once, with an empty answer.
 back_done=        # The questions answered so far.
 back_next=        # The ones that still get the same answer again. $say_off is set for as long as that takes.
 back_later=       # The ones after the point that the user went back to. Their answers become the defaults.
 back_hook=        # A function of the script, called when all answers that stay were given again.
-ask_about=        # What the next question is about, when its text does not say so. An earlier yes then never counts for another thing.
+ask_about=        # What the next question is about, on one line, when its text does not say so. An earlier yes then never counts for another
+                  # thing.
 ask_show=         # A function that prints the lines which the next question is about. It runs when the question comes again after a $.
 ask_with=         # The function that reads the answer in ask, when that is not ask_line.
 once_count=0
@@ -253,17 +256,21 @@ back_nl='
 '
 
 # Usage: back_run QUESTIONS NAMES. Runs the function QUESTIONS, with a way back. NAMES are the variables that it starts from and
-# changes. When $back is set after a question, QUESTIONS returns before it does slow work or prints something itself.
+# changes. When $back is set after a question, QUESTIONS returns before it does slow work or prints something itself. It changes
+# nothing on the system, or calls back_end first.
 back_run() {
-    if can_ask; then
-        back_key=1 back_hint="${color_dim}[\$] Back$color_off$back_nl"
-        log 'Press $ to go back to the question before.'
-    fi
+    ! can_ask || back_key=1 back_hint="${color_dim}[\$] Back$color_off$back_nl"
+    # sync-machine.sh has said it already.
+    back_told=${FEBKOSQ8_SYNC:+1}
     for back_name in $2; do eval "back_was_$back_name=\${$back_name-}"; done
     while :; do
         back='' save_done=''
         "$1"
         [ -n "$back" ] || break
+        # Until the question before is on the screen, as this can look things up again. back_live ends it.
+        say_off=
+        busy_start 'Going back...'
+        say_off=1
         for back_name in $2; do eval "$back_name=\$back_was_$back_name"; done
         back_line=${back_done%"$back_nl"}
         back_line=${back_line##*"$back_nl"}$back_nl
@@ -271,7 +278,15 @@ back_run() {
         back_later=$back_line$back_later
         back_done=
     done
-    back_key='' back_hint='' back_done='' back_later=''
+    # When the question before does not come again, such as after a lookup that has another result now.
+    say_off=
+    busy_stop
+    back_end
+}
+
+# Ends the way back. A script calls it before it changes something on the system between two questions.
+back_end() {
+    back_key='' back_hint='' back_done='' back_next='' back_later=''
 }
 
 # Goes back, or says that there is nothing before this question. Then $back stays empty. An Enter right after the $ is dropped, as it
@@ -295,8 +310,13 @@ back_replay() {
 
 # Call it before a question is shown. An answer that was not used again is only a default from here on.
 back_live() {
-    [ -n "$say_off" ] || return 0
+    if [ -z "$say_off" ]; then
+        [ -n "$back_told" ] || [ -z "$back_key" ] || log 'Press $ to go back to the question before.'
+        back_told=1
+        return 0
+    fi
     say_off=
+    busy_stop
     back_later=$back_next$back_later
     back_next=
     [ -z "$back_hook" ] || "$back_hook"
@@ -343,8 +363,9 @@ save_lines=       # The ones of the last run, and when that was.
 save_time=
 save_from=        # $save_lines, once the user said yes to them.
 
-# Every question starts with this, so a name never counts for a later question.
+# Every question starts with this, so a name and what it is about never count for a later question.
 save_begin() {
+    back_about=${ask_about:+ $ask_about} ask_about=
     save_name=$save_as save_leave=$save_without save_as='' save_without='' save_used=''
 }
 
@@ -364,6 +385,8 @@ save_read() {
     # shellcheck disable=SC2016 # The inner shell expands these.
     save_text=$(state_as sh -c '[ -f "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] && [ "$(wc -c <"$1")" -le 16384 ] &&
         dd if="$1" bs=16384 count=1' sh "$save_file" 2>/dev/null </dev/null) || save_text=
+    # Files of earlier versions do not have the lines of fus_tag.
+    save_text=$(printf '%s\n' "$save_text" | sed '/^#/d')
     save_time=${save_text%%"$back_nl"*}
     if printf '%s\n' "$save_time" | grep -Eq '^[0-9]{2}-[A-Z][a-z]{2}-[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} UTC$' &&
         ! has_control "$(printf '%s' "$save_text" | tr -d '\n\t')"; then
@@ -402,7 +425,7 @@ save_write() {
     can_ask && [ -n "$state_file" ] && [ -n "$save_done" ] || return 0
     save_file=$state_dir/$state_script-answers.txt
     # shellcheck disable=SC2016 # The inner shell expands these.
-    if printf '%s\n%s' "$(utc_time)" "$save_done" | state_as sh -c 'umask 077
+    if printf '%s\n%s\n%s' "$(fus_tag "answers of the last run of $state_script")" "$(utc_time)" "$save_done" | state_as sh -c 'umask 077
 [ ! -d "$1" ] && new=$(mktemp "$1.XXXXXX") || exit 1
 cat >"$new" && mv -f "$new" "$1" || { rm -f "$new"; exit 1; }' sh "$save_file" 2>/dev/null; then
         log "Your answers are saved in '$save_file'. The next run can use them as the defaults."
@@ -443,8 +466,7 @@ ask() {
         check "$3" "$answer"
         return 0
     fi
-    back_name="ask: $1${ask_about:+ $ask_about}"
-    ask_about=
+    back_name="ask: $1$back_about"
     if back_replay; then
         find_problem "$3" "$back_value"
         if [ -z "$problem" ]; then
@@ -532,6 +554,31 @@ ask_restore() {
     ask_dir='' ask_tty=''
 }
 
+# Reads one key into $answer for a yes/no question, which needs no Enter. It is empty for Enter alone. Call it after tick_raw. It then
+# puts the terminal back.
+# shortcut: an Enter that comes over 0.3 seconds after the letter answers the next question. A longer wait would show.
+ask_key() {
+    ask_enter=1 tick_key=
+    tick_cr=$(printf '\r') tick_eot=$(printf '\004')
+    while [ -z "$tick_key" ]; do tick_read; done
+    answer=$tick_key
+    case $answer in
+        [YyNn])
+            printf '%s\n' "$answer" >/dev/tty
+            # Many people type yes, or an Enter behind the y. That must not answer the next question.
+            stty min 0 time 3 </dev/tty 2>/dev/null || :
+            while [ -n "$tick_key" ] && [ "$tick_key" != "$tick_cr" ] && [ "$tick_key" != "$back_nl" ]; do tick_read; done ;;
+        "$tick_cr"|"$back_nl") answer=; printf '\n' >/dev/tty ;;
+        "$tick_eot") tick_end; fail "The terminal sent no more input." ;;
+        *)
+            # An arrow key must not go to the screen. The error names any other key.
+            if [ "$back_key$answer" = '1$' ]; then printf '$\n'; else printf '\n'; fi >/dev/tty
+            # What comes right behind a wrong key goes too, such as a y inside another word. A pasted key starts with a dash.
+            case $answer in -) paste_drop ;; *) paste_drop 3 ;; esac || : ;;
+    esac
+    tick_end
+}
+
 # Usage: ask_line QUESTION DEFAULT CHECK. The part of ask that reads the answer.
 ask_line() {
     ask_shown=${2:+ [$2]}
@@ -542,9 +589,10 @@ ask_line() {
     esac
     while :; do
         question_gap
-        ask_open
+        ask_single=
+        if [ "$3" = check_yes ] && tick_raw; then ask_single=1; else ask_open; fi
         printf '%s%s%s: ' "$back_hint" "$(question_text "$1")" "$ask_shown" >/dev/tty
-        ask_read || fail "The terminal sent no more input."
+        if [ -n "$ask_single" ]; then ask_key; else ask_read || fail "The terminal sent no more input."; fi
         line_before=
         if [ "$back_key$answer" = '1$' ]; then
             answer=
@@ -587,7 +635,6 @@ ask_size() {
 }
 size_unit=MB
 size_typed=
-size_end=
 size_del=$(printf '\177')
 size_bs=$(printf '\b')
 
@@ -627,7 +674,7 @@ size_keys() {
     size_typed='' size_top='' tick_seq='' tick_back=''
     tick_esc=$(printf '\033') tick_cr=$(printf '\r') tick_eot=$(printf '\004')
     # At every end, this takes out the help line.
-    size_end=$(printf '\n\r\033[K')
+    tick_undo=$(printf '\n\r\033[K')
     while :; do
         if [ "$size_unit" = MB ]; then
             size_text=$1 size_now=$2 size_help='Switch to GB'
@@ -715,7 +762,7 @@ choose() {
         log "${1%%. *}: $(choose_shown). There is no other choice."
         return 0
     fi
-    back_name="choose: $1"
+    back_name="choose: $1$back_about"
     if back_replay && [ -n "$(choose_row "$back_value")" ]; then
         answer=$back_value
         back_keep "$answer"
@@ -935,7 +982,9 @@ table_fit() {
 # rows up with it first, such as with table_rows. VALUES has one word for each entry, for rows that do not start with their value.
 # The ticked values go into $answer. EDITS, also an empty one, makes it a table of settings. It has the values of the rows that show
 # a setting such as a port. Their box says edit when ticked, and else keep. The box of every other row says on or off, and so does
-# its cell below the header Now, see tick_now.
+# its cell below the header Now, see tick_now. A row in $tick_blocked shows [-] and cannot be ticked. Set that before tick and empty it
+# after, never put such a row in TICKED, and do not use it in a table of settings.
+tick_blocked=
 tick() {
     save_begin
     [ -z "$back" ] || { answer=; return 0; }
@@ -953,8 +1002,9 @@ tick() {
     if can_ask; then
         # Without a count such as (1 of 5), as that can change. The kept answer has all rows too: with other rows it is another
         # question, and a new row then starts with its own default.
-        back_name="tick: ${1%% (*}"
-        tick_offered=$(printf '%s\n' "$tick_values" | tr '\n' ' ')
+        back_name="tick: ${1%% (*}$back_about"
+        tick_offered=
+        for tick_name in $tick_values; do tick_is_blocked "$tick_name" || tick_offered="$tick_offered$tick_name "; done
         if back_replay && [ "${back_value#*|}" = "$tick_offered" ]; then
             tick_on=" ${back_value%%|*} "
         else
@@ -1005,11 +1055,17 @@ tick() {
     ! can_ask || debug "Ticked, on or edit for \"$1\": ${answer:-$none_text}"
 }
 
+# Usage: tick_is_blocked ROW.
+tick_is_blocked() {
+    case " $tick_blocked " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+}
+
 # Usage: tick_before VALUES TICKED. Sets $tick_on to the rows that were ticked in $back_value. A row that was not shown then starts as in
-# TICKED, and one that is not in VALUES is left out.
+# TICKED, and one that is not in VALUES or in $tick_blocked is left out.
 tick_before() {
     tick_on=' '
     for tick_name in $1; do
+        ! tick_is_blocked "$tick_name" || continue
         # Ticked before, or only shown before, or new.
         case " ${back_value%%|*} : ${back_value#*|} : $2 " in
             *" $tick_name "*:*:*) tick_on="$tick_on$tick_name " ;;
@@ -1028,6 +1084,9 @@ tick_look() {
     # tick_keys sets this again. The list with numbers can be longer than the screen.
     tick_max=0
 }
+
+# What tick_restore must print, such as to show a hidden cursor again.
+tick_undo=
 
 # Lets the script read single keys, until tick_end. Returns 1 when this terminal cannot do that.
 tick_raw() {
@@ -1064,14 +1123,15 @@ tick_start() {
     [ "${tick_size% *}" -eq 0 ] || [ "$(table_fit "${choose_default:-0}" | wc -l)" -le $((${tick_size% *} - tick_other)) ] || return 1
     [ "${tick_size#* }" -eq 0 ] || [ "${tick_size#* }" -gt 26 ] || return 1
     tick_raw || return 1
+    tick_undo=$(printf '\033[?25h')
     printf '\033[?25l' >/dev/tty
 }
 
-# Puts the terminal back as it was, with the cursor visible and without the help line of size_keys. It has a shell of its own, as bash keeps text that a closed terminal
-# did not take, and would print it later in another place.
+# Puts the terminal back as it was, with the cursor visible and without the help line of size_keys. It has a shell of its own, as bash
+# keeps text that a closed terminal did not take, and would print it later in another place.
 tick_restore() {
-    (stty "$tick_tty" </dev/tty && printf '%s\033[?25h' "$size_end" >/dev/tty) 2>/dev/null || :
-    size_end=
+    (stty "$tick_tty" </dev/tty && printf '%s' "$tick_undo" >/dev/tty) 2>/dev/null || :
+    tick_undo=
 }
 
 # Sets $tick_entries to the rows as they are now. In a table of settings, the column Now of an on/off row says Off when it is off. When it
@@ -1098,18 +1158,19 @@ tick_now() {
 # Prints the rows: numbered when tick_at is 0, or else with a pointer at row tick_at.
 tick_rows() {
     tick_now
-    tick_n=0
+    tick_n=0 tick_shade=
     # shellcheck disable=SC2086 # One word for each row.
     set -- $tick_values
     while IFS= read -r tick_text; do
         case $tick_text in
             '#'*) printf '%*s%s%s%s\n' $((tick_side - 1)) '' "$color_bold$color_magenta" "${tick_text#?}" "$color_off"; continue ;;
-            +*) printf '%*s%s\n' $((tick_side - 1)) '' "${tick_text#?}"; continue ;;
+            +*) printf '%*s%s%s%s\n' $((tick_side - 1)) '' "$tick_shade" "${tick_text#?}" "${tick_shade:+$color_off}"; continue ;;
         esac
         tick_n=$((tick_n + 1))
         tick_name=$1
         shift
-        tick_mark=' ' tick_gap='' tick_head='   '
+        tick_mark=' ' tick_gap='' tick_head='   ' tick_shade=
+        if tick_is_blocked "$tick_name"; then tick_mark=- tick_shade=$color_dim; fi
         case ${tick_settings:-0}$tick_edits in
             0*) ;;
             *" $tick_name "*) tick_mark=keep ;;
@@ -1125,7 +1186,7 @@ tick_rows() {
         elif [ "$tick_at" -eq "$tick_n" ]; then
             tick_head="$color_cyan  >$color_off"
         fi
-        printf '%s [%s]%s %s\n' "$tick_head" "$tick_mark" "$tick_gap" "${tick_text#?}"
+        printf '%s %s[%s]%s %s%s\n' "$tick_head" "$tick_shade" "$tick_mark" "$tick_gap" "${tick_text#?}" "${tick_shade:+$color_off}"
     done <<EOF
 $(table_fit 0)
 EOF
@@ -1135,16 +1196,17 @@ EOF
 tick_flip() {
     # shellcheck disable=SC2086 # One word for each row.
     tick_name=$(printf '%s\n' $tick_values | sed -n "${1}p")
+    ! tick_is_blocked "$tick_name" || return 0
     case $tick_on in
         *" $tick_name "*) tick_on="${tick_on%%" $tick_name "*} ${tick_on#*" $tick_name "}" ;;
         *) tick_on="$tick_on$tick_name " ;;
     esac
 }
 
-# Ticks every row.
+# Ticks every row that can be ticked.
 tick_all() {
-    # shellcheck disable=SC2086 # One word for each row.
-    tick_on=" $(printf '%s ' $tick_values)"
+    tick_on=' '
+    for tick_name in $tick_values; do tick_is_blocked "$tick_name" || tick_on="$tick_on$tick_name "; done
 }
 
 # Usage: tick_help ROWS. Prints the help lines below the rows, cut to the width so that they never wrap.
@@ -1369,6 +1431,36 @@ login_key_lines() {
 # Lists the users who have an SSH key that opens a normal login.
 key_users() {
     getent passwd | cut -d: -f1 | while read -r name; do [ -z "$(login_key_lines "$name")" ] || printf '%s\n' "$name"; done
+}
+
+# Prints the program that starts this desktop, or nothing for a desktop that remote-desktop.sh does not know.
+desktop_session() {
+    case $1 in
+        xfce) echo xfce4-session ;;
+        gnome) echo gnome-session ;;
+        kde) echo startplasma-x11 ;;
+    esac
+}
+
+# xRDP needs an X11 session, and GNOME comes without one since version 49.
+gnome_too_new() {
+    gnome_version=$(gnome-shell --version 2>/dev/null | tr -dc '0-9.')
+    gnome_version=${gnome_version%%.*}
+    [ "${gnome_version:-0}" -ge 49 ]
+}
+
+# Sets $desktops_found to the desktops of this machine that xRDP can open, one per line. $no_desktop is the reason when there is none.
+no_desktop='no desktop was found that xRDP can open. Install xfce or kde first. GNOME works up to version 48.'
+find_desktops() {
+    desktops_found=
+    debug "Programs looked for: 'xfce4-session', 'gnome-session' and 'startplasma-x11'."
+    for desktop_name in xfce gnome kde; do
+        if [ "$desktop_name" = gnome ] && gnome_too_new; then
+            debug "GNOME is left out, as xRDP cannot open version '$gnome_version'."
+            continue
+        fi
+        ! command -v "$(desktop_session "$desktop_name")" >/dev/null 2>&1 || desktops_found="$desktops_found${desktops_found:+$back_nl}$desktop_name"
+    done
 }
 
 # Lists the network interfaces and their addresses, without the ones of containers and virtual machines.

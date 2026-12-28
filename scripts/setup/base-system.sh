@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.1'
+version='1.7.0'
 title='Base system setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Updates the system, installs basic tools and turns on time sync.'
@@ -133,6 +133,20 @@ look_at_time_sync() {
     done
 }
 
+# Asks for all that no option gave.
+questions() {
+    if [ -z "$timezone" ]; then
+        ask "Time zone, such as Europe/London" "$current" check_timezone
+        [ "$answer" = "$current" ] || timezone=$answer
+    else
+        from_flag "Time zone" --timezone "$timezone"
+    fi
+    if [ "$time_sync" = off ]; then
+        ask_yes "Time sync with '$time_program' was turned off on this machine. Turn it on again?" n
+        [ "$answer" -eq 0 ] || time_sync=new
+    fi
+}
+
 main() {
     load_shared common.sh questions.sh
     state_start "$@"
@@ -158,19 +172,9 @@ main() {
     current=$(timedatectl show --property=Timezone --value || true)
     debug "Time zone now: $(quoted "$current"). It is the default."
     check_given check_timezone "$timezone"
-    if [ -z "$timezone" ]; then
-        ask "Time zone, such as Europe/London" "$current" check_timezone
-        [ "$answer" = "$current" ] || timezone=$answer
-    else
-        from_flag "Time zone" --timezone "$timezone"
-    fi
-
     look_at_time_sync
     debug "Time sync: '$time_sync', program: $(quoted "$time_program")."
-    if [ "$time_sync" = off ]; then
-        ask_yes "Time sync with '$time_program' was turned off on this machine. Turn it on again?" n
-        [ "$answer" -eq 0 ] || time_sync=new
-    fi
+    back_run questions 'timezone time_sync'
 
     debug "Time zone: ${timezone:-unchanged}."
     log "Updating the system and installing basic tools."

@@ -1,124 +1,207 @@
 # Adds Febkosq8's public SSH keys to the current user's authorized_keys without duplicates.
 # Usage: irm 'https://github.com/febkosq8/utils-scripts/releases/latest/download/add-keys.ps1' | iex
+# create-user.sh and add-keys.sh write the same block. A change to its format goes in all three at once.
 [CmdletBinding()]
 param()
 
 $ErrorActionPreference = 'Stop'
 
 $keysUrl = 'https://github.com/febkosq8/utils-scripts/releases/latest/download/ssh-keys.pub'
-# The start and end lines of the block have this address in them. It must stay as it is, or a rerun does not find an older block.
-$markerUrl = 'https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/ssh/ssh-keys.pub'
 $sshDirectory = Join-Path $HOME '.ssh'
 $authorizedKeysPath = Join-Path $sshDirectory 'authorized_keys'
 $downloadPath = [System.IO.Path]::GetTempFileName()
 $outputPath = $null
 $backupPath = $null
 
+# Returns the key in a line, its comment and if options stand in front of it, such as from=. Returns nothing for another line.
+function Read-KeyLine([string]$Line) {
+    if ($Line -cmatch '^\s*(?<options>(?:"(?:\\"|[^"])*"|[^\s"#])(?:"(?:\\"|[^"])*"|[^\s"])*\s+)??(?<type>(?:ssh-|ecdsa-|sk-)\S+)\s+(?<data>\S+)\s*(?<comment>.*?)\s*$') {
+        [pscustomobject]@{
+            Key = "$($Matches['type']) $($Matches['data'])"
+            Comment = [string]$Matches['comment']
+            HasOptions = [bool]$Matches['options']
+            Options = ([string]$Matches['options']).Trim()
+        }
+    }
+}
+
+# Returns for each key the number of its first line, and the options of all its lines, in order and each once.
+function Get-KeyOptions($Lines) {
+    $found = [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::Ordinal)
+    $seen = New-TextSet
+    $lineNumber = 0
+    foreach ($line in $Lines) {
+        $lineNumber++
+        $parsed = Read-KeyLine $line
+        if (-not $parsed -or -not $seen.Add("$($parsed.Key)`n$($parsed.Options)")) { continue }
+        if (-not $found.ContainsKey($parsed.Key)) { $found[$parsed.Key] = [pscustomobject]@{ LineNumber = $lineNumber; Options = '' } }
+        $found[$parsed.Key].Options += "$($parsed.Options)`n"
+    }
+    return $found
+}
+
+# Your own line keeps a key first, then Febkosq8, a web address, GitHub and another user.
+function Get-SourceRank([string]$Source) {
+    if ($Source -ceq $keysUrl) { return 1 }
+    if ($Source -cmatch '^User ') { return 4 }
+    if ($Source -cmatch '^https://github\.com/[^/]+\.keys$') { return 3 }
+    return 2
+}
+
+function New-TextSet {
+    return , [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+}
+
 try {
     Write-Host 'Downloading Febkosq8 public SSH keys.'
     Invoke-WebRequest -UseBasicParsing -Uri $keysUrl -OutFile $downloadPath
 
-    $downloadedKeys = [System.IO.File]::ReadAllLines($downloadPath)
     $keysToAdd = [System.Collections.Generic.List[object]]::new()
-    $wantedIdentities = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-
-    foreach ($keyLine in $downloadedKeys) {
-        $fields = $keyLine -split '\s+'
-        if ($fields.Count -ge 2) {
-            $identity = "$($fields[0]) $($fields[1])"
-            if ($wantedIdentities.Add($identity)) {
-                $keysToAdd.Add([pscustomobject]@{
-                    Identity = $identity
-                    Line = $keyLine.Trim()
-                })
-            }
+    $wantedKeys = New-TextSet
+    foreach ($line in [System.IO.File]::ReadAllLines($downloadPath)) {
+        $parsed = Read-KeyLine $line
+        if ($parsed -and -not $parsed.HasOptions -and $wantedKeys.Add($parsed.Key)) {
+            $keysToAdd.Add($parsed)
         }
     }
-
     if ($keysToAdd.Count -eq 0) {
         throw 'The downloaded public-key file is empty or contains no valid keys.'
     }
 
-    $beginMarkerPrefix = '# <-- BEGIN '
-    $beginMarkerSuffix = " keys from $markerUrl -->"
-    $beginMarker = "$beginMarkerPrefix$($keysToAdd.Count)$beginMarkerSuffix"
-    $endMarkerPrefix = "# <-- END keys from $markerUrl | Last sync: "
-
-    $remainingLines = [System.Collections.Generic.List[string]]::new()
-    $managedLines = [System.Collections.Generic.List[string]]::new()
-    $managedIdentities = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-
-    $afterLines = [System.Collections.Generic.List[string]]::new()
+    # Your own lines stay as they are, above and below the block. $rows has the keys that these scripts added, each with its source.
+    $aboveLines = [System.Collections.Generic.List[string]]::new()
+    $belowLines = [System.Collections.Generic.List[string]]::new()
+    $rows = [System.Collections.Generic.List[object]]::new()
+    $ownKeys = New-TextSet
+    $limitedKeys = New-TextSet
+    $keysThere = New-TextSet
+    $keptLines = New-TextSet
     $isPlaced = $false
+    $inside = ''
+    $source = ''
 
+    $oldLines = @()
     if (Test-Path -LiteralPath $authorizedKeysPath) {
-        foreach ($line in [System.IO.File]::ReadAllLines($authorizedKeysPath)) {
-            if (
-                $line.StartsWith($beginMarkerPrefix, [System.StringComparison]::Ordinal) -and
-                $line.EndsWith($beginMarkerSuffix, [System.StringComparison]::Ordinal)
-            ) {
-                # The block stays where it is: lines below its start line go after it.
-                $isPlaced = $true
+        $oldLines = [System.IO.File]::ReadAllLines($authorizedKeysPath)
+    }
+    foreach ($line in $oldLines) {
+        # The other marks are those of older versions.
+        $start = ''
+        $end = ''
+        if ($line -ceq '# fus: SSH keys - start') { $start = 'fus' }
+        elseif ($line -ceq '# fus: SSH keys - end') { $end = 'fus' }
+        elseif ($line -cmatch '^# <-- BEGIN [0-9]+ keys from .* -->$') { $start = 'add-keys' }
+        elseif ($line -cmatch '^# <-- END keys from ') { $end = 'add-keys' }
+        elseif ($line -cmatch '^# <--Febkosq8 (.*) keys - start-->$') { $start = $Matches[1] }
+        elseif ($line -cmatch '^# <--Febkosq8 (.*) keys - end-->$') { $end = $Matches[1] }
+
+        if (($start -and $inside) -or ($end -and $end -cne $inside)) {
+            throw "The start and end lines of a block of SSH keys in '$authorizedKeysPath' do not match up. Fix them by hand first."
+        }
+        if ($start) {
+            $inside = $start
+            $isPlaced = $true
+            $source = if ($start -ceq 'add-keys') { $keysUrl } else { '' }
+            continue
+        }
+        if ($end) {
+            $inside = ''
+            continue
+        }
+
+        $parsed = Read-KeyLine $line
+        $text = $line
+        if ($inside) {
+            if ($inside -ceq 'fus' -and $line.StartsWith('# Source: ', [System.StringComparison]::Ordinal)) {
+                $source = $line.Substring(10)
                 continue
             }
-            if ($line.StartsWith($endMarkerPrefix, [System.StringComparison]::Ordinal)) {
-                continue
-            }
-
-            $fields = $line -split '\s+'
-            $isManaged = $false
-            for ($index = 0; $index -lt ($fields.Count - 1); $index++) {
-                $identity = "$($fields[$index]) $($fields[$index + 1])"
-                if ($wantedIdentities.Contains($identity)) {
-                    if ($managedIdentities.Add($identity)) {
-                        $managedLines.Add($line)
-                    }
-                    $isManaged = $true
-                    break
-                }
-            }
-
-            if (-not $isManaged) {
-                if ($isPlaced) {
-                    $afterLines.Add($line)
-                }
-                else {
-                    $remainingLines.Add($line)
-                }
+            if (-not $parsed) { continue }
+            if ($inside -cne 'fus' -and $inside -cne 'add-keys') {
+                # In these blocks of older versions, the comment of a key is its source.
+                $source = $parsed.Comment -creplace '^github\.com/(.*)$', 'https://github.com/$1.keys'
+                if ($source -cnotmatch '^https://\S+$') { $source = '' }
+                elseif (-not $parsed.HasOptions) { $text = $parsed.Key }
             }
         }
+
+        # A key in a block without a source was put in by hand, so it counts as your own.
+        if ($inside -and $source) {
+            $rows.Add([pscustomobject]@{ Source = $source; Text = $text; Key = $parsed.Key; HasOptions = $parsed.HasOptions })
+            if ($parsed.HasOptions) { [void]$limitedKeys.Add($parsed.Key) } else { [void]$keysThere.Add($parsed.Key) }
+            continue
+        }
+        if ($parsed -and $parsed.HasOptions) {
+            [void]$limitedKeys.Add($parsed.Key)
+            [void]$keptLines.Add($line)
+        }
+        elseif ($parsed) {
+            [void]$ownKeys.Add($parsed.Key)
+        }
+        if ($isPlaced) { $belowLines.Add($line) } else { $aboveLines.Add($line) }
+    }
+    if ($inside) {
+        throw "The start and end lines of a block of SSH keys in '$authorizedKeysPath' do not match up. Fix them by hand first."
     }
 
+    $blockLines = [System.Collections.Generic.List[string]]::new()
+    $keptKeys = New-TextSet
     $added = 0
-    $alreadyPresent = 0
     $keyNumber = 0
     foreach ($key in $keysToAdd) {
         $keyNumber++
-        Write-Host "Key #${keyNumber}: $($key.Identity)"
-        if ($managedIdentities.Add($key.Identity)) {
-            $managedLines.Add($key.Line)
+        Write-Host "Key #${keyNumber}: $($key.Key)"
+        $isOwn = $ownKeys.Contains($key.Key)
+        $isLimited = $limitedKeys.Contains($key.Key)
+        $isThere = $keysThere.Contains($key.Key)
+        if ($isOwn -or $isLimited -or $isThere) {
+            Write-Host "Status #${keyNumber}: already present"
+        }
+        else {
             $added++
             Write-Host "Status #${keyNumber}: added"
         }
-        else {
-            $alreadyPresent++
-            Write-Host "Status #${keyNumber}: already present"
+        # A line without options next to one with them, such as from=, would lift the limit. One that was there already stays.
+        if ($isOwn -or ($isLimited -and -not $isThere)) { continue }
+        $blockLines.Add("# Source: $keysUrl")
+        $blockLines.Add("$($key.Key) $($key.Comment)".TrimEnd())
+        [void]$keptKeys.Add($key.Key)
+    }
+    foreach ($rank in 1..4) {
+        foreach ($row in $rows) {
+            if ((Get-SourceRank $row.Source) -ne $rank) { continue }
+            if ($row.HasOptions) {
+                if (-not $keptLines.Add($row.Text)) { continue }
+            }
+            elseif ($ownKeys.Contains($row.Key) -or -not $keptKeys.Add($row.Key)) { continue }
+            $blockLines.Add("# Source: $($row.Source)")
+            $blockLines.Add($row.Text)
         }
     }
 
     $finalLines = [System.Collections.Generic.List[string]]::new()
-    if ($remainingLines.Count -gt 0) {
-        $finalLines.AddRange($remainingLines)
-        if (-not $isPlaced -and $remainingLines[$remainingLines.Count - 1] -ne '') {
-            $finalLines.Add('')
+    $finalLines.AddRange($aboveLines)
+    if ($blockLines.Count -gt 0) {
+        $finalLines.Add('# fus: SSH keys - start')
+        $finalLines.Add('# Managed by fus: https://github.com/febkosq8/utils-scripts')
+        $finalLines.Add('# Manual changes between the start and end line will be lost at the next sync run.')
+        # The month in English, whatever the language of the system.
+        $now = [System.DateTime]::UtcNow.ToString('dd-MMM-yyyy HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture)
+        $finalLines.Add("# Last sync: $now UTC")
+        $finalLines.AddRange($blockLines)
+        $finalLines.Add('# fus: SSH keys - end')
+    }
+    $finalLines.AddRange($belowLines)
+
+    # SSH uses the first line of a key that fits, such as its from=. So the options of its lines must stay in the same order, and a new line
+    # comes after them.
+    $before = Get-KeyOptions $oldLines
+    $after = Get-KeyOptions $finalLines
+    foreach ($key in $before.Keys) {
+        if (-not $after[$key].Options.StartsWith($before[$key].Options, [System.StringComparison]::Ordinal)) {
+            throw "This run would change the options that count for the SSH key in line '$($before[$key].LineNumber)' of '$authorizedKeysPath', such as command= or from=. SSH uses the first line of a key that fits, so nothing was changed. Keep only one line with this key, by hand, and run it again."
         }
     }
-
-    $finalLines.Add($beginMarker)
-    $finalLines.AddRange($managedLines)
-    $lastSync = [System.DateTime]::UtcNow.ToString("dd-MMM-yyyy HH:mm:ss 'UTC'", [System.Globalization.CultureInfo]::InvariantCulture)
-    $finalLines.Add("$endMarkerPrefix$lastSync -->")
-    $finalLines.AddRange($afterLines)
 
     New-Item -ItemType Directory -Path $sshDirectory -Force | Out-Null
     $outputPath = Join-Path $sshDirectory ".authorized_keys.$([System.Guid]::NewGuid().ToString('N')).tmp"
@@ -137,7 +220,7 @@ try {
         $outputPath = $null
     }
 
-    Write-Host "Finished: added $added key(s); $alreadyPresent already present."
+    Write-Host "Finished: added $added key(s); $($keysToAdd.Count - $added) already present."
 }
 finally {
     if (Test-Path -LiteralPath $downloadPath) {

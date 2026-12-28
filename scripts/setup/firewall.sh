@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.8.1'
+version='1.9.0'
 title='Firewall setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on UFW. It blocks incoming traffic, except SSH and the ports you open, on the chosen network interfaces.'
@@ -120,7 +120,7 @@ ssh_rows() {
 open_interfaces() {
     # The ports are numbers, one on each line, so splitting them is safe.
     # shellcheck disable=SC2086
-    ssh_rows $ssh_ports | awk -F '\t' -v mark="$ufw_mark" '
+    ssh_rows $ssh_ports | awk -F '\t' -v mark="$fus_mark" '
         $3 !~ /^(-|lo)$/ && $5 != "closes" && (index($5, mark "SSH over ") == 1 || $4 == "all") && !seen[$3]++ { print $3 }'
 }
 
@@ -128,7 +128,7 @@ open_interfaces() {
 # The interface is - for a rule that counts on all of them. Rules behind one that closes SSH there do nothing.
 hand_ssh_rules() {
     # shellcheck disable=SC2086
-    ssh_rows $ssh_ports | awk -F '\t' -v mark="$ufw_mark" '
+    ssh_rows $ssh_ports | awk -F '\t' -v mark="$fus_mark" '
         $4 == "-" || $3 == "lo" || closed[$3] { next }
         $5 == "closes" { if ($4 != "all") next; if ($3 == "-") exit; closed[$3] = 1; next }
         index($5, mark) != 1 { print $3 ":" $4 }'
@@ -286,7 +286,7 @@ closed_programs() {
 # Usage: rules_after KEPT NEW. Prints the rules of $rules_now that stay, in their order, and then those of the list NEW. KEPT has the
 # notes of our rules that stay, one on each line.
 rules_after() {
-    printf '%s\n' "$1" '---' "$rules_now" | awk -v mark=" comment \047$ufw_mark" '
+    printf '%s\n' "$1" '---' "$rules_now" | awk -v mark=" comment \047$fus_mark" '
         $0 == "---" && !old { old = 1; next }
         !old { kept[mark $0 "\047"] = 1; next }
         /^ufw / && ((!index($0, mark "SSH over ") && !index($0, mark "Extra port ")) || substr($0, index($0, mark)) in kept)'
@@ -304,18 +304,18 @@ rule_of() {
 ssh_stays() {
     [ "$blocks_now" -eq 1 ] && [ -z "$interfaces_given" ] || return 1
     case " $suggested " in *" $1 "*) ;; *) return 1 ;; esac
-    old_ports=$(printf '%s\n' "$rules_now" | sed -n "s/.* comment '${ufw_mark}SSH over $1 on port \([0-9]*\)'\$/\1/p")
+    old_ports=$(printf '%s\n' "$rules_now" | sed -n "s/.* comment '${fus_mark}SSH over $1 on port \([0-9]*\)'\$/\1/p")
     [ -z "$old_ports" ] || printf '%s\n' "$old_ports" | grep -qxF "$ssh_ports"
 }
 
 # Usage: port_marked PORT/PROTO INTERFACE. Succeeds when an earlier run opened this extra port there.
 port_marked() {
-    printf '%s\n' "$rules_now" | grep -qF -- " comment '${ufw_mark}Extra port $1 over $2'"
+    printf '%s\n' "$rules_now" | grep -qF -- " comment '${fus_mark}Extra port $1 over $2'"
 }
 
 # Usage: rule_interfaces NOTE. Prints the interfaces that are there now, from the rules of this script whose note is NOTE and an interface.
 rule_interfaces() {
-    printf '%s\n' "$rules_now" | sed -n "s/.* comment '$ufw_mark$1\([^ ]*\)'\$/\1/p" | awk '!seen[$0]++' | there_now
+    printf '%s\n' "$rules_now" | sed -n "s/.* comment '$fus_mark$1\([^ ]*\)'\$/\1/p" | awk '!seen[$0]++' | there_now
 }
 
 # Reads interfaces, and prints those that this machine has.
@@ -398,8 +398,12 @@ EOF
     if [ "$blocks_now" -eq 0 ]; then
         fail "$closing $advice The firewall was not changed."
     elif can_ask; then
-        warn "$closing"
+        closing_show
+        ask_show=closing_show
+        # An earlier yes only counts for the same logins.
+        ask_about=$closing
         ask_yes "Close SSH for them? This can lock you out" n
+        [ -z "$back" ] || return 0
         [ "$answer" -eq 1 ] || stop_here
     elif [ -n "$interfaces_given" ]; then
         warn "$closing"
@@ -408,19 +412,28 @@ EOF
     fi
 }
 
+closing_show() {
+    warn "$closing"
+}
+
+# Says what turning on UFW changes.
+turn_on_show() {
+    if [ "$ufw_on" -eq 0 ]; then
+        [ -z "$own" ] ||
+            warn "This machine has firewall rules outside of UFW, such as '$own'. They stay, and can clash with UFW. Check them with: sudo nft list ruleset"
+        [ "$rules_count" -eq 0 ] || warn "UFW is off, but it has rules: '$rules_count'. They count as soon as it is on."
+    fi
+    [ -z "$programs" ] || warn "Programs listen on these ports, which UFW will close: $programs. To keep one open, use --firewall-allow-ports."
+}
+
 # Says what turning on UFW changes, and asks first when a person is there. Nothing to do when UFW blocks already.
 check_turn_on() {
     [ "$blocks_now" -eq 0 ] || return 0
     show_read ss -Hltnup
     programs=$(closed_programs "$rules_then" | quoted_list)
     rules_count=$(printf '%s\n' "$rules_now" | grep -c '^ufw ') || :
-    if [ "$ufw_on" -eq 0 ]; then
-        own=$(own_rule)
-        [ -z "$own" ] ||
-            warn "This machine has firewall rules outside of UFW, such as '$own'. They stay, and can clash with UFW. Check them with: sudo nft list ruleset"
-        [ "$rules_count" -eq 0 ] || warn "UFW is off, but it has rules: '$rules_count'. They count as soon as it is on."
-    fi
-    [ -z "$programs" ] || warn "Programs listen on these ports, which UFW will close: $programs. To keep one open, use --firewall-allow-ports."
+    [ "$ufw_on" -eq 1 ] || own=$(own_rule)
+    turn_on_show
     if [ -z "$programs" ] && { [ "$ufw_on" -eq 1 ] || [ "$rules_count" -eq 0 ]; }; then
         debug "No program loses its port, so this is not asked."
         return 0
@@ -429,8 +442,111 @@ check_turn_on() {
     turn_on=y
     [ -z "$programs" ] || turn_on=n
     can_ask || return 0
+    ask_show=turn_on_show
+    # An earlier yes only counts for the same programs.
+    ask_about=$programs
     ask_yes "Turn on UFW, so that it blocks all other incoming traffic?" "$turn_on"
+    [ -z "$back" ] || return 0
     [ "$answer" -eq 1 ] || stop_here
+}
+
+# Asks for all that no option gave, and then plans the rules, as the last questions are about those.
+questions() {
+    if [ -z "$interfaces_given" ]; then
+        # SSH needs at least one, so with a single interface there is no choice, unless your own rule limits it.
+        [ -z "$suggested" ] || interfaces=$(only_one "$(printf '%s\n' "$entries" | cut -f 1)")
+        if [ -n "$interfaces" ]; then
+            check check_interfaces "$interfaces"
+            log "SSH is allowed on '$interfaces', the only network interface."
+        else
+            table_rows 'Interface|State|Addresses' "$entries"
+            tick "Network interfaces to allow SSH on" "$suggested" "$table_body" check_interfaces "$table_head"
+            interfaces=$answer
+        fi
+        [ -n "$interfaces" ] || log "SSH stays as it is, and opens for nobody else."
+    else
+        from_flag "Network interfaces to allow SSH on" --firewall-interface "${interfaces# }"
+    fi
+    # What an earlier run opened is the default, so neither Enter nor --defaults closes anything by surprise.
+    open_now=$(printf '%s\n' "$rules_now" | sed -n "s/.* comment '${fus_mark}Extra port \([^ ]*\) over .*/\1/p" | sed 's#/tcp$##' | awk '!seen[$0]++' | paste -sd , -)
+    if [ -z "$open_ports" ]; then
+        ask_kept "Ports to open next to SSH, separated by commas, such as 80,443 or 51820/udp" "$open_now" check_more_ports
+        [ -z "$back" ] || return 0
+        open_ports=$answer
+    else
+        from_flag "Ports to open next to SSH" --firewall-allow-ports "$open_ports"
+    fi
+    port_interfaces=${interfaces:-$default_interface}
+    [ -n "$port_interfaces" ] || [ -z "$open_ports" ] || [ "$open_ports" = "$open_now" ] ||
+        fail "There is no main network to open ports on. Choose one with --firewall-interface <interfaceName>."
+    # The forward rules of now. With a yes that only keeps them, no other rule is added, as that could open more.
+    forward_old=
+    if [ -z "$forward" ]; then
+        forward=0
+        forward_marked=$(rule_interfaces 'Forward Tailscale to ')
+        forward_now=n
+        if [ -n "$forward_marked" ] || printf '%s\n' "$hand_rules" | grep -Eq '^route (allow|limit) in on tailscale0( |$)'; then
+            forward_now=y
+            debug "Rules of now let Tailscale devices reach another network, so yes is the default."
+        fi
+        # Tailscale traffic can only be passed on when there is a main network.
+        if [ "$has_tailscale" -eq 1 ] && [ "$forward_now$default_interface" != n ]; then
+            [ "$forward_now" = n ] || forward_old=1
+            ask_yes "Let your Tailscale devices reach the main network through this device? Shared networks and an exit node work without it, unless you turned off Tailscale's own firewall rules" "$forward_now"
+            [ -z "$back" ] || return 0
+            forward=$answer
+        else
+            debug "Not asked about Tailscale devices and the main network, as that needs both Tailscale and a default route."
+        fi
+    else
+        from_flag "Let Tailscale devices reach the main network" --firewall-forward-tailscale yes
+    fi
+    debug "Interfaces: $(quoted "${interfaces# }"). Open ports: ${open_ports:-$none_text}. Forward Tailscale: $forward."
+
+    # What to add, as <port>/<protocol>:<interface>, and the notes of our rules that stay.
+    ssh_new=
+    ssh_kept=
+    for interface in $interfaces; do
+        stays=0
+        ! ssh_stays "$interface" || { stays=1; debug "SSH on '$interface' stays as it is."; }
+        for port in $ssh_ports; do
+            # An extra port of an earlier run that SSH uses now gets the note of an SSH rule. Without that, its rule would go.
+            if [ "$stays" -eq 0 ] || port_marked "$port/tcp" "$interface"; then ssh_new="$ssh_new $port/tcp:$interface"; fi
+            ssh_kept="$ssh_kept
+SSH over $interface on port $port"
+        done
+    done
+    port_new=
+    port_kept=
+    open_already=$(printf '%s\n' "$open_ports" | tr , '\n' | grep -xF "$ssh_ports") || :
+    [ -z "$open_already" ] || debug "Extra port $(quoted "$open_already") gets no rule of its own, as SSH uses it."
+    # Each port once. A TCP port that SSH uses is open already.
+    for open_port in $(printf '%s\n' "$open_ports" | tr , '\n' | awk '!seen[$0]++' | grep -vxF "$ssh_ports"); do
+        port=${open_port%/udp}
+        proto=tcp
+        [ "$port" = "$open_port" ] || proto=udp
+        for interface in $port_interfaces; do
+            # Unchanged ports open nowhere new, only on an interface that was ticked just now.
+            if [ "$open_ports" = "$open_now" ] && ! port_marked "$port/$proto" "$interface"; then
+                case " $suggested ::$interfaces " in
+                    *" $interface "*::*|*::' ')
+                        debug "Port '$port/$proto' is not open on '$interface' by a rule of this script, and stays like that."
+                        continue ;;
+                esac
+            fi
+            port_new="$port_new $port/$proto:$interface"
+            port_kept="$port_kept
+Extra port $port/$proto over $interface"
+        done
+        for interface in $ports_only; do
+            port_kept="$port_kept
+Extra port $port/$proto over $interface"
+        done
+    done
+    rules_then=$(rules_after "$ssh_kept$port_kept" "$ssh_new$port_new")
+    keep_login
+    [ -z "$back" ] || return 0
+    check_turn_on
 }
 
 main() {
@@ -493,7 +609,7 @@ main() {
     debug "SSH ports: $(printf "%s\n" "$ssh_ports" | paste -sd, -)."
 
     ufw_read
-    hand_rules=$(printf '%s\n' "$rules_now" | ufw_rows | awk -F '\t' -v mark="$ufw_mark" 'index($5, mark) != 1 { print $2 }')
+    hand_rules=$(printf '%s\n' "$rules_now" | ufw_rows | awk -F '\t' -v mark="$fus_mark" 'index($5, mark) != 1 { print $2 }')
     [ -z "$hand_rules" ] ||
         log "UFW rules of your own: '$(printf '%s\n' "$hand_rules" | grep -c .)'. They all stay: $(printf '%s\n' "$hand_rules" | quoted_list)."
     logins=$(ssh_logins)
@@ -532,97 +648,8 @@ $(printf 'tailscale0\tNot connected\t-')"
             *':some '*) log "Your own rule lets only some addresses in over SSH. A ticked interface lets everyone on it try." ;;
         esac
         suggest_interfaces
-        # SSH needs at least one, so with a single interface there is no choice, unless your own rule limits it.
-        [ -z "$suggested" ] || interfaces=$(only_one "$(printf '%s\n' "$entries" | cut -f 1)")
-        if [ -n "$interfaces" ]; then
-            check check_interfaces "$interfaces"
-            log "SSH is allowed on '$interfaces', the only network interface."
-        else
-            table_rows 'Interface|State|Addresses' "$entries"
-            tick "Network interfaces to allow SSH on" "$suggested" "$table_body" check_interfaces "$table_head"
-            interfaces=$answer
-        fi
-        [ -n "$interfaces" ] || log "SSH stays as it is, and opens for nobody else."
-    else
-        from_flag "Network interfaces to allow SSH on" --firewall-interface "${interfaces# }"
     fi
-    # What an earlier run opened is the default, so neither Enter nor --defaults closes anything by surprise.
-    open_now=$(printf '%s\n' "$rules_now" | sed -n "s/.* comment '${ufw_mark}Extra port \([^ ]*\) over .*/\1/p" | sed 's#/tcp$##' | awk '!seen[$0]++' | paste -sd , -)
-    if [ -z "$open_ports" ]; then
-        ask_kept "Ports to open next to SSH, separated by commas, such as 80,443 or 51820/udp" "$open_now" check_more_ports
-        open_ports=$answer
-    else
-        from_flag "Ports to open next to SSH" --firewall-allow-ports "$open_ports"
-    fi
-    port_interfaces=${interfaces:-$default_interface}
-    [ -n "$port_interfaces" ] || [ -z "$open_ports" ] || [ "$open_ports" = "$open_now" ] ||
-        fail "There is no main network to open ports on. Choose one with --firewall-interface <interfaceName>."
-    # The forward rules of now. With a yes that only keeps them, no other rule is added, as that could open more.
-    forward_old=
-    if [ -z "$forward" ]; then
-        forward=0
-        forward_marked=$(rule_interfaces 'Forward Tailscale to ')
-        forward_now=n
-        if [ -n "$forward_marked" ] || printf '%s\n' "$hand_rules" | grep -Eq '^route (allow|limit) in on tailscale0( |$)'; then
-            forward_now=y
-            debug "Rules of now let Tailscale devices reach another network, so yes is the default."
-        fi
-        # Tailscale traffic can only be passed on when there is a main network.
-        if [ "$has_tailscale" -eq 1 ] && [ "$forward_now$default_interface" != n ]; then
-            [ "$forward_now" = n ] || forward_old=1
-            ask_yes "Let your Tailscale devices reach the main network through this device? Shared networks and an exit node work without it, unless you turned off Tailscale's own firewall rules" "$forward_now"
-            forward=$answer
-        else
-            debug "Not asked about Tailscale devices and the main network, as that needs both Tailscale and a default route."
-        fi
-    else
-        from_flag "Let Tailscale devices reach the main network" --firewall-forward-tailscale yes
-    fi
-    debug "Interfaces: $(quoted "${interfaces# }"). Open ports: ${open_ports:-$none_text}. Forward Tailscale: $forward."
-
-    # What to add, as <port>/<protocol>:<interface>, and the notes of our rules that stay.
-    ssh_new=
-    ssh_kept=
-    for interface in $interfaces; do
-        stays=0
-        ! ssh_stays "$interface" || { stays=1; debug "SSH on '$interface' stays as it is."; }
-        for port in $ssh_ports; do
-            # An extra port of an earlier run that SSH uses now gets the note of an SSH rule. Without that, its rule would go.
-            if [ "$stays" -eq 0 ] || port_marked "$port/tcp" "$interface"; then ssh_new="$ssh_new $port/tcp:$interface"; fi
-            ssh_kept="$ssh_kept
-SSH over $interface on port $port"
-        done
-    done
-    port_new=
-    port_kept=
-    open_already=$(printf '%s\n' "$open_ports" | tr , '\n' | grep -xF "$ssh_ports") || :
-    [ -z "$open_already" ] || debug "Extra port $(quoted "$open_already") gets no rule of its own, as SSH uses it."
-    # Each port once. A TCP port that SSH uses is open already.
-    for open_port in $(printf '%s\n' "$open_ports" | tr , '\n' | awk '!seen[$0]++' | grep -vxF "$ssh_ports"); do
-        port=${open_port%/udp}
-        proto=tcp
-        [ "$port" = "$open_port" ] || proto=udp
-        for interface in $port_interfaces; do
-            # Unchanged ports open nowhere new, only on an interface that was ticked just now.
-            if [ "$open_ports" = "$open_now" ] && ! port_marked "$port/$proto" "$interface"; then
-                case " $suggested ::$interfaces " in
-                    *" $interface "*::*|*::' ')
-                        debug "Port '$port/$proto' is not open on '$interface' by a rule of this script, and stays like that."
-                        continue ;;
-                esac
-            fi
-            port_new="$port_new $port/$proto:$interface"
-            port_kept="$port_kept
-Extra port $port/$proto over $interface"
-        done
-        for interface in $ports_only; do
-            port_kept="$port_kept
-Extra port $port/$proto over $interface"
-        done
-    done
-    rules_then=$(rules_after "$ssh_kept$port_kept" "$ssh_new$port_new")
-    keep_login
-    check_turn_on
+    back_run questions 'interfaces open_ports forward'
 
     if ! command -v ufw >/dev/null 2>&1; then
         log "Installing UFW."

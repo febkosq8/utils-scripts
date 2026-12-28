@@ -2,7 +2,7 @@
 # Log lines, errors, run time and the state file. Also two helpers that keep files and firewall rules clean.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.14.0
+# Version: 1.14.1
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Lines look like [25-Dec-2026 17:05:04 UTC] [LEVEL] [script] message, with [core] for the shared parts. The loader block in
@@ -198,6 +198,7 @@ error() {
 
 fail() {
     say_off=
+    [ -z "$busy_pid" ] || busy_stop
     error_as "$state_script" "$*"
     exit 1
 }
@@ -256,6 +257,59 @@ show_read() {
 # Usage: show_write FILE [USER]. Call it before the script writes FILE itself.
 show_write() {
     say RUN "Writing the file '$1'${2:+ as user '$2'}."
+}
+
+# What these scripts write to a system starts with this name: the marks around a text in a file, and the comment of every UFW rule.
+# fus is short for febkosq8-utils-scripts. Anything without it is made by hand, and is never changed or removed.
+fus_mark='fus: '
+
+# Usage: fus_header NAME [COMMENT]. Prints the lines at the top of a file that is all ours. NAME says what the file is, and COMMENT is how
+# a comment starts in it, # by default. For a part of a file, fus_start prints the lines above that part, and fus_end the one below it.
+# fus_tag prints only the first two lines, for a file that no sync run writes again.
+fus_header() {
+    fus_tag "$@"
+    fus_lost 'to this file' "${2:-#}"
+}
+
+fus_start() {
+    fus_tag "$1 - start" "${2:-#}"
+    fus_lost 'between the start and end line' "${2:-#}"
+}
+
+fus_end() {
+    printf '%s\n' "${2:-#} $fus_mark$1 - end"
+}
+
+fus_tag() {
+    printf '%s\n' "${2:-#} $fus_mark$1" "${2:-#} Managed by fus: $repo"
+}
+
+# Usage: fus_lost WHERE COMMENT.
+fus_lost() {
+    printf '%s\n' "$2 Manual changes $1 will be lost at the next sync run." "$2 Last sync: $(utc_time)"
+}
+
+# Prints what it reads, with the time of now in each header or block that starts with #. Our files on GitHub have no such time yet.
+fus_stamp() {
+    LC_ALL=C awk -v now="# Last sync: $(utc_time)" '
+        after && /^# Last sync: / { after = 0; next }
+        { print; after = 0 }
+        /^# Manual changes .* will be lost at the next sync run\.$/ { print now; after = 1 }'
+}
+
+# Prints what it reads, without the time of the last sync.
+fus_text() {
+    LC_ALL=C sed -e '/^# Last sync: /d' -e '/^\/\/ Last sync: /d'
+}
+
+# Usage: fus_same OLD NEW. Succeeds when only the time of the last sync differs between two files. Without OLD it fails.
+fus_same() {
+    [ -f "$1" ] && [ "$(fus_text <"$1")" = "$(fus_text <"$2")" ]
+}
+
+# Usage: is_managed FILE. Succeeds when one of these scripts wrote FILE, or a part of it. Earlier versions wrote "Written by" and their name.
+is_managed() {
+    grep -Eqs "^(#|//) ($fus_mark|Written by [a-z0-9-]+\\.sh)" "$1"
 }
 
 # Usage: took START. Prints the time since START (from date +%s), such as 1m 12s.
@@ -542,6 +596,7 @@ on_terminal() {
 # Usage: state_end [EXIT_CODE]. Runs on exit: prints the run time and closes the state file.
 state_end() {
     state_rc=${1:-$?}
+    say_off=
     [ -z "$busy_pid" ] || busy_stop
     [ -z "$ask_dir" ] || ask_restore
     [ -z "$state_hook" ] || "$state_hook"
@@ -739,8 +794,8 @@ cat >"$new" && chmod "$2" "$new" && mv -f "$new" "$1" || { rm -f "$new"; exit 1;
 
 # Prints the block that loads nvm and pnpm in a new shell. node.sh adds it, and shell-profile.sh when an older block had those lines.
 node_block() {
+    fus_start 'node settings'
     cat <<'EOF'
-# <--Febkosq8 node - start-->
 export NVM_DIR="$HOME/.nvm"
 [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
 [ -s "$NVM_DIR/bash_completion" ] && . "$NVM_DIR/bash_completion"
@@ -749,8 +804,13 @@ case ":$PATH:" in
   *":$PNPM_HOME/bin:"*) ;;
   *) export PATH="$PNPM_HOME/bin:$PATH" ;;
 esac
-# <--Febkosq8 node - end-->
 EOF
+    fus_end 'node settings'
+}
+
+# Usage: block_marks NAME. Prints the start line of the block NAME, and the one that earlier versions wrote, for grep -F.
+block_marks() {
+    printf '%s\n' "# $fus_mark$1 settings - start" "# <--Febkosq8 $1 - start-->"
 }
 
 # The files that update_block saved a copy of in this run, one per line.
@@ -758,19 +818,26 @@ block_saved=
 
 # Usage: update_block FILE SETTINGS NAME. Replaces the marked block in FILE, or adds it at the end. When it replaces other text, FILE is
 # saved first, once per run, as someone could have changed the block by hand. The name of that copy is then in $block_backup.
+# The marks are the ones of fus_start and fus_end, with "NAME settings".
 update_block() {
-    begin="# <--Febkosq8 $3 - start-->"
-    end="# <--Febkosq8 $3 - end-->"
+    begin="# $fus_mark$3 settings - start"
+    end="# $fus_mark$3 settings - end"
     [ "$(head -n 1 "$2")" = "$begin" ] && [ "$(tail -n 1 "$2")" = "$end" ] || fail "The settings for '$3' are incomplete."
     [ -e "$1" ] || debug "'$1' does not exist yet, so it is made."
     touch "$1"
+    # Earlier versions had other marks. From here on, a block with those is the same as one with the new marks.
+    awk -v begin="$begin" -v end="$end" -v old="# <--Febkosq8 $3 - " '
+        $0 == old "start-->" { $0 = begin }
+        $0 == old "end-->" { $0 = end }
+        { print }
+    ' "$1" > "$work_dir/marked"
 
     # Without a matching end line, removing the old block could remove your own settings.
     awk -v begin="$begin" -v end="$end" '
         $0 == begin { if (inside) exit bad = 1; inside = 1 }
         $0 == end { if (!inside) exit bad = 1; inside = 0 }
         END { exit bad || inside }
-    ' "$1" || fail "The '$begin' and '$end' lines in '$1' do not match up. Fix them by hand first."
+    ' "$work_dir/marked" || fail "The start and end lines of the '$3' block in '$1' do not match up. Fix them by hand first."
 
     # The block stays where it is, so running this again changes nothing else in the file.
     awk -v begin="$begin" -v end="$end" -v block="$2" '
@@ -779,10 +846,10 @@ update_block() {
         !inside { print; last = $0 }
         $0 == end { inside = 0 }
         END { if (!added) { if (last != "") print ""; add() } }
-    ' "$1" > "$work_dir/new"
-    if cmp -s "$1" "$work_dir/new"; then
-        debug "The '$3' block in '$1' is right already, so the text stays the same."
-    elif grep -Fxq -e "$begin" "$1"; then
+    ' "$work_dir/marked" > "$work_dir/new"
+    if fus_same "$1" "$work_dir/new"; then
+        debug "The '$3' block in '$1' is right already, so only the time of the last sync changes."
+    elif grep -Fxq -e "$begin" "$work_dir/marked"; then
         debug "The '$3' block in '$1' is replaced, in the same place."
         if ! printf '%s\n' "$block_saved" | grep -Fxq -e "$1"; then
             block_backup="$1.$(state_stamp).bak"
@@ -799,10 +866,6 @@ $1"
     cat "$work_dir/new" > "$1"
     success "Updated '$1'."
 }
-
-# The comment of every UFW rule from these scripts starts with this. fus is short for febkosq8-utils-scripts. A rule without it
-# is made by hand, and is never changed or removed.
-ufw_mark='fus: '
 
 # Usage: ufw_rows [PORT...]. Reads the output of "ufw show added", and prints a row with tabs for each rule:
 #   1 the rule without its note, with limit as allow and without log, as those open the same
@@ -897,7 +960,7 @@ port_is_open() {
 # ufw would replace that with ours.
 add_rule() {
     show_read ufw show added
-    by_hand=$(ufw show added | ufw_rows | awk -F '\t' -v rule="$1" -v mark="$ufw_mark" '
+    by_hand=$(ufw show added | ufw_rows | awk -F '\t' -v rule="$1" -v mark="$fus_mark" '
         { same = $1; sub(/^(deny|reject) /, "allow ", same); sub(/^route (deny|reject) /, "route allow ", same) }
         !found && same == rule && index($5, mark) != 1 { print $2; found = 1 }')
     case $by_hand in
@@ -905,7 +968,7 @@ add_rule() {
             debug "You have no rule of your own for the same."
             # The rule is plain words, so splitting it is safe.
             # shellcheck disable=SC2086
-            run ufw $1 comment "$ufw_mark$2" ;;
+            run ufw $1 comment "$fus_mark$2" ;;
         deny*|reject*|'route deny'*|'route reject'*)
             warn "Your own rule '$by_hand' closes this. It stays as it is, so nothing opens here. To open it, remove that rule first." ;;
         *) log "Your own rule '$by_hand' is there already. It stays as it is." ;;
@@ -915,7 +978,7 @@ add_rule() {
 # Usage: remove_old_rules PREFIX KEPT. Looks at the rules from these scripts whose note starts with PREFIX.
 # Each one whose note is not a line of KEPT is removed, so a changed port or interface leaves nothing behind.
 remove_old_rules() {
-    prefix=$ufw_mark$1
+    prefix=$fus_mark$1
     kept=$2
     show_read ufw show added
     ufw show added | {
@@ -925,7 +988,7 @@ remove_old_rules() {
                 "ufw "*" comment '$prefix"*"'") ;;
                 *) continue ;;
             esac
-            note=${line#*" comment '$ufw_mark"}
+            note=${line#*" comment '$fus_mark"}
             note=${note%"'"}
             if printf '%s\n' "$kept" | grep -qxF -- "$note"; then rules_kept=$((rules_kept + 1)); continue; fi
             rules_gone=$((rules_gone + 1))

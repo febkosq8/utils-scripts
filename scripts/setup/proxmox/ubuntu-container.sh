@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.21.1'
+version='1.22.0'
 title='Proxmox Ubuntu container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
@@ -430,8 +430,8 @@ file_fetch() {
     file_keys=$fetched
 }
 
-# Reads Febkosq8's own keys into $febkosq8_notes. add-keys.sh reads them again inside the container, but create-user.sh then adds only those
-# in the list that it gets from here.
+# Reads Febkosq8's own keys into $febkosq8_notes. create-user.sh reads them again inside the container, but then adds only those in the list
+# that it gets from here.
 febkosq8_fetch() {
     problem='' febkosq8_notes=
     keys_fetch_once "$base_url/ssh-keys.pub" "$febkosq8_keys" -L --max-redirs 5 --proto-redir '=https'
@@ -441,7 +441,7 @@ febkosq8_fetch() {
 }
 
 # Prints the keys of all chosen sources as rows for key_table. For a key from more places, the first one counts. Febkosq8's come last, as
-# the user gets the others as lines of their own, and add-keys.sh leaves those out.
+# root of the container gets the keys of the other sources, also one that Febkosq8 has too.
 source_rows() {
     url_host=${url#https://}
     key_rows File "$file_keys"
@@ -1691,7 +1691,8 @@ user_step() {
         debug "'$user' needs a password for sudo, so a temporary rule lets this step use it without one."
         temp_sudo_added=1
         # shellcheck disable=SC2016 # The container's shell expands these.
-        run_in_container sh -c 'printf "%s ALL=(ALL:ALL) NOPASSWD: ALL\n" "$1" > "$2" && chmod 440 "$2"' sh "$user" "$temp_sudo" ||
+        run_in_container sh -c 'printf "# fus: temporary sudo rule for %s\n# Managed by fus: %s\n%s ALL=(ALL:ALL) NOPASSWD: ALL\n" "$1" "$3" "$1" > "$2" && chmod 440 "$2"' \
+            sh "$user" "$temp_sudo" "$repo" ||
             fail "Could not let '$user' use sudo for '$step_shown'."
     fi
     show_step "$user" "$script" "$@"
@@ -2089,12 +2090,13 @@ todo_path() {
 }
 
 # Prints the to-do script. It has common.sh inside, so it needs nothing else and works offline. It has no password, key or sign-in
-# link in it.
+# link in it. It has only the lines of fus_tag, as a sync run never changes this script.
 todo_script() {
     cat <<EOF
 #!/bin/sh
+$(fus_tag "to-do script for container $id")
 # Does what is left to do for container $id. Run it as root on the Proxmox host. It removes itself when all is done.
-# Made $made by $state_script.sh $version, $repo
+# Made: $made, by $state_script.sh $version
 set -u
 
 id=$(shell_quote "$id")

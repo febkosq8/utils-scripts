@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.5'
+version='1.6.0'
 title='Latest Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs the newest Git from a source that the system trusts, such as the Git team'\''s own one for Ubuntu.'
@@ -85,26 +85,27 @@ git_debian() {
     backports=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release | tr -d '"')-backports
     backports_file=/etc/apt/sources.list.d/debian-backports.sources
     backports_added=0
+    # A file of an earlier run is written again, and stays when Git is not in there, as other packages can come from it.
+    backports_ours=0
+    ! is_managed "$backports_file" || backports_ours=1
     show_read apt-cache policy
-    if apt-cache policy | grep -q "n=$backports"; then
+    if [ "$backports_ours" -eq 0 ] && apt-cache policy | grep -q "n=$backports"; then
         debug "'$backports' is a package source of this system already."
     elif show_read curl -fsSL "https://deb.debian.org/debian/dists/$backports/Release" -o /dev/null &&
         curl -fsSL "https://deb.debian.org/debian/dists/$backports/Release" -o /dev/null; then
-        log "Adding Debian's own package source '$backports'."
+        [ "$backports_ours" -eq 1 ] || { log "Adding Debian's own package source '$backports'."; backports_added=1; }
         show_write "$backports_file"
         cat > "$backports_file" <<EOF
-# Written by latest-git.sh from $repo
-# Running it again leaves this file as it is.
+$(fus_header 'Debian backports package source')
 Types: deb
 URIs: http://deb.debian.org/debian
 Suites: $backports
 Components: main
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 EOF
-        backports_added=1
         update_packages
     else
-        debug "Debian has no '$backports', or its address did not answer. It is not added."
+        debug "Debian has no '$backports', or its address did not answer. Nothing is written."
     fi
     show_read apt-cache madison git
     if apt-cache madison git | grep -q " $backports/"; then

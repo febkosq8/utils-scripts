@@ -145,6 +145,29 @@ file_has() {
     grep -q -e "$2" "$1"
 }
 
+# Usage: only_time_moved FILE OLD. OLD is the copy that make_older left, so FILE has the time of now and is the same in all else.
+only_time_moved() {
+    ! cmp -s "$1" "$2" && equals "$(sed "s/ Last sync: .*/ Last sync: $script_time/" "$2")" "$(cat "$1")"
+}
+
+# Usage: has_header FILE NAME [COMMENT]. FILE has the lines of fus_header for NAME, each once. COMMENT is # by default.
+has_header() {
+    has_top_lines "$1" "$2" "to this file" "${3:-#}"
+}
+
+# Usage: has_marks FILE NAME. FILE has the lines of fus_start and fus_end for NAME, each once.
+has_marks() {
+    has_top_lines "$1" "$2 - start" "between the start and end line" "#" && equals 1 "$(grep -cxF -e "# fus: $2 - end" "$1")"
+}
+
+# Usage: has_top_lines FILE FIRST WHERE COMMENT.
+has_top_lines() {
+    equals "$4 fus: $2
+$4 Managed by fus: https://github.com/febkosq8/utils-scripts
+$4 Manual changes $3 will be lost at the next sync run.
+$4 Last sync: $script_time" "$(grep -A 3 -xF -e "$4 fus: $2" "$1")"
+}
+
 # Usage: equals WANTED GOT. Both can be several lines. A failure shows the lines that differ.
 equals() {
     [ "$1" = "$2" ] || { diff <(printf '%s\n' "$1") <(printf '%s\n' "$2") | sed -n 's/^</Wanted:/p; s/^>/Got:/p'; return 1; }

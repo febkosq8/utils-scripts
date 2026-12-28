@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.1'
+version='1.7.0'
 title='Shell profile setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Adds Febkosq8'\''s shell settings to a marked block in the current user'\''s .bashrc, and to .zshrc when asked.'
@@ -79,17 +79,18 @@ load_shared() {
 
 # Usage: has_block FILE NAME.
 has_block() {
-    grep -Fxqs -e "# <--Febkosq8 $2 - start-->" "$1"
+    grep -Fxqs -e "$(block_marks "$2")" "$1"
 }
 
 # Usage: update_profile FILE SETTINGS NAME. The same as update_block, but node and pnpm keep working when only the old block loaded them.
 update_profile() {
-    # The part of FILE between the two lines of the old block, without comments.
-    node_lines=$(awk -v begin="# <--Febkosq8 $3 - start-->" -v end="# <--Febkosq8 $3 - end-->" '
-        $0 == begin { inside = 1 }
-        $0 == end { inside = 0 }
+    # The part of FILE between the two lines of the old block, with the marks of now or of earlier versions, without comments.
+    node_lines=$(awk -v mark="# $fus_mark$3 settings - " -v old="# <--Febkosq8 $3 - " '
+        $0 == mark "start" || $0 == old "start-->" { inside = 1 }
+        $0 == mark "end" || $0 == old "end-->" { inside = 0 }
         inside && !/^[ \t]*#/ && /nvm\.sh|PNPM_HOME/' "$1" 2>/dev/null) || :
-    update_block "$1" "$2" "$3"
+    fus_stamp <"$2" >"$work_dir/stamped"
+    update_block "$1" "$work_dir/stamped" "$3"
     if has_block "$1" node; then
         debug "'$1' has the node block already."
         return 0
@@ -114,28 +115,8 @@ update_profile() {
     esac
 }
 
-main() {
-    load_shared common.sh questions.sh
-    state_start "$@"
-    defaults=0
-    zsh=
-    default_zsh=
-    while [ $# -gt 0 ]; do
-        case $1 in
-            --zsh) zsh=1; shift ;;
-            --default-zsh) zsh=1; default_zsh=1; shift ;;
-            --defaults) defaults=1; shift ;;
-            --verbose) verbose=1; shift ;;
-            --state-dir) shift 2 ;;
-            --no-state-file) shift ;;
-            *) fail "Unknown option: '$1'. Usage: $usage" ;;
-        esac
-    done
-
-    machine_start
-    machine_no_sudo "changes your own files"
-    machine_end
-
+# Asks for all that no option gave.
+questions() {
     if [ -z "$zsh" ]; then
         # After an earlier run with zsh, a no would leave its old settings in place.
         zsh_now=n
@@ -166,7 +147,31 @@ main() {
     else
         from_flag "Make zsh your default shell" --default-zsh yes
     fi
+}
 
+main() {
+    load_shared common.sh questions.sh
+    state_start "$@"
+    defaults=0
+    zsh=
+    default_zsh=
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --zsh) zsh=1; shift ;;
+            --default-zsh) zsh=1; default_zsh=1; shift ;;
+            --defaults) defaults=1; shift ;;
+            --verbose) verbose=1; shift ;;
+            --state-dir) shift 2 ;;
+            --no-state-file) shift ;;
+            *) fail "Unknown option: '$1'. Usage: $usage" ;;
+        esac
+    done
+
+    machine_start
+    machine_no_sudo "changes your own files"
+    machine_end
+
+    back_run questions 'zsh default_zsh'
     debug "Set up zsh: $zsh. Make zsh default: $default_zsh."
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0

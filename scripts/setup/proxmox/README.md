@@ -45,7 +45,7 @@ Creates an Ubuntu container, starts it, and runs the [Linux setup](../README.md)
 
 > [!TIP]
 > - The script asks about each option you leave out. Enter picks the default. It does not ask what has only one answer, or where to keep a template that is already downloaded.
-> - Press `$` to go back to the question before. It needs no Enter.
+> - Press `$` to go back to the question before. It needs no Enter, and neither does `y` or `n`.
 > - Press `[Tab]` to type the memory or swap in GB instead of MB.
 > - First you tick the scripts to run. Then each of them that has something to set shows one table, such as "SSH settings (1 of 3)". There `[Space]` switches a row and `[Enter]` accepts the table.
 > - The box of a setting says `on` or `off`. For a value, such as the SSH port, it says `keep` to use the value shown, or `edit` to be asked for another one right after the table.
@@ -124,7 +124,7 @@ For a new container, your answers are saved on the host as the defaults for the 
 | `--add-file-public-ssh-keys <pathToPublicKeys>` | A file on the host with public SSH keys. Root and the user both get them. | `<none>` |
 | `--add-github-user-public-ssh-keys` | The public SSH keys of the `--github-user` account. Root and the user both get them. | Off |
 | `--add-url-public-ssh-keys <urlToPublicKeys>` | The public SSH keys in a text file on the web, one per line. The address must start with `https://` and open without a sign-in. Root and the user both get them. | `<none>` |
-| `--add-febkosq8-public-ssh-keys` | Also gives the user Febkosq8's own public SSH keys, using the [SSH key setup](../../ssh/README.md). Febkosq8 can then log in as this user. | Off |
+| `--add-febkosq8-public-ssh-keys` | Also gives the user Febkosq8's own public SSH keys, the same ones as the [SSH key setup](../../ssh/README.md). Febkosq8 can then log in as this user. | Off |
 | `--add-private-ssh-key <pathToPrivateKey>` | Copies this private SSH key from the host to the user's `~/.ssh`, so the user can sign in to other places, such as GitHub. Repeat it for a key of another type. | `<none>` |
 | `--passwordless-sudo` | `sudo` never asks the user for a password. | On |
 | `--no-passwordless-sudo` | `sudo` asks the user for a password, which you choose [at the end](#what-is-left-to-do). | Off |

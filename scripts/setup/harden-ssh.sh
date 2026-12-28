@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.9.1'
+version='1.10.0'
 title='SSH hardening'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Moves SSH to a chosen port and lets only chosen users log in, by default only with a key. Undoes itself if SSH does not come back.'
@@ -110,7 +110,7 @@ restart_ssh() {
 check_firewall() {
     port_is_open "$port" || case $port_closed_by${port_deny_rule:+-rule} in
         ufw-rule) fail "Your UFW rule '$port_deny_rule' closes port '$port', and it comes before any rule that opens it. To remove it, run: sudo ufw delete $port_deny_rule" ;;
-        ufw) fail "The firewall does not allow port '$port'. Run: sudo ufw allow $port/tcp comment '${ufw_mark}SSH over every interface on port $port'" ;;
+        ufw) fail "The firewall does not allow port '$port'. Run: sudo ufw allow $port/tcp comment '${fus_mark}SSH over every interface on port $port'" ;;
         *) fail "The firewall does not allow port '$port'. Run: sudo firewall-cmd --permanent --add-port=$port/tcp && sudo firewall-cmd --reload" ;;
     esac
 }
@@ -180,14 +180,15 @@ config_rows() {
         END { if (!included) print "-", include_line, "Can clash, is missing" }' "${default_config:-/dev/null}" "$main_config"
 }
 
-# Usage: show_config_rows ROWS. Shows the rows of config_rows as a table.
+# Shows $rows, which are from config_rows, as a table. Not while kept answers are given again.
 show_config_rows() {
+    [ -z "$say_off" ] || return 0
     if [ -n "$default_config" ]; then
         log "These lines of '$main_config' are not in the default file of this system:"
     else
         log "These lines of '$main_config' are your own settings, or can clash with the ones of this script:"
     fi
-    table_rows 'Line|Setting|Note' "$1"
+    table_rows 'Line|Setting|Note' "$rows"
     list_head=$table_head tick_entries=$table_body tick_side=0
     tick_look
     gap
@@ -222,7 +223,7 @@ plan_reset() {
         debug "Lines of '$main_config' that can clash: $(quoted "$clash_rows"). They stay, as this run asks nothing and has no --ssh-reset-config."
         return 0
     fi
-    [ -z "$rows" ] || show_config_rows "$rows"
+    [ -z "$rows" ] || show_config_rows
     if [ -z "$default_config" ]; then
         by_hand=$(printf '%s\n' "$clash_rows" | awk -F '\t' '
             $3 ~ /not at the top/ { move = " Move line \047" $1 "\047 to the top of the file."; next }
@@ -231,12 +232,13 @@ plan_reset() {
         warn "This system keeps no default '$main_config', so this script cannot put it back. If it stops because of the lines above, change them and run it again.$by_hand"
         return 0
     fi
-    # The name is in the question, so it is made here.
-    backup="$main_config.$(state_stamp).bak"
+    # The name is in the question, so it is made here, and only once.
+    backup=${backup:-$main_config.$(state_stamp).bak}
     if [ "$reset_given" -eq 1 ]; then
         reset_config=1
         from_flag "Put the default '$main_config' back" --ssh-reset-config yes
     else
+        ask_show=show_config_rows
         ask_yes "Put the default '$main_config' of this system back first? All lines above are then gone, and your file is saved as '$backup'" n
         reset_config=$answer
     fi
@@ -556,6 +558,165 @@ other_ports() {
     done | sort -u
 }
 
+# Asks for all that no option gave. It changes nothing.
+questions() {
+    plan_reset
+    main_file=$main_config
+    [ "$reset_config" -eq 0 ] || main_file=$default_config
+    reads_config_dir "$main_file" || fail "$not_included$(reset_hint -)"
+    if [ -z "$port" ]; then
+        # This script refuses any other port than the one that another settings file sets.
+        ports_set=$(other_ports)
+        debug "Ports that '$main_file' and other files in '$config_dir' set: $(quoted "$ports_set")."
+        port_now=
+        case $port_before in *' '*) ;; *) port_now=$port_before ;; esac
+        # Without a question, only a port that a line sets, and never one of two. Else the check of the question stops this run.
+        can_ask || [ -z "$port_now" ] || set_on_purpose port || port_now=
+        port=$(only_one "$ports_set")
+        can_ask || [ "$ports_set" != "$port_now" ] || port=$ports_set
+        if [ -n "$port" ]; then
+            check check_port "$port"
+            log "SSH stays on port '$port', as another SSH settings file sets it. To change it, remove the Port line there first."
+        else
+            ask "SSH port to use${port_now:+. Enter keeps the one it uses now}" "$port_now" check_port
+            [ -z "$back" ] || return 0
+            port=$answer
+        fi
+    else
+        from_flag "SSH port" --ssh-port "$port"
+    fi
+    if [ -n "$allow_password" ]; then
+        from_flag "Logins with a password" --ssh-allow-password-login yes
+    else
+        keyboard_note=
+        [ "$(ssh_setting kbdinteractiveauthentication)" != yes ] ||
+            keyboard_note=". Keyboard-interactive login, which can ask for one too, is on now and goes off with both answers"
+        ask_yes "Allow logins with a password? Anyone who can reach the port can then try passwords$keyboard_note" n
+        [ -z "$back" ] || return 0
+        allow_password=$answer
+    fi
+    if [ -z "$allow_root" ]; then
+        # Without a way for root to log in, only a no is possible.
+        allow_root=1
+        find_problem check_users root
+        allow_root=0
+        if [ -z "$problem" ]; then
+            # With password login, root can get in with a password too. An earlier yes without that does not count.
+            ask_about="password login $allow_password"
+            ask_yes "Let root log in too? Whoever gets in as root controls everything" n
+            [ -z "$back" ] || return 0
+            allow_root=$answer
+        elif can_ask; then
+            log "Root login stays off. $problem"
+        else
+            debug "Root login stays off. $problem"
+        fi
+    else
+        check check_users root
+        from_flag "Root login" --ssh-allow-root-login yes
+    fi
+    # This run takes these lines away, and must not let in whom they refuse.
+    refusals=$({
+        [ ! -f "$config_file" ] || refusals_in "$config_file"
+        [ "$reset_config" -eq 0 ] || refusals_in "$main_config"
+    })
+    refused_users=$(printf '%s\n' "$refusals" | sed -n 's/^user //p')
+    refusing_lines=$(printf '%s\n' "$refusals" | sed -n 's/^line //p' | paste -sd , - | sed 's/,/, /g')
+    if [ -n "$refusing_lines" ]; then
+        [ -n "$users" ] || can_ask || fail "This run would drop lines that refuse users now, and it cannot tell whom: $refusing_lines. Nothing was changed. Remove these lines, or give the users who may log in with --user <userName>."
+        warn "This run drops lines that refuse users now: $refusing_lines. Users who may log in after this can then do so from every address and in any group."
+    fi
+    if [ -z "$users" ]; then
+        with='an SSH key'
+        [ "$allow_password" -eq 0 ] || with='an SSH key or a password'
+        can_log_in=$({
+            key_users
+            [ "$allow_password" -eq 0 ] || getent passwd | cut -d: -f1 | while read -r name; do ! has_password "$name" || printf '%s\n' "$name"; done
+        } | LC_ALL=C grep -E "$name_pattern" | awk '$0 != "root" && !seen[$0]++')
+        ! can_ask || [ -n "$can_log_in" ] || fail "No user has $with yet. Run create-user.sh first."
+        users_now=$(allowed_now | while read -r name; do matches "$refused_users" "$name" || printf '%s\n' "$name"; done)
+        [ -z "$refused_users" ] || log "DenyUsers refuses these users now, so they are left out: $(quoted "$refused_users")."
+        ticked=$(printf '%s\n' "$users_now" | paste -sd ' ' -)
+        debug "Users with $with, without root: $(quoted "$can_log_in"). AllowUsers names now: $(quoted "$users_now")."
+        # The user who runs this is the one most likely to need it. Without a question, only the ones of now stay.
+        if can_ask; then
+            matches "$refused_users" "${SUDO_USER:-}" || ticked="${SUDO_USER:-} $ticked"
+            # Whom these lines refuse is not worked out here, so the user picks everyone.
+            [ -z "$refusing_lines" ] || ticked=
+            debug "These start ticked, if they have $with: $(quoted "$ticked"), with the one who called sudo in front."
+        fi
+        lost_users=$(printf '%s\n' "$users_now" | while read -r name; do printf '%s\n' "$can_log_in" | grep -Fxq -e "$name" || printf '%s\n' "$name"; done)
+        [ -z "$lost_users" ] ||
+            warn "AllowUsers lets these users in now, but they cannot log in after this, without $with: $(quoted "$lost_users"). Add one and run this again to keep them."
+        # This run replaces that file, and a name without the address would let the user in from everywhere.
+        address_limits=
+        [ ! -f "$config_file" ] || address_limits=$(allow_entries_in "$config_file" | awk '/@/')
+        if [ -n "$address_limits" ]; then
+            can_ask || fail "The AllowUsers line in '$config_file' has an address limit that this script cannot keep: $(quoted "$address_limits"). Nothing was changed. Give the users who may log in from every address with --user <userName>."
+            warn "The address limit in the AllowUsers line of '$config_file' is not kept: $(quoted "$address_limits"). Users who may log in can then do so from every address."
+        fi
+        answer=$(only_one "$can_log_in")
+        # Never let in a user whom SSH refuses now without a question, and never lock out the user who runs this without one. Root has a
+        # question of its own.
+        if [ -n "$refusing_lines" ] || matches "$refused_users" "$answer" ||
+            { [ -n "$allow_names" ] && ! printf '%s\n' "$users_now" | grep -Fxq -e "$answer"; } ||
+            { [ "${SUDO_USER:-root}" != root ] && ! printf '%s\n' "$can_log_in" | grep -Fxq -e "$SUDO_USER"; }; then
+            answer=
+        fi
+        if [ -n "$answer" ]; then
+            check check_users "$answer"
+            log "User '$answer' may log in, as the only one with $with."
+        else
+            table_rows 'User|ID|Home' "$(printf '%s\n' "$can_log_in" | user_rows)"
+            # With a reset, other lines can go, and then the earlier ticks do not count.
+            ask_about=$(printf '%s\n' "$refusals" | tr '\t\n' '  ')
+            tick "Users who may log in. Only users with $with are listed" "$ticked" "$table_body" check_users "$table_head"
+            [ -z "$back" ] || return 0
+        fi
+        users=" $answer"
+    else
+        from_flag "Users who may log in" --user "${users# }"
+    fi
+    case "$allow_root$users " in 0*|*' root '*) ;; *) users=" root$users" ;; esac
+    caller=${SUDO_USER:-root}
+    keep_option="--user $caller"
+    [ "$caller" != root ] || keep_option=--ssh-allow-root-login
+    case "$users " in
+        *" $caller "*) ;;
+        *) ! can_log_in_now "$caller" || warn_alone "You run this as '$caller', who will not be able to log in over SSH after this. To keep that login, give '$caller' an SSH key, and run this again with '$keep_option' added." ;;
+    esac
+    # The defaults of the next questions are what SSH uses now, also after a reset. A new system has no line of its own for these.
+    tries_now=3 block_now=n x11_now=n
+    ! set_on_purpose maxauthtries || tries_now=$value_now
+    ! set_on_purpose disableforwarding || [ "$value_now" != yes ] || block_now=y
+    ! set_on_purpose x11forwarding || [ "$value_now" != yes ] || x11_now=y
+    if [ -n "$max_tries" ]; then
+        from_flag "Login tries per connection" --ssh-max-login-tries "$max_tries"
+    elif [ -n "$(check_tries "$tries_now")" ]; then
+        max_tries=$tries_now
+        log "Login tries per connection stay at '$tries_now', which is not from 1 to 10. To change that, use --ssh-max-login-tries <tryCount>."
+    else
+        ask "Login tries per connection, from 1 to 10. Each key your SSH program offers counts as one" "$tries_now" check_tries
+        [ -z "$back" ] || return 0
+        max_tries=$answer
+    fi
+    # The two cannot go together, so a yes to one answers the other.
+    if [ -n "$allow_x11" ]; then
+        block_forwarding=0
+        from_flag "Block forwarding" --ssh-allow-x11-forwarding no
+        from_flag "X11 forwarding" --ssh-allow-x11-forwarding yes
+    elif [ -n "$block_forwarding" ]; then
+        allow_x11=0
+        from_flag "Block forwarding" --ssh-block-forwarding yes
+        from_flag "X11 forwarding" --ssh-block-forwarding no
+    else
+        ask_yes "Block forwarding, such as tunnels? With yes, VS Code Remote and ProxyJump through this server stop working" "$block_now"
+        block_forwarding=$answer
+        [ "$block_forwarding" -eq 0 ] || allow_x11=0
+        [ -n "$allow_x11" ] || { ask_yes "Allow X11 forwarding, to show programs of this server on your own screen?" "$x11_now"; allow_x11=$answer; }
+    fi
+}
+
 main() {
     load_shared common.sh questions.sh
     state_start "$@"
@@ -634,152 +795,7 @@ main() {
     port_before=$(printf '%s\n' "$ssh_now" | awk '$1 == "port" { print $2 }' | sort -u | paste -sd ' ' -)
     # Root and password logins start at no in the questions, also when they are on. So this line says what is on now.
     log "SSH now: port '${port_before:-unknown}', root login '$(ssh_setting permitrootlogin)', password login '$(ssh_setting passwordauthentication)', keyboard-interactive login '$(ssh_setting kbdinteractiveauthentication)'."
-    plan_reset
-    main_file=$main_config
-    [ "$reset_config" -eq 0 ] || main_file=$default_config
-    reads_config_dir "$main_file" || fail "$not_included$(reset_hint -)"
-    if [ -z "$port" ]; then
-        # This script refuses any other port than the one that another settings file sets.
-        ports_set=$(other_ports)
-        debug "Ports that '$main_file' and other files in '$config_dir' set: $(quoted "$ports_set")."
-        port_now=
-        case $port_before in *' '*) ;; *) port_now=$port_before ;; esac
-        # Without a question, only a port that a line sets, and never one of two. Else the check of the question stops this run.
-        can_ask || [ -z "$port_now" ] || set_on_purpose port || port_now=
-        port=$(only_one "$ports_set")
-        can_ask || [ "$ports_set" != "$port_now" ] || port=$ports_set
-        if [ -n "$port" ]; then
-            check check_port "$port"
-            log "SSH stays on port '$port', as another SSH settings file sets it. To change it, remove the Port line there first."
-        else
-            ask "SSH port to use${port_now:+. Enter keeps the one it uses now}" "$port_now" check_port
-            port=$answer
-        fi
-    else
-        from_flag "SSH port" --ssh-port "$port"
-    fi
-    if [ -n "$allow_password" ]; then
-        from_flag "Logins with a password" --ssh-allow-password-login yes
-    else
-        keyboard_note=
-        [ "$(ssh_setting kbdinteractiveauthentication)" != yes ] ||
-            keyboard_note=". Keyboard-interactive login, which can ask for one too, is on now and goes off with both answers"
-        ask_yes "Allow logins with a password? Anyone who can reach the port can then try passwords$keyboard_note" n
-        allow_password=$answer
-    fi
-    if [ -z "$allow_root" ]; then
-        # Without a way for root to log in, only a no is possible.
-        allow_root=1
-        find_problem check_users root
-        allow_root=0
-        if [ -z "$problem" ]; then
-            ask_yes "Let root log in too? Whoever gets in as root controls everything" n
-            allow_root=$answer
-        elif can_ask; then
-            log "Root login stays off. $problem"
-        else
-            debug "Root login stays off. $problem"
-        fi
-    else
-        check check_users root
-        from_flag "Root login" --ssh-allow-root-login yes
-    fi
-    # This run takes these lines away, and must not let in whom they refuse.
-    refusals=$({
-        [ ! -f "$config_file" ] || refusals_in "$config_file"
-        [ "$reset_config" -eq 0 ] || refusals_in "$main_config"
-    })
-    refused_users=$(printf '%s\n' "$refusals" | sed -n 's/^user //p')
-    refusing_lines=$(printf '%s\n' "$refusals" | sed -n 's/^line //p' | paste -sd , - | sed 's/,/, /g')
-    if [ -n "$refusing_lines" ]; then
-        [ -n "$users" ] || can_ask || fail "This run would drop lines that refuse users now, and it cannot tell whom: $refusing_lines. Nothing was changed. Remove these lines, or give the users who may log in with --user <userName>."
-        warn "This run drops lines that refuse users now: $refusing_lines. Users who may log in after this can then do so from every address and in any group."
-    fi
-    if [ -z "$users" ]; then
-        with='an SSH key'
-        [ "$allow_password" -eq 0 ] || with='an SSH key or a password'
-        can_log_in=$({
-            key_users
-            [ "$allow_password" -eq 0 ] || getent passwd | cut -d: -f1 | while read -r name; do ! has_password "$name" || printf '%s\n' "$name"; done
-        } | LC_ALL=C grep -E "$name_pattern" | awk '$0 != "root" && !seen[$0]++')
-        ! can_ask || [ -n "$can_log_in" ] || fail "No user has $with yet. Run create-user.sh first."
-        users_now=$(allowed_now | while read -r name; do matches "$refused_users" "$name" || printf '%s\n' "$name"; done)
-        [ -z "$refused_users" ] || log "DenyUsers refuses these users now, so they are left out: $(quoted "$refused_users")."
-        ticked=$(printf '%s\n' "$users_now" | paste -sd ' ' -)
-        debug "Users with $with, without root: $(quoted "$can_log_in"). AllowUsers names now: $(quoted "$users_now")."
-        # The user who runs this is the one most likely to need it. Without a question, only the ones of now stay.
-        if can_ask; then
-            matches "$refused_users" "${SUDO_USER:-}" || ticked="${SUDO_USER:-} $ticked"
-            # Whom these lines refuse is not worked out here, so the user picks everyone.
-            [ -z "$refusing_lines" ] || ticked=
-            debug "These start ticked, if they have $with: $(quoted "$ticked"), with the one who called sudo in front."
-        fi
-        lost_users=$(printf '%s\n' "$users_now" | while read -r name; do printf '%s\n' "$can_log_in" | grep -Fxq -e "$name" || printf '%s\n' "$name"; done)
-        [ -z "$lost_users" ] ||
-            warn "AllowUsers lets these users in now, but they cannot log in after this, without $with: $(quoted "$lost_users"). Add one and run this again to keep them."
-        # This run replaces that file, and a name without the address would let the user in from everywhere.
-        address_limits=
-        [ ! -f "$config_file" ] || address_limits=$(allow_entries_in "$config_file" | awk '/@/')
-        if [ -n "$address_limits" ]; then
-            can_ask || fail "The AllowUsers line in '$config_file' has an address limit that this script cannot keep: $(quoted "$address_limits"). Nothing was changed. Give the users who may log in from every address with --user <userName>."
-            warn "The address limit in the AllowUsers line of '$config_file' is not kept: $(quoted "$address_limits"). Users who may log in can then do so from every address."
-        fi
-        answer=$(only_one "$can_log_in")
-        # Never let in a user whom SSH refuses now without a question, and never lock out the user who runs this without one. Root has a
-        # question of its own.
-        if [ -n "$refusing_lines" ] || matches "$refused_users" "$answer" ||
-            { [ -n "$allow_names" ] && ! printf '%s\n' "$users_now" | grep -Fxq -e "$answer"; } ||
-            { [ "${SUDO_USER:-root}" != root ] && ! printf '%s\n' "$can_log_in" | grep -Fxq -e "$SUDO_USER"; }; then
-            answer=
-        fi
-        if [ -n "$answer" ]; then
-            check check_users "$answer"
-            log "User '$answer' may log in, as the only one with $with."
-        else
-            table_rows 'User|ID|Home' "$(printf '%s\n' "$can_log_in" | user_rows)"
-            tick "Users who may log in. Only users with $with are listed" "$ticked" "$table_body" check_users "$table_head"
-        fi
-        users=" $answer"
-    else
-        from_flag "Users who may log in" --user "${users# }"
-    fi
-    case "$allow_root$users " in 0*|*' root '*) ;; *) users=" root$users" ;; esac
-    caller=${SUDO_USER:-root}
-    keep_option="--user $caller"
-    [ "$caller" != root ] || keep_option=--ssh-allow-root-login
-    case "$users " in
-        *" $caller "*) ;;
-        *) ! can_log_in_now "$caller" || warn_alone "You run this as '$caller', who will not be able to log in over SSH after this. To keep that login, give '$caller' an SSH key, and run this again with '$keep_option' added." ;;
-    esac
-    # The defaults of the next questions are what SSH uses now, also after a reset. A new system has no line of its own for these.
-    tries_now=3 block_now=n x11_now=n
-    ! set_on_purpose maxauthtries || tries_now=$value_now
-    ! set_on_purpose disableforwarding || [ "$value_now" != yes ] || block_now=y
-    ! set_on_purpose x11forwarding || [ "$value_now" != yes ] || x11_now=y
-    if [ -n "$max_tries" ]; then
-        from_flag "Login tries per connection" --ssh-max-login-tries "$max_tries"
-    elif [ -n "$(check_tries "$tries_now")" ]; then
-        max_tries=$tries_now
-        log "Login tries per connection stay at '$tries_now', which is not from 1 to 10. To change that, use --ssh-max-login-tries <tryCount>."
-    else
-        ask "Login tries per connection, from 1 to 10. Each key your SSH program offers counts as one" "$tries_now" check_tries
-        max_tries=$answer
-    fi
-    # The two cannot go together, so a yes to one answers the other.
-    if [ -n "$allow_x11" ]; then
-        block_forwarding=0
-        from_flag "Block forwarding" --ssh-allow-x11-forwarding no
-        from_flag "X11 forwarding" --ssh-allow-x11-forwarding yes
-    elif [ -n "$block_forwarding" ]; then
-        allow_x11=0
-        from_flag "Block forwarding" --ssh-block-forwarding yes
-        from_flag "X11 forwarding" --ssh-block-forwarding no
-    else
-        ask_yes "Block forwarding, such as tunnels? With yes, VS Code Remote and ProxyJump through this server stop working" "$block_now"
-        block_forwarding=$answer
-        [ "$block_forwarding" -eq 0 ] || allow_x11=0
-        [ -n "$allow_x11" ] || { ask_yes "Allow X11 forwarding, to show programs of this server on your own screen?" "$x11_now"; allow_x11=$answer; }
-    fi
+    back_run questions 'reset_config port allow_password allow_root users max_tries block_forwarding allow_x11'
     disable_forwarding=no x11_forwarding=no
     [ "$block_forwarding" -eq 0 ] || disable_forwarding=yes
     [ "$allow_x11" -eq 0 ] || x11_forwarding=yes
@@ -840,8 +856,7 @@ main() {
 
     log "Writing '$config_file'."
     {
-        printf '# Written by harden-ssh.sh from %s\n' "$repo"
-        printf '# Running it again replaces this file.\n'
+        fus_header 'SSH server settings'
         [ "$write_port" -eq 0 ] || printf 'Port %s\n' "$port"
         printf 'PermitRootLogin %s\n' "$root_login"
         printf 'PermitEmptyPasswords no\n'
@@ -854,6 +869,7 @@ main() {
         printf '# Only these users can log in. For more than one, put a space between the names: AllowUsers <userName> <userName>\n'
         printf 'AllowUsers%s\n' "$users"
     } > "$work_dir/new.conf"
+    ! fus_same "$config_file" "$work_dir/new.conf" || debug "'$config_file' is right already. Only the time of the last sync changes."
     # Without this, a pipe that closes, as with "| tee", would end the script at once and skip on_exit.
     trap '' PIPE
     undo='file'

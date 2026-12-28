@@ -49,9 +49,12 @@ answer_script used sync-machine.sh '|||'
 check first-run "exit code 0" has_exit_code 0
 check first-run "no question about answers without a file" not offers_answers
 check first-run "only the ticked step runs" only_base_system_ran
-check first-run "the file starts with the full time in UTC" grep -Eqx "$time_pattern" <(head -1 "$test_folder/first-answers")
+check first-run "the file starts with our header and the full time in UTC" \
+    equals "# fus: answers of the last run of sync-machine
+# Managed by fus: https://github.com/febkosq8/utils-scripts
+$script_time" "$(head -3 "$test_folder/first-answers")"
 check first-run "besides that it has only the ticks" \
-    grep -Eqx "steps${tab_character}base-system\|base-system create-user .*" <(tail -n +2 "$test_folder/first-answers")
+    grep -Eqx "steps${tab_character}base-system\|base-system create-user .*" <(tail -n +4 "$test_folder/first-answers")
 check first-run "only the user can read it" equals 0600 "$first_mode"
 # The command has several lines, and the file is at the end of the last one.
 check first-run "it is written as the user, not as root" \
@@ -81,6 +84,18 @@ answer_script old-step sync-machine.sh '||n'
 check old-step "one line names it" shows_times 1 "INFO.*no such step anymore: 'old-step'\.$"
 check old-step "it is not one of the steps" shows "INFO.*Steps: base-system "
 check old-step "a step that had no tick has none now" not shows "INFO.*Steps: .*docker"
+
+#@ sync-machine
+reset_system
+fake_quick_steps
+export SUDO_USER=me
+
+test_case "saved ticks: remote-desktop stays out without a desktop"
+save_ticks 'base-system remote-desktop' 'base-system docker remote-desktop'
+answer_script no-desktop sync-machine.sh '||n'
+check no-desktop "the other ticks are offered" offers_answers
+check no-desktop "the row is off limits" shows '\[-\] remote-desktop '
+check no-desktop "it is not one of the steps" not shows "INFO.*Steps: .*remote-desktop"
 
 #@ sync-machine
 reset_system

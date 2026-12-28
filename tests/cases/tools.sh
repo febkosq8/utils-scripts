@@ -372,9 +372,8 @@ check npm-fails "the PM2 steps are shown" shows "pm2 kill$"
 
 test_case "node block, twice"
 check npm-fails "a second run changes nothing in .bashrc" cmp "$test_folder/bashrc-after-first" "$home_folder/.bashrc"
-check npm-fails "1 start line in .bashrc" equals 1 "$(count_exact_lines "$home_folder/.bashrc" "# <--Febkosq8 node - start-->")"
-check npm-fails "1 end line in .bashrc" equals 1 "$(count_exact_lines "$home_folder/.bashrc" "# <--Febkosq8 node - end-->")"
-check npm-fails "1 start line in .zshrc" equals 1 "$(count_exact_lines "$home_folder/.zshrc" "# <--Febkosq8 node - start-->")"
+check npm-fails "the block is in .bashrc once" has_marks "$home_folder/.bashrc" "node settings"
+check npm-fails "the block is in .zshrc once" has_marks "$home_folder/.zshrc" "node settings"
 check npm-fails "your own line stays" file_has "$home_folder/.bashrc" "^mine$"
 
 #@ node
@@ -388,6 +387,11 @@ check answer-no "the table has a row for a package" shows "^  @me/tool  *1\.0\.0
 check answer-no "the question has the count" shows "Bring your '4' global packages along, in their newest versions? (Y/n): "
 check answer-no "npm installs nothing" not called_like "npm install"
 check answer-no "pnpm is not called" not called_like pnpm
+
+test_case "ask: node, going back changes an answer"
+answer_script back node.sh 'n|y|$|n|' --node-version 24
+check back "exit code 0" has_exit_code 0
+check back "pnpm is not called" not called_like pnpm
 
 run_script skip-option node.sh --defaults --node-skip-global-packages --pm2
 check skip-option "the option to skip them: exit code 0" has_exit_code 0
@@ -560,6 +564,9 @@ answer_script kept git.sh "||" --no-state-file
 check kept "exit code 0" has_exit_code 0
 check kept "Enter keeps the key" equals AAAA000000000002 "$(git_setting user.signingkey)"
 check kept "Enter keeps signing on" equals true "$(git_setting commit.gpgsign)"
+answer_script back git.sh '|C D|$|E F|' --no-state-file
+check back "going back: exit code 0" has_exit_code 0
+check back "going back: the new name counts" equals "E F" "$(git_setting user.name)"
 HOME=$home_folder git config --global user.signingkey gone@example.com
 run_script defaults git.sh --defaults --no-state-file
 check defaults "a key that is gone, without questions: exit code 0" has_exit_code 0

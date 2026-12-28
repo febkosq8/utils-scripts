@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.9.0'
+version='1.10.0'
 title='Automatic updates setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on daily automatic updates at 03:00, server time. The system restarts 20 minutes after the update, only when an update needs it.'
@@ -161,15 +161,19 @@ settings_dnf() {
         return 0
     fi
     dnf_ours=0
-    ! is_ours "$dnf_file" || dnf_ours=1
+    ! is_managed "$dnf_file" || dnf_ours=1
     show_read rpm -Vf "$dnf_file"
     # rpm shows a 5 as the third sign when the text of a file is not the one of its package.
     if [ "$dnf_ours" -eq 0 ] && rpm -qf "$dnf_file" >/dev/null 2>&1 && ! rpm -Vf "$dnf_file" 2>/dev/null | grep -q "^..5.* $dnf_file\$"; then
         debug "'$dnf_file' is the untouched file of the package, so nothing in it counts as chosen."
         return 0
     fi
-    # Everything below [commands], such as mail settings.
-    dnf_sections=$(awk '/^[ \t]*\[/ { other = !/^[ \t]*\[commands\]/ } other' "$dnf_file")
+    # Everything below [commands], such as mail settings, and what you added below our end line. Without the empty lines before it, as
+    # they would add up.
+    dnf_sections=$(awk -v end="$(fus_end 'automatic updates')" '
+        $0 == end { other = 1; next }
+        /^[ \t]*\[/ { other = !/^[ \t]*\[commands\]/ }
+        other && (NF || shown) { print; shown = 1 }' "$dnf_file")
     [ "$(dnf_value upgrade_type)" != security ] || security_only=1
     value_now=$(dnf_value reboot)
     command_now=$(dnf_value reboot_command)
@@ -204,17 +208,11 @@ settings_pacman() {
     debug "In force in '$arch_service': restart '$restart_now', time $(quoted "$time_now")."
 }
 
-# Usage: is_ours FILE. Succeeds when an earlier run wrote FILE. Only the start of its first line counts, as earlier versions wrote no
-# address behind it.
-is_ours() {
-    [ -f "$1" ] && head -n 1 "$1" | grep -Eq '^(#|//) Written by auto-updates\.sh'
-}
-
 # Usage: save_copy FILE. Saves a copy of a FILE that this script did not write, before it is replaced.
 save_copy() {
     if [ ! -f "$1" ]; then
         debug "There is no '$1' yet, so no copy is saved."
-    elif is_ours "$1"; then
+    elif is_managed "$1"; then
         debug "'$1' is from an earlier run of this script, so no copy of it is saved."
     else
         backup="$1.$(state_stamp).bak"
@@ -236,9 +234,9 @@ read_timer() {
         timer_delay=$(printf '%s\n' "$timer_shown" | sed -n 's/^RandomizedDelayUSec=//p')
     fi
     debug "Time of '$1' that a file in /etc sets: $(quoted "$timer_times"), with a delay of $(quoted "$timer_delay"). With $none_text, it becomes '$2'."
-    [ -n "$timer_times" ] || { timer_times="*-*-* $2" timer_delay=15m; }
+    [ -n "$timer_times" ] || { timer_times="*-*-* $2" timer_delay=15min; }
     timer_lines="$(printf '%s\n' "$timer_times" | sed 's/^/OnCalendar=/')
-RandomizedDelaySec=${timer_delay:-15m}"
+RandomizedDelaySec=${timer_delay:-15min}"
     updates_when=$(printf '%s\n' "$timer_times" | sed -n 's/^\*-\*-\* \([0-9]*:[0-9]*\)$/\1/p')
     if [ "$timer_times" = "*-*-* $updates_when" ]; then updates_when="every day at '$updates_when'"; else updates_when="at these times: $(quoted "$timer_times")"; fi
     [ "$timer_times" = "*-*-* $2" ] || log "The timer '$1' runs $updates_when now. That stays as it is."
@@ -251,8 +249,8 @@ set_timer() {
     run mkdir -p "/etc/systemd/system/$1.d"
     show_write "/etc/systemd/system/$1.d/override.conf"
     cat > "/etc/systemd/system/$1.d/override.conf" <<EOF
-# Written by auto-updates.sh from $repo
-# Running it again replaces this file, but keeps the times in it.
+$(fus_header 'time of automatic updates')
+# Only the times stay as they are set here.
 [Timer]
 OnCalendar=
 $timer_lines
@@ -297,8 +295,7 @@ updates_apt() {
     # Automatic-Reboot-Time goes to the shutdown command as it is, after the updates are in.
     show_write /etc/apt/apt.conf.d/52auto-updates
     cat > /etc/apt/apt.conf.d/52auto-updates <<EOF
-// Written by auto-updates.sh from $repo
-// Running it again replaces this file.
+$(fus_header 'automatic updates' //)
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 $origins
@@ -337,9 +334,10 @@ updates_dnf() {
     [ "$security_only" -eq 0 ] || upgrade_type=security
     # The timer already waits a random time. Without random_sleep = 0, dnf 4 adds up to 5 minutes to that.
     {
-        printf '# Written by auto-updates.sh from %s\n# Running it again replaces the part [commands]. The other parts stay.\n' "$repo"
+        fus_start 'automatic updates'
         printf '[commands]\nupgrade_type = %s\nrandom_sleep = 0\ndownload_updates = yes\napply_updates = yes\n' "$upgrade_type"
         [ "$reboot" = false ] || printf 'reboot = %s\nreboot_command = %s\n' "$dnf_reboot" "${reboot_command:-shutdown -r $reboot_when}"
+        fus_end 'automatic updates'
         printf '\n%s\n' "${dnf_sections:-[emitters]
 emit_via = stdio}"
     } > "$dnf_file"
@@ -359,8 +357,7 @@ updates_pacman() {
     save_copy "$arch_service"
     show_write "$arch_service"
     cat > "$arch_service" <<EOF
-# Written by auto-updates.sh from $repo
-# Running it again replaces this file.
+$(fus_header 'automatic updates')
 [Unit]
 Description=Install all updates
 Wants=network-online.target
@@ -373,8 +370,8 @@ EOF
     save_copy /etc/systemd/system/auto-updates.timer
     show_write /etc/systemd/system/auto-updates.timer
     cat > /etc/systemd/system/auto-updates.timer <<EOF
-# Written by auto-updates.sh from $repo
-# Running it again replaces this file, but keeps the times in it.
+$(fus_header 'time of automatic updates')
+# Only the times stay as they are set here.
 [Unit]
 Description=Install all updates every day
 
@@ -391,6 +388,56 @@ EOF
 
 check_minutes() {
     in_range "$1" 1 1440 || printf "Not a number of minutes: '%s'. Use a whole number from 1 to 1440.\n" "$1"
+}
+
+# Asks for all that no option gave. The defaults are what is set on this machine now.
+questions() {
+    if [ "$security_only" -eq 1 ]; then
+        ask_yes "Only security updates install by themselves now. Install the normal updates too?" n
+        if [ "$answer" -eq 1 ]; then security_only=0; else log "Only security updates install by themselves. That stays as it is."; fi
+    fi
+
+    if [ -z "$reboot_at$reboot_after$reboot" ]; then
+        by_clock='At a clock time'
+        by_minutes='Some minutes after the update has finished'
+        by_now=
+        when_now=$by_minutes at_now=03:45 after_now=20
+        case $time_now in
+            '') debug "No restart time is set on this machine, so the default is '$after_now' minutes after the update." ;;
+            +*) if [ -z "$(check_minutes "${time_now#+}")" ]; then after_now=${time_now#+}; else by_now="As it is set now: '$time_now'"; fi ;;
+            *) if [ -z "$(check_time "$time_now")" ]; then when_now=$by_clock at_now=$time_now; else by_now="As it is set now: '$time_now'"; fi ;;
+        esac
+        when_now=${by_now:-$when_now}
+        debug "Default for a restart: '${restart_now:-y}', $(if [ -n "$restart_now" ]; then echo 'as it is set on this machine'; else echo 'as nothing on this machine sets it'; fi). When: $when_now."
+        ask_yes "Restart if an update needs it, at a time you choose next? Apps then stop for a short time" "${restart_now:-y}"
+        if [ "$answer" -eq 0 ]; then
+            reboot=false
+        else
+            [ -z "$by_now" ] || set -- "$by_now" "$by_now"
+            choose "When to restart if an update needs it" "$when_now" "$(printf '%s\t%s\n' "$by_minutes" "$by_minutes" "$by_clock" "$by_clock" "$@")" 'When'
+            [ -z "$back" ] || return 0
+            if [ -n "$by_now" ] && [ "$answer" = "$by_now" ]; then
+                reboot_when=$time_now reboot_command=$command_now
+                log "The restart time '$time_now' is none that this script sets itself. It stays as it is."
+            elif [ "$answer" = "$by_clock" ]; then
+                ask "Time to restart if an update needs it, in '$(date +%Z)' time" "$at_now" check_time
+                reboot_at=$answer
+            else
+                ask "Minutes to wait after the update, from 1 to 1440" "$after_now" check_minutes
+                reboot_after=$answer
+            fi
+        fi
+    elif [ -n "$reboot_at" ]; then
+        dnf_reboot=when-needed
+        from_flag "Restart if an update needs it" --auto-updates-reboot-at yes
+        from_flag "Time to restart" --auto-updates-reboot-at "$reboot_at"
+    elif [ -n "$reboot_after" ]; then
+        dnf_reboot=when-needed
+        from_flag "Restart if an update needs it" --auto-updates-reboot-after yes
+        from_flag "Minutes to wait after the update" --auto-updates-reboot-after "$reboot_after"
+    else
+        from_flag "Restart if an update needs it" --auto-updates-no-reboot no
+    fi
 }
 
 main() {
@@ -437,51 +484,7 @@ main() {
     else
         settings_pacman
     fi
-    if [ "$security_only" -eq 1 ]; then
-        ask_yes "Only security updates install by themselves now. Install the normal updates too?" n
-        if [ "$answer" -eq 1 ]; then security_only=0; else log "Only security updates install by themselves. That stays as it is."; fi
-    fi
-
-    if [ -z "$reboot_at$reboot_after$reboot" ]; then
-        by_clock='At a clock time'
-        by_minutes='Some minutes after the update has finished'
-        by_now=
-        when_now=$by_minutes at_now=03:45 after_now=20
-        case $time_now in
-            '') debug "No restart time is set on this machine, so the default is '$after_now' minutes after the update." ;;
-            +*) if [ -z "$(check_minutes "${time_now#+}")" ]; then after_now=${time_now#+}; else by_now="As it is set now: '$time_now'"; fi ;;
-            *) if [ -z "$(check_time "$time_now")" ]; then when_now=$by_clock at_now=$time_now; else by_now="As it is set now: '$time_now'"; fi ;;
-        esac
-        when_now=${by_now:-$when_now}
-        debug "Default for a restart: '${restart_now:-y}', $(if [ -n "$restart_now" ]; then echo 'as it is set on this machine'; else echo 'as nothing on this machine sets it'; fi). When: $when_now."
-        ask_yes "Restart if an update needs it, at a time you choose next? Apps then stop for a short time" "${restart_now:-y}"
-        if [ "$answer" -eq 0 ]; then
-            reboot=false
-        else
-            [ -z "$by_now" ] || set -- "$by_now" "$by_now"
-            choose "When to restart if an update needs it" "$when_now" "$(printf '%s\t%s\n' "$by_minutes" "$by_minutes" "$by_clock" "$by_clock" "$@")" 'When'
-            if [ -n "$by_now" ] && [ "$answer" = "$by_now" ]; then
-                reboot_when=$time_now reboot_command=$command_now
-                log "The restart time '$time_now' is none that this script sets itself. It stays as it is."
-            elif [ "$answer" = "$by_clock" ]; then
-                ask "Time to restart if an update needs it, in '$(date +%Z)' time" "$at_now" check_time
-                reboot_at=$answer
-            else
-                ask "Minutes to wait after the update, from 1 to 1440" "$after_now" check_minutes
-                reboot_after=$answer
-            fi
-        fi
-    elif [ -n "$reboot_at" ]; then
-        dnf_reboot=when-needed
-        from_flag "Restart if an update needs it" --auto-updates-reboot-at yes
-        from_flag "Time to restart" --auto-updates-reboot-at "$reboot_at"
-    elif [ -n "$reboot_after" ]; then
-        dnf_reboot=when-needed
-        from_flag "Restart if an update needs it" --auto-updates-reboot-after yes
-        from_flag "Minutes to wait after the update" --auto-updates-reboot-after "$reboot_after"
-    else
-        from_flag "Restart if an update needs it" --auto-updates-no-reboot no
-    fi
+    back_run questions 'security_only reboot reboot_at reboot_after reboot_when reboot_command'
     if [ "$reboot" != false ]; then
         reboot=true
         reboot_when=${reboot_when:-${reboot_at:-+$reboot_after}}

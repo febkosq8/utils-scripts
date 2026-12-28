@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.12.0'
+version='1.13.0'
 title='Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Git if it is missing and sets the current user'\''s name, email and preferences.'
@@ -178,7 +178,7 @@ File	Import a private key from a file"
             ask "Private GPG key file. Leave empty for none" '' check_gpg_file
             gpg_file=$answer
             if [ -n "$gpg_file" ]; then
-                gpg_read "$gpg_file"
+                gpg_read_once "$gpg_file"
                 [ -z "$problem" ] || fail "$problem"
             fi ;;
         "$key_now")
@@ -196,11 +196,90 @@ has_github_rule() {
     git config --global --get-all url.git@github.com:.insteadOf 2>/dev/null | grep -Fxq -e "$1"
 }
 
-# Installs GnuPG when it is missing, as only gpg can read a GPG key.
+# Reads a key file only once, also when the user goes back.
+gpg_read_once() {
+    once 'gpg_id gpg_password gpg_expires gpg_mails gpg_name problem' gpg_read "$1"
+}
+
+# Installs GnuPG when it is missing, as only gpg can read a GPG key. The questions after it need what is in the key, so this cannot wait
+# until the last one. The way back ends here then.
 install_gpg() {
     ! gpg_ready || { debug "GnuPG is installed already."; return 0; }
+    [ -z "$back_key" ] || log "GnuPG is missing, so it is installed now. After that, you cannot go back to an earlier question."
+    back_end
     if ! command -v apt-get >/dev/null 2>&1 && command -v dnf >/dev/null 2>&1; then install_packages gnupg2; else install_packages gnupg; fi
     gpg_ready || fail "Could not install GnuPG. Install it by hand first."
+}
+
+# Asks for all that no option gave.
+questions() {
+    if [ -n "$ask_github" ]; then
+        github_found_show
+        ask_show=github_found_show
+        ask_github_profile "$github_found" "$github_rows"
+        [ -z "$back" ] || return 0
+    fi
+    from_github=$profile_name
+    # The key comes before the name and email, as it can have both.
+    if [ -n "$gpg_file" ]; then
+        [ ! -f "$gpg_file" ] || install_gpg
+        gpg_read_once "$gpg_file"
+        [ -z "$problem" ] || fail "$problem"
+        # Only now is it sure that this is a file, and not the key itself.
+        from_flag "GPG key that signs your commits" --git-add-private-gpg-key "$gpg_file"
+    elif [ -n "$signing_key" ]; then
+        from_flag "GPG key that signs your commits" --git-gpg-signing-key "$signing_key"
+    else
+        ask_signing_key
+        [ -z "$back" ] || return 0
+    fi
+    [ -z "$signing_key" ] || IFS=$(printf '\t') read -r gpg_id _ _ _ gpg_mails gpg_name <<EOF
+$(signing_row "$signing_key")
+EOF
+    [ -z "$gpg_id" ] || gpg_profile
+    name_flag=--git-name email_flag=--git-email
+    if [ -z "$from_github" ]; then
+        default_name=${default_name:-$profile_name} default_email=${default_email:-$profile_email}
+    elif [ -n "$github_given" ]; then
+        [ -n "$git_name" ] || name_flag=--github-user
+        if [ -z "$git_email" ]; then
+            email_flag=--github-user
+            # An email from the GPG key has a line of its own already.
+            [ "$profile_email" = "$github_email" ] || email_flag=
+        fi
+        git_name=${git_name:-$profile_name} git_email=${git_email:-$profile_email}
+        can_ask || log "Your commits get the name '$git_name' and the email '$git_email'."
+    else
+        default_name=$profile_name default_email=$profile_email
+    fi
+    # The name and email of another profile or key are no defaults.
+    person="$github_user $gpg_id"
+    if [ -n "$git_name" ]; then
+        from_flag "Name for your commits" "$name_flag" "$git_name"
+    else
+        ask_about=$person
+        ask "Name for your commits" "$default_name" check_git_name
+        [ -z "$back" ] || return 0
+        git_name=$answer
+    fi
+    if [ -z "$git_email" ]; then
+        ask_about=$person
+        ask_git_email "Email for your commits" "$default_email"
+        [ -z "$back" ] || return 0
+        git_email=$answer
+    elif [ -n "$email_flag" ]; then
+        from_flag "Email for your commits" "$email_flag" "$git_email"
+    fi
+    [ -z "$gpg_id" ] || gpg_mail_check
+    if [ -n "$github_ssh" ]; then
+        from_flag "Use SSH for every GitHub address" --git-use-github-ssh yes
+    elif has_github_rule https://github.com/; then
+        github_ssh=1
+        log "Git uses SSH for every GitHub address already."
+    else
+        debug "Git has no setting yet that turns GitHub addresses into SSH ones."
+    fi
+    [ -n "$github_ssh" ] || { ask_yes "Use SSH for every GitHub address? Git then uses your SSH key, which GitHub must know" n; github_ssh=$answer; }
 }
 
 main() {
@@ -248,7 +327,7 @@ main() {
     default_email=$(git config --global user.email 2>/dev/null || true)
     debug "Git settings now: name $(quoted "$default_name"), email $(quoted "$default_email")."
     # The GitHub account fills in what no option gave.
-    profile_name='' profile_email='' github_email='' github_given=$github_user
+    profile_name='' profile_email='' github_email='' github_given=$github_user ask_github=
     if [ -n "$github_user" ] && { [ -z "$git_name" ] || [ -z "$git_email" ]; }; then
         from_flag "GitHub profile to import" --github-user "$(github_name "$github_user")"
         github_profile "$(github_name "$github_user")"
@@ -260,13 +339,11 @@ main() {
         # The same places as in ubuntu-container.sh: the GitHub user in the settings, or in the private email address of GitHub.
         github_now=$(github_name "$(git config --global github.user 2>/dev/null ||
             printf '%s\n' "$default_email" | sed -nE 's/^[0-9]+\+([A-Za-z0-9-]+)@users\.noreply\.github\.com$/\1/p')")
+        ask_github=1 github_rows='' github_none=''
         if [ -n "$github_now" ]; then
-            log "Found GitHub user '$github_now' in your Git settings."
-            ask_github_profile "$github_now"
+            github_found=$github_now github_found_text="Found GitHub user '$github_now' in your Git settings."
         else
             find_github_user
-            github_found_show
-            ask_github_profile "$github_found" "$github_rows"
         fi
     elif [ -n "$github_user" ]; then
         debug "The GitHub profile was not read, as options give the name and the email."
@@ -275,61 +352,9 @@ main() {
     else
         debug "No GitHub profile was read, as no option names one and this run asks nothing."
     fi
-    from_github=$profile_name
-    # The key comes before the name and email, as it can have both.
     gpg_id='' signing=''
-    if [ -n "$gpg_file" ]; then
-        [ ! -f "$gpg_file" ] || install_gpg
-        gpg_read "$gpg_file"
-        [ -z "$problem" ] || fail "$problem"
-        # Only now is it sure that this is a file, and not the key itself.
-        from_flag "GPG key that signs your commits" --git-add-private-gpg-key "$gpg_file"
-    elif [ -n "$signing_key" ]; then
-        from_flag "GPG key that signs your commits" --git-gpg-signing-key "$signing_key"
-    else
-        ask_signing_key
-    fi
-    [ -z "$signing_key" ] || IFS=$(printf '\t') read -r gpg_id _ _ _ gpg_mails gpg_name <<EOF
-$(signing_row "$signing_key")
-EOF
-    [ -z "$gpg_id" ] || gpg_profile
-    name_flag=--git-name email_flag=--git-email
-    if [ -z "$from_github" ]; then
-        default_name=${default_name:-$profile_name} default_email=${default_email:-$profile_email}
-    elif [ -n "$github_given" ]; then
-        [ -n "$git_name" ] || name_flag=--github-user
-        if [ -z "$git_email" ]; then
-            email_flag=--github-user
-            # An email from the GPG key has a line of its own already.
-            [ "$profile_email" = "$github_email" ] || email_flag=
-        fi
-        git_name=${git_name:-$profile_name} git_email=${git_email:-$profile_email}
-        can_ask || log "Your commits get the name '$git_name' and the email '$git_email'."
-    else
-        default_name=$profile_name default_email=$profile_email
-    fi
-    if [ -n "$git_name" ]; then
-        from_flag "Name for your commits" "$name_flag" "$git_name"
-    else
-        ask "Name for your commits" "$default_name" check_git_name
-        git_name=$answer
-    fi
-    if [ -z "$git_email" ]; then
-        ask_git_email "Email for your commits" "$default_email"
-        git_email=$answer
-    elif [ -n "$email_flag" ]; then
-        from_flag "Email for your commits" "$email_flag" "$git_email"
-    fi
-    [ -z "$gpg_id" ] || gpg_mail_check
-    if [ -n "$github_ssh" ]; then
-        from_flag "Use SSH for every GitHub address" --git-use-github-ssh yes
-    elif has_github_rule https://github.com/; then
-        github_ssh=1
-        log "Git uses SSH for every GitHub address already."
-    else
-        debug "Git has no setting yet that turns GitHub addresses into SSH ones."
-    fi
-    [ -n "$github_ssh" ] || { ask_yes "Use SSH for every GitHub address? Git then uses your SSH key, which GitHub must know" n; github_ssh=$answer; }
+    back_run questions 'github_user profile_name profile_email github_email signing_key gpg_file gpg_id signing default_name default_email
+        git_name git_email github_ssh'
     debug "Name: $git_name. Email: $git_email. Signing key: ${signing_key:-${gpg_file:-$none_text}}. GitHub SSH: $github_ssh."
 
     command -v git >/dev/null 2>&1 || install_packages git

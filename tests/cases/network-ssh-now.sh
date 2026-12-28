@@ -72,10 +72,11 @@ check new-system "tries and X11 forwarding are the usual ones" has_settings "$ss
 
 test_case "SSH now: --defaults keeps what an earlier run set"
 run_script own-options harden-ssh.sh --defaults --ssh-port 2222 --user me --ssh-max-login-tries 7 --ssh-allow-x11-forwarding
-cp "$ssh_settings" "$test_folder/earlier-settings"
+make_older "$ssh_settings" "$test_folder/earlier-settings"
 run_script own-rerun harden-ssh.sh --defaults
 check own-rerun "exit code 0" has_exit_code 0
-check own-rerun "nothing changes in the settings file" cmp "$ssh_settings" "$test_folder/earlier-settings"
+check own-rerun "only the time of the last sync is new" only_time_moved "$ssh_settings" "$test_folder/earlier-settings"
+check own-rerun "SSH restarts all the same, as another file can be new" called_like "restart ssh.service"
 
 test_case "SSH now: --defaults does not take the address limit off a user"
 sed 's/^AllowUsers .*/AllowUsers me@192.0.2.5/' "$test_folder/earlier-settings" > "$ssh_settings"
