@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.10.0'
+version='1.10.1'
 title='SSH hardening'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Moves SSH to a chosen port and lets only chosen users log in, by default only with a key. Undoes itself if SSH does not come back.'
@@ -907,13 +907,13 @@ main() {
     fi
     debug "SSH port before this: $(quoted "$port_before"). Now: '$port'."
     if [ "$port_before" != "$port" ] && { command -v ufw || command -v fail2ban-client; } >/dev/null 2>&1; then
-        if [ -z "${FEBKOSQ8_SYNC:-}" ]; then
+        if [ -z "${FEBKOSQ8_SETUP_STEPS:-}" ]; then
             warn_alone "The SSH port changed. If you use firewall.sh or fail2ban.sh, run them again."
         else
-            # In a run of sync-machine.sh, both steps come after this one, so only one that is not in the run is named.
+            # In a run of setup-machine.sh, both steps come after this one, so only one that is not in the run is named.
             run_again=
-            case " $FEBKOSQ8_SYNC " in *' firewall '*) ;; *) ! command -v ufw >/dev/null 2>&1 || run_again=' firewall.sh' ;; esac
-            case " $FEBKOSQ8_SYNC " in
+            case " $FEBKOSQ8_SETUP_STEPS " in *' firewall '*) ;; *) ! command -v ufw >/dev/null 2>&1 || run_again=' firewall.sh' ;; esac
+            case " $FEBKOSQ8_SETUP_STEPS " in
                 *' fail2ban '*) ;;
                 *) ! command -v fail2ban-client >/dev/null 2>&1 || run_again="$run_again${run_again:+ and} fail2ban.sh" ;;
             esac

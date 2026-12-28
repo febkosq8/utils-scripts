@@ -6,12 +6,13 @@
 #   tests/run.sh firewall harden-ssh
 #   tests/run.sh common     the cases for loading the shared files: common, questions, keys or gpg
 #   tests/run.sh --step network   the cases of one area, which is a job of its own on GitHub
+#   tests/run.sh --system debian  only for GitHub: every case, with the results under the name of this system
 #   tests/run.sh --file proxmox-setup      the cases of one file in tests/cases
 #   tests/run.sh --file proxmox-setup:47   only the block that has this line
 #   tests/run.sh --jobs 4         at most this many parts side by side. Without it, one for each processor, and at least 8.
 #                                 --step, --file, --jobs and names go together. Several runs can go at the same time
 #   tests/run.sh --check-steps    fails when a script or a case is not in exactly one area, the GitHub jobs
-#                                 miss an area
+#                                 miss an area or a system
 #   tests/run.sh --checks         ShellCheck for every script, then --check-steps. It also fails when a case file has a variable with a
 #                                 name of one letter or a line that is too long. Needs shellcheck
 #   tests/run.sh --summary        only for GitHub: one page from the results of all jobs, given in NEEDS

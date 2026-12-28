@@ -125,7 +125,7 @@ def checks(files, findings, wrong, fine, seconds):
 
 
 def summary(ok, headline, checks_result, areas):
-    """The page of the last job. areas are (title, numbers), without numbers when an area gave no result."""
+    """The page of the last job. areas are (title, numbers) of the areas and systems, without numbers when one gave no result."""
     given = [n for _, n in areas if n]
     branch = os.environ.get("GITHUB_HEAD_REF") or os.environ.get("GITHUB_REF_NAME") or "unknown"
     commit = link((os.environ.get("GITHUB_SHA") or "unknown")[:7], "commit")
@@ -140,7 +140,7 @@ def summary(ok, headline, checks_result, areas):
         for title, n in areas:
             page += "".join(f"- {title}: {plain(name)}\n" for name in (n or {"names": []})["names"])
             if n and n["failed"] > len(n["names"]) > 0:
-                page += f"- {title}: more, see the summary of this area\n"
+                page += f"- {title}: more, see the summary of this job\n"
     if not ok:
-        page += "\nThe output is in the summary of the area that failed. An area without a result only has a log.\n"
+        page += "\nThe output is in the summary of the job that failed. A job without a result only has a log.\n"
     write(page)

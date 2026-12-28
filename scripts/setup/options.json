@@ -6,19 +6,20 @@
   "readme": "https://github.com/febkosq8/utils-scripts/blob/main/scripts/setup/README.md",
   "scripts": [
     {
-      "id": "machine-sync",
-      "name": "Machine sync",
-      "description": "Sets a machine up again: finds what is set up, and runs the newest version of each setup script that you tick.",
-      "path": "scripts/setup/sync-machine.sh",
-      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/sync-machine.sh",
+      "id": "machine-setup",
+      "name": "Machine setup",
+      "description": "Sets up a machine, new or set up already: finds what is set up, and runs the newest version of each setup script that you tick.",
+      "path": "scripts/setup/setup-machine.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/setup-machine.sh",
       "platforms": [
         "Linux"
       ],
       "runAs": "root",
       "interactive": true,
-      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/sync-machine.sh | sudo sh -s --",
-      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/sync-machine.sh | sudo sh -s -- {args}",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/setup-machine.sh | sudo sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/setup-machine.sh | sudo sh -s -- {args}",
       "notes": [
+        "It works on apt, dnf and pacman systems. On a new machine most steps start without a tick, so tick the ones you want.",
         "If you are connected over SSH, run it in tmux or on the console.",
         "A step that fails does not stop the others.",
         "The step remote-desktop needs a desktop that xRDP can open: xfce, kde, or GNOME up to version 48.",
@@ -917,7 +918,7 @@
           "flag": "--firewall-forward-tailscale",
           "type": "boolean",
           "group": "Firewall",
-          "description": "Lets Tailscale devices reach the main network. --tailscale-routes and --tailscale-exit-node work without it, unless you turned off Tailscale's own firewall rules. Stays on if it is on now.",
+          "description": "Adds an allow rule that lets Tailscale devices through the firewall. Only needed when Tailscale's own firewall rules are off and this device shares networks or is an exit node. Stays on if it is on now.",
           "default": false
         },
         {

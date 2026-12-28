@@ -2,7 +2,7 @@
 # Reads SSH keys and names from GitHub, the web and this machine. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.12.1
+# Version: 1.12.3
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Usage: github_name VALUE. Prints the account name in a name or github.com address, or nothing if it is neither.
@@ -602,7 +602,7 @@ ask_keys() {
 }
 
 # Usage: ask_github_keys [ACCOUNT]. Asks for the GitHub account whose keys can log in. The default is ACCOUNT, or else the one that belongs
-# to this machine. ubuntu-container.sh can have looked that up already, for the Git import.
+# to this machine. proxmox-container.sh can have looked that up already, for the Git import.
 ask_github_keys() {
     [ -z "$back" ] || return 0
     if [ -z "${1-}" ] && [ -z "${github_found+set}" ]; then

@@ -10,7 +10,7 @@
 # summary, and flag.fail.SCRIPT at that step.
 
 # An answer to every question about the container itself, for a run on a terminal that is about other questions.
-container_options="--id 100 --hostname a --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512
+container_options="--id 100 --hostname a --system ubuntu-24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512
     --swap 0 --bridge vmbr0 --vlan 1 --mac-address 02:00:00:00:00:10 --ip dhcp --privileged --start-on-boot --passwordless-sudo
     --timezone Europe/London"
 # Leaves out the steps that have settings, except auto-updates.
@@ -26,10 +26,10 @@ run_shows_nowhere() {
     [ -f "$run_folder/state_file" ] && shown_nowhere "$1" "$run_folder" "$state_folder"
 }
 
-#@ ubuntu-container
+#@ proxmox-container
 reset_system
 use_proxmox
-run_script extras ubuntu-container.sh --defaults $required_options --docker --tailscale --pnpm --zsh --cloudflared --vscode-tunnel \
+run_script extras proxmox-container.sh --defaults $required_options --docker --tailscale --pnpm --zsh --cloudflared --vscode-tunnel \
     --git-name 'José Ünal' --git-email a@b.c --add-febkosq8-public-ssh-keys --passwordless-sudo --skip firewall --skip fail2ban
 keys_address=github.com/febkosq8/utils-scripts/blob/main/scripts/ssh/ssh-keys.pub
 keys_link="<a href=\"https://$keys_address\">$keys_address</a>"
@@ -53,7 +53,7 @@ check extras "the note has the key file as text, and a link to the keys of Febko
     has_note_row "Public SSH keys: $test_folder/hostkey.pub, $keys_link"
 check extras "the summary has the same text" shows "^  Public SSH keys  *$test_folder/hostkey.pub, $keys_address$"
 check extras "skipped steps do not run" not called_like "firewall.sh\|fail2ban.sh"
-check extras "there is no temporary sudo rule" not called_like "sudoers.d/99-ubuntu"
+check extras "there is no temporary sudo rule" not called_like "sudoers.d/99-"
 
 test_case "container: full name from Git"
 check extras "the account gets the Git name as its full name, also with accents" \
@@ -61,7 +61,7 @@ check extras "the account gets the Git name as its full name, also with accents"
 check extras "Git gets it too, and no GitHub over SSH without a private key" \
     called_like "git.sh --defaults --git-name José Ünal --git-email a@b.c$"
 
-#@ ubuntu-container
+#@ proxmox-container
 # The host has one address on the bridge and one on its default route.
 reset_system
 use_proxmox
@@ -75,7 +75,7 @@ fake ip '
 never_ban_all="--fail2ban-never-ban 192.0.2.10 --fail2ban-never-ban 192.0.2.140 --fail2ban-never-ban 192.0.2.99"
 
 test_case "container: on by default"
-run_script on ubuntu-container.sh --defaults $required_options $docker_node_git_options \
+run_script on proxmox-container.sh --defaults $required_options $docker_node_git_options \
     --add-private-ssh-key "$test_folder/hostkey" --fail2ban-never-ban 192.0.2.99 --fail2ban-never-ban 192.0.2.10
 check on "exit code 0" has_exit_code 0
 check on "sudo without a password" called_like "create-user.sh .* --passwordless-sudo"
@@ -92,7 +92,7 @@ check on "the command in the note has no address of this host" not has_note_opti
 check on "the command in the note has no other address of this host" not has_note_options "192.0.2.140"
 
 test_case "container: each default can be turned off"
-run_script off ubuntu-container.sh --defaults $required_options --docker --node --git-name 'Unal, José' --git-email a@b.c \
+run_script off proxmox-container.sh --defaults $required_options --docker --node --git-name 'Unal, José' --git-email a@b.c \
     --add-private-ssh-key "$test_folder/hostkey" --no-passwordless-sudo --no-docker-without-sudo --no-pnpm --no-zsh \
     --no-git-use-github-ssh --no-fail2ban-never-ban-host
 check off "exit code 0" has_exit_code 0
@@ -112,12 +112,12 @@ check off "one info line says so" shows_times 1 "INFO.*'me' gets no full name.*'
 
 test_case "container: an option and its --no- option together are refused"
 # Only main reads the options, so this runs it for each pair, without the parts around it.
-run_function both ubuntu-container.sh '
+run_function both proxmox-container.sh '
     load_shared() { :; }
     start_masked() { mask_on=0; }
     stage_start() { :; }
     machine_root() { machine_ok=0; }
-    machine_end() { versions=24.04; }
+    machine_end() { systems=ubuntu-24.04; }
     back_run() { echo "Not refused."; }
     create_container() { :; }
     for name in passwordless-sudo docker-without-sudo pnpm zsh git git-use-github-ssh; do
@@ -131,45 +131,102 @@ for name in passwordless-sudo docker-without-sudo pnpm zsh git git-use-github-ss
 done
 check both "none of them gets to the questions" not shows "Not refused"
 
-#@ ubuntu-container
+#@ proxmox-container
 reset_system
+run_function inside-ubuntu proxmox-container.sh 'unset -f pct pveam pvesm pvesh; main --defaults --user me'
 use_proxmox
 key_option="--add-file-public-ssh-keys $test_folder/hostkey.pub"
 for options in "--defaults --user me" "--defaults --user me $key_option --id 101" "--user me $key_option --cores badinput"; do
     test_case "container refuses: $options"
     run_name=${options##* --}
-    run_script "${run_name%% *}" ubuntu-container.sh $options
+    run_script "${run_name%% *}" proxmox-container.sh $options
     check "${run_name%% *}" "exit code 1" has_exit_code 1
     check "${run_name%% *}" "no container is made" not called_like "pct create"
 done
+check inside-ubuntu "somewhere else than on Proxmox, the error names the right place and script" \
+    shows "ERROR.*This script must run on the Proxmox host\. Inside a container, VM or other machine, run setup-machine\.sh instead\."
 
-#@ ubuntu-container
+#@ proxmox-container
+reset_system
+use_proxmox
+debian_options="--system debian-13 --skip harden-ssh --skip firewall --skip fail2ban --skip shell-profile"
+
+test_case "container: Debian"
+run_script debian proxmox-container.sh --defaults --user me $debian_options
+check debian "exit code 0" has_exit_code 0
+check debian "the template is the one for amd64" called_like "^pveam download local debian-13-standard_13.6-1_amd64.tar.zst$"
+check debian "Proxmox gets the type of the system, and the host name starts with the system" \
+    called_like "^pct create .*--hostname debian-[a-z0-9]\{8\} --ostype debian "
+check debian "the full update uses apt" called_like "part in update full-upgrade autoremove"
+check debian "it asks for a restart after the full update" called_like "touch /var/run/reboot-required$"
+check debian "the note has the name of the system" has_note_row "System: Debian 13, user me"
+
+#@ proxmox-container
+reset_system
+use_proxmox
+rocky_options="--system rockylinux-10 --skip harden-ssh --skip firewall --skip fail2ban --skip shell-profile"
+
+test_case "container: Rocky Linux, with dnf"
+run_script rocky proxmox-container.sh --defaults --user me $rocky_options
+check rocky "exit code 0" has_exit_code 0
+check rocky "Proxmox gets centos as the type" called_like "^pct create .*--hostname rockylinux-[a-z0-9]\{8\} --ostype centos "
+check rocky "the SSH server that the template lacks is installed" called_like "dnf install -y /usr/bin/curl openssh-server tar$"
+check rocky "the SSH server is started" called_like "systemctl enable --now sshd$"
+check rocky "the full update uses dnf" called_like "dnf upgrade --refresh -y$"
+check rocky "nothing uses apt" not called_like "apt-get"
+check rocky "the note has the name of the system" has_note_row "System: Rocky Linux 10, user me"
+
+#@ proxmox-container
+# The hostname command of Arch has no -I, so the host looks up the address.
+reset_system
+use_proxmox
+fake lxc-info 'echo 4242'
+fake nsenter 'echo "2: eth0    inet 192.0.2.11/24 brd 192.0.2.255 scope global eth0"'
+fake pct '
+    case "$*" in *" hostname -I") exit 1 ;; esac
+    . "$STORE/bin-proxmox/pct.fake"'
+arch_options="--system archlinux --auto-updates-reboot-at 03:45 --skip harden-ssh --skip firewall --skip fail2ban --skip shell-profile"
+
+test_case "container: Arch Linux, with pacman"
+run_script arch proxmox-container.sh --defaults --user me $arch_options
+key_line=$(grep -n "pacman-key --init && pacman-key --populate archlinux" "$runs/arch/calls" | cut -d: -f1)
+package_line=$(grep -n "pacman -Su .*openssh$" "$runs/arch/calls" | cut -d: -f1)
+check arch "exit code 0" has_exit_code 0
+check arch "Proxmox gets the type of the system" called_like "^pct create .*--hostname archlinux-[a-z0-9]\{8\} --ostype archlinux "
+check arch "the package keys come before the first packages" test "$key_line" -lt "$package_line"
+check arch "the full update uses pacman" called_like "pacman -Syu --noconfirm$"
+check arch "one line says that the restart time does nothing" \
+    shows_times 1 "INFO.*never restart a container\. --auto-updates-reboot-at does nothing\."
+check arch "automatic updates get no restart" called_like "auto-updates.sh --defaults --auto-updates-no-reboot$"
+check arch "the address comes from the host" shows "is ready at '192.0.2.11'"
+
+#@ proxmox-container
 reset_system
 use_proxmox
 test_case "container temp sudo removed on failure"
 touch "$test_folder/flag.fail.shell-profile.sh"
-run_script failed-step ubuntu-container.sh --defaults $required_options --no-passwordless-sudo
+run_script failed-step proxmox-container.sh --defaults $required_options --no-passwordless-sudo
 check failed-step "exit code 1" has_exit_code 1
-check failed-step "the temporary sudo rule is removed" called_like "rm -f .*99-ubuntu-container-setup"
+check failed-step "the temporary sudo rule is removed" called_like "rm -f .*99-proxmox-container-setup"
 check failed-step "the account is made" called_like "create-user.sh .*--user me"
 check failed-step "without Git, it gets no full name" not called_like --full-name
 
-#@ ubuntu-container
+#@ proxmox-container
 reset_system
 use_proxmox
 test_case "container no network"
 fake sleep :
 touch "$test_folder/flag.no-network"
-run_script no-network ubuntu-container.sh --defaults $required_options
+run_script no-network proxmox-container.sh --defaults $required_options
 check no-network "exit code 1" has_exit_code 1
 check no-network "a message about no working network" shows "no working network"
 check no-network "no setup step runs" not called_like base-system
 
-#@ ubuntu-container
+#@ proxmox-container
 reset_system
 use_proxmox
 test_case "container: --no-state-file goes to every step"
-run_script no-file ubuntu-container.sh --defaults $required_options $docker_node_git_options --no-passwordless-sudo --no-state-file
+run_script no-file proxmox-container.sh --defaults $required_options $docker_node_git_options --no-passwordless-sudo --no-state-file
 check no-file "exit code 0" has_exit_code 0
 check no-file "10 root steps and 3 user steps run" equals 13 "$(grep -c "download/.*\.sh" "$runs/no-file/calls")"
 check no-file "all 13 get the option" equals 13 "$(grep -c "download/.*\.sh .*--no-state-file$" "$runs/no-file/calls")"
@@ -181,7 +238,7 @@ check no-file "there is no to-do script" not shows "to-do-100"
 check no-file "nothing is left in the state folder of root" not test -e "$state_folder"
 check no-file "nothing is left in the state folder of the user" not test -e "$test_folder/xdg"
 
-#@ ubuntu-container
+#@ proxmox-container
 # The profile hides the email, and its bio has text that looks like a name.
 reset_system
 use_proxmox
@@ -197,7 +254,7 @@ cat > "$test_folder/flag.profile" <<'EOF'
 EOF
 noreply_email=583231+octocat@users.noreply.github.com
 state_option="--state-dir $test_folder/root/state folder"
-run_script github ubuntu-container.sh --defaults --user me --github-user https://github.com/octocat/ \
+run_script github proxmox-container.sh --defaults --user me --github-user https://github.com/octocat/ \
     --add-github-user-public-ssh-keys --docker --node --state-dir "$test_folder/root/state folder"
 
 test_case "container GitHub keys: passed on, read once, in the note"
@@ -223,7 +280,7 @@ check github "all 10 root steps get it" equals 10 "$(grep -c "download/.*$state_
 check github "3 user steps run" equals 3 "$(grep -c . <<< "$user_steps")"
 check github "none of them gets it" equals 0 "$(grep -c state-dir <<< "$user_steps")"
 
-#@ ubuntu-container
+#@ proxmox-container
 reset_system
 use_proxmox
 test_case "Git from GitHub: a typed or given name and email win"
@@ -231,7 +288,7 @@ echo "$public_key" > "$test_folder/github"
 echo '{"login":"octocat","id":583231,"name":"The Octocat","email":"o@b.c"}' > "$test_folder/flag.profile"
 github_options="--user me --github-user octocat --add-github-user-public-ssh-keys --git"
 # The last answer is a no to making the container.
-answer_script typed ubuntu-container.sh $'|| \e[B |Al|\e[B|al@b.c|n' $github_options $container_options $skip_options \
+answer_script typed proxmox-container.sh $'|| \e[B |Al|\e[B|al@b.c|n' $github_options $container_options $skip_options \
     --skip auto-updates
 check typed "there is one table with settings" shows "Git settings (1 of 1)"
 check typed "it shows the name from GitHub" shows "^  > \[keep\] Name  *The Octocat  *Public name"
@@ -239,13 +296,13 @@ check typed "it shows the email from GitHub" shows "\[keep\] Email  *o@b.c  *Pub
 check typed "the summary has what was typed" shows "^  Git  *Al <al@b.c>"
 
 touch "$test_folder/flag.no-create"
-run_script name-given ubuntu-container.sh --defaults $github_options --git-name Al
+run_script name-given proxmox-container.sh --defaults $github_options --git-name Al
 check name-given "only a name given: the email comes from GitHub" shows "^  Git  *Al <o@b.c>$"
-run_script both-given ubuntu-container.sh --defaults $github_options --git-name Al --git-email al@b.c
+run_script both-given proxmox-container.sh --defaults $github_options --git-name Al --git-email al@b.c
 check both-given "both given: the summary has them" shows "^  Git  *Al <al@b.c>$"
 check both-given "both given: the profile is not read" not called_like api.github.com
 
-#@ ubuntu-container git
+#@ proxmox-container git
 # The keys of a GitHub account can log in, but the account can be someone else's. Root's Git settings have its name.
 reset_system
 use_proxmox
@@ -262,7 +319,7 @@ setup_steps() {
 
 test_case "container: the command in the note makes the same container again"
 # No import, the scripts as they are, the source github, its name, all its keys, a yes to the container.
-answer_script without-git ubuntu-container.sh $'n||\e[B |octocat||y' $login_options
+answer_script without-git proxmox-container.sh $'n||\e[B |octocat||y' $login_options
 check without-git "exit code 0" has_exit_code 0
 check without-git "the found name is the default" shows "GitHub name or address \[octocat\]: "
 check without-git "the note says that Git is off" has_note_options "<--no-git>"
@@ -271,15 +328,15 @@ while IFS= read -r option; do
     option=${option#<}
     own_options+=("${option%>}")
 done < <(note_options without-git)
-run_script again ubuntu-container.sh "${own_options[@]}"
+run_script again proxmox-container.sh "${own_options[@]}"
 check again "exit code 0" has_exit_code 0
 check again "the same steps run" equals "$(setup_steps without-git)" "$(setup_steps again)"
 
 test_case "container: login keys of a GitHub account do not give Git its name"
 # The same, with Git. Enter is a no to the name and email, so Ctrl-C comes at the name for Git.
 # Without the answers of the run before, as those would be offered first.
-rm "$state_folder/ubuntu-container-answers.txt"
-answer_script colleague ubuntu-container.sh $'n||\e[B |octocat||||\x03' $login_options --git
+rm "$state_folder/proxmox-container-answers.txt"
+answer_script colleague proxmox-container.sh $'n||\e[B |octocat||||\x03' $login_options --git
 check colleague "exit code 130" has_exit_code 130
 check colleague "the name and email need a yes" shows "Use the name and email of 'github.com/octocat' for your Git commits? (y/N): "
 check colleague "after the no, the name is not used" not shows "The Octocat"
@@ -291,7 +348,7 @@ done
 { echo "$public_key"; cat "$test_folder/github-left-out.pub"; } > "$test_folder/github"
 cat "$test_folder/febkosq8-key.pub" "$test_folder/febkosq8-left-out.pub" > "$test_folder/keys"
 # The sources github and febkosq8. Then the second and the last key lose their tick.
-answer_script unticked ubuntu-container.sh $'n||\e[B \e[B\e[B |octocat|\e[B \e[A\e[A |y' $login_options
+answer_script unticked proxmox-container.sh $'n||\e[B \e[B\e[B |octocat|\e[B \e[A\e[A |y' $login_options
 check unticked "exit code 0" has_exit_code 0
 check unticked "root gets the ticked key of GitHub only" \
     equals "$(cut -d ' ' -f 2 "$test_folder/hostkey.pub")" "$(cut -d ' ' -f 2 "$test_folder/container-keys")"
@@ -301,33 +358,33 @@ check unticked "create-user.sh gets a list with exactly the ticked keys" \
 check unticked "create-user.sh has to use that list" called_like "create-user.sh .*--add-febkosq8-public-ssh-keys .*--only-public-ssh-keys "
 check unticked "the note says that its command adds the others too" grep -q "You left out some SSH keys here" "$test_folder/note"
 
-#@ ubuntu-container
+#@ proxmox-container
 reset_system
 use_proxmox
 test_case "Git from GitHub: a failed read only warns"
 echo "$public_key" > "$test_folder/github"
-run_script refused-read ubuntu-container.sh --defaults --user me --github-user octocat --add-github-user-public-ssh-keys
+run_script refused-read proxmox-container.sh --defaults --user me --github-user octocat --add-github-user-public-ssh-keys
 check refused-read "exit code 0" has_exit_code 0
 check refused-read "one warning about the refused read" shows_times 1 "WARN.*'octocat' was not read.*403"
 check refused-read "Git is not set up" not called_like "git.sh"
 check refused-read "the summary says so" shows "^  Git  *not set up$"
 # What makes an answer unusable only needs the function that reads it.
 echo '{"login":"octocat","name":"The Octocat"}' > "$test_folder/flag.profile"
-run_function no-id ubuntu-container.sh 'github_profile octocat; echo "problem: $problem name: $profile_name email: $profile_email"'
+run_function no-id proxmox-container.sh 'github_profile octocat; echo "problem: $problem name: $profile_name email: $profile_email"'
 check no-id "an answer without an ID gives a problem, and no name or email" \
     shows "^problem: GitHub gave no usable name and email for 'octocat'\. name:  email: $"
 
-#@ ubuntu-container
+#@ proxmox-container
 reset_system
 use_proxmox
 private_key=$test_folder/root/private-key
 ssh-keygen -q -t ed25519 -N '' -C mine -f "$private_key"
 
 test_case "private key: given in place of its file, it is shown nowhere"
-run_script whole-key ubuntu-container.sh --defaults $required_options --add-private-ssh-key "$(cat "$private_key")"
-run_script one-line ubuntu-container.sh --defaults $required_options --add-private-ssh-key "$(sed -n 2p "$private_key")"
-run_script no-quotes ubuntu-container.sh --defaults $required_options --add-private-ssh-key $(sed 1d "$private_key")
-run_script equals-sign ubuntu-container.sh --defaults $required_options --add-private-ssh-key=$(cat "$private_key")
+run_script whole-key proxmox-container.sh --defaults $required_options --add-private-ssh-key "$(cat "$private_key")"
+run_script one-line proxmox-container.sh --defaults $required_options --add-private-ssh-key "$(sed -n 2p "$private_key")"
+run_script no-quotes proxmox-container.sh --defaults $required_options --add-private-ssh-key $(sed 1d "$private_key")
+run_script equals-sign proxmox-container.sh --defaults $required_options --add-private-ssh-key=$(cat "$private_key")
 for run_name in whole-key one-line no-quotes equals-sign; do
     check $run_name "$run_name: exit code 1" has_exit_code 1
     check $run_name "$run_name: no line of the key is shown or written down" run_shows_nowhere "$private_key"
@@ -335,7 +392,7 @@ done
 
 test_case "private key: handed over in a private folder, removed when a step fails"
 touch "$test_folder/flag.fail.create-user.sh"
-run_script failed-step ubuntu-container.sh --defaults $required_options --add-private-ssh-key "$private_key" --verbose
+run_script failed-step proxmox-container.sh --defaults $required_options --add-private-ssh-key "$private_key" --verbose
 key_steps=$(awk '
     /mkdir -m 700 .*setup-key/ { print "folder" }
     /pct push .*\/id_ed25519 .*--perms 0600/ { print "key" }
@@ -347,7 +404,7 @@ check failed-step "the key goes into a folder only root can enter, which is remo
 check failed-step "the command in the note has the path of the key" has_note_options "<--add-private-ssh-key> <$private_key>"
 check failed-step "no line of the key is shown or written down" run_shows_nowhere "$private_key"
 
-#@ ubuntu-container git
+#@ proxmox-container git
 reset_system
 use_proxmox
 fake_gpg
@@ -364,13 +421,14 @@ gpg_key_steps() {
 }
 
 test_case "container GPG key: a public key is refused"
-run_script public-key ubuntu-container.sh --defaults $required_options $git_options --git-add-private-gpg-key "$test_folder/gpg-public"
+run_script public-key proxmox-container.sh --defaults $required_options $git_options \
+    --git-add-private-gpg-key "$test_folder/gpg-public"
 check public-key "exit code 1" has_exit_code 1
 check public-key "no container is made" not called_like "pct create"
 
 test_case "container GPG key: one from a keyring is handed over and removed"
 PATH="$command_path" GNUPGHOME="$test_folder/root/home/root/.gnupg" gpg --batch --import "$test_folder/gpg-plain"
-TERM=dumb answer_script keyring ubuntu-container.sh '||y|1|y' $required_options $git_options --no-git-use-github-ssh \
+TERM=dumb answer_script keyring proxmox-container.sh '||y|1|y' $required_options $git_options --no-git-use-github-ssh \
     $container_options $skip_options --auto-updates-no-reboot
 check keyring "exit code 0" has_exit_code 0
 check keyring "git.sh gets the key from a folder that is removed after it" \
@@ -384,7 +442,7 @@ check keyring "the key itself is shown nowhere" run_shows_nowhere "$test_folder/
 
 test_case "container GPG key: a file is handed over, and removed when git.sh fails"
 touch "$test_folder/flag.fail.git.sh"
-run_script file ubuntu-container.sh --defaults $required_options $git_options --git-add-private-gpg-key "$test_folder/gpg-locked"
+run_script file proxmox-container.sh --defaults $required_options $git_options --git-add-private-gpg-key "$test_folder/gpg-locked"
 check file "exit code 1" has_exit_code 1
 check file "git.sh gets the key from a folder that is removed after it failed" \
     equals $'folder\nkey\nowner\nstep\nremoved' "$(gpg_key_steps file)"
@@ -395,7 +453,7 @@ check file "the note has them too" has_note_row "GPG key: AAAA000000000001, Fake
 check file "the command in the note has the path of the key" has_note_options "<--git-add-private-gpg-key> <$test_folder/gpg-locked>"
 check file "the key itself is shown nowhere" run_shows_nowhere "$test_folder/root/secret"
 
-#@ ubuntu-container git
+#@ proxmox-container git
 reset_system
 use_proxmox
 fake_gpg
@@ -410,7 +468,7 @@ mkdir "$temporary_folder"
 
 test_case "container GPG key: chosen from the keyrings of the host"
 # Ctrl-C comes at the question after the choice.
-TMPDIR=$temporary_folder TERM=dumb answer_script stopped ubuntu-container.sh $'||y|1|\x03' $required_options --git-name A \
+TMPDIR=$temporary_folder TERM=dumb answer_script stopped proxmox-container.sh $'||y|1|\x03' $required_options --git-name A \
     --git-email a@b.c --no-git-use-github-ssh $container_options $skip_options --auto-updates-no-reboot
 check stopped "exit code 130" has_exit_code 130
 check stopped "a table with the keys" shows "User  *ID  *Password  *Expires  *Name$"
@@ -424,7 +482,7 @@ check stopped "the key itself is shown nowhere" run_shows_nowhere "$test_folder/
 
 test_case "container GPG key: a wrong password and a public key are asked again"
 touch "$test_folder/flag.wrong-password"
-TMPDIR=$temporary_folder TERM=dumb answer_function asked-again ubuntu-container.sh \
+TMPDIR=$temporary_folder TERM=dumb answer_function asked-again proxmox-container.sh \
     "y|2|3|$test_folder/gpg-public|$test_folder/gpg-locked" '
     gpg_dir= gpg_stop= gpg_copied= gpg_id= gpg_file= back=
     ask_gpg_key
@@ -436,7 +494,7 @@ check asked-again "an error about the public key" shows "ERROR.*gpg-public' is a
 check asked-again "the private key file is taken" shows "^Chosen: AAAA000000000001 from $test_folder/gpg-locked$"
 check asked-again "the key itself is not shown" not shows SECRETPART
 
-#@ ubuntu-container git
+#@ proxmox-container git
 # Name and email for Git: from GitHub, with the email of the GPG key when they differ.
 reset_system
 use_proxmox
@@ -451,7 +509,7 @@ after_first_profile() {
 }
 
 test_case "container: a GitHub profile that gets a no leaves nothing"
-answer_script refused ubuntu-container.sh $'y|wrong-cat|n||me||\x03' $import_options
+answer_script refused proxmox-container.sh $'y|wrong-cat|n||me||\x03' $import_options
 check refused "exit code 130" has_exit_code 130
 check refused "the question has the name of the profile" shows "==> Use GitHub profile 'Wrong-Cat' (Wrong Cat)? (Y/n): "
 check refused "no default for the user name" shows "User to create inside the container: "
@@ -460,7 +518,7 @@ check refused "no account in the list of SSH keys" shows "\[ \] github  *All key
 check refused "nothing after the question has its name" equals 0 "$(after_first_profile refused | grep -ci wrong)"
 
 test_case "container: import from GitHub and the GPG key"
-answer_script import ubuntu-container.sh $'y|octocatt|wrong-cat|n|https://github.com/octocat|||||y||\e[B |\e[B||' $import_options
+answer_script import proxmox-container.sh $'y|octocatt|wrong-cat|n|https://github.com/octocat|||||y||\e[B |\e[B||' $import_options
 check import "exit code 0" has_exit_code 0
 check import "the import is off by default" shows "Import from your GitHub profile? (y/N): "
 check import "an unknown user is asked again" shows "No GitHub user 'octocatt'\.$"
@@ -492,13 +550,13 @@ check import "no error of the shell" not shows "I/O error"
 
 test_case "container: Git name and email from the GPG key"
 touch "$test_folder/flag.no-create"
-run_script only-key ubuntu-container.sh --defaults $required_options --git-add-private-gpg-key "$test_folder/gpg-locked"
+run_script only-key proxmox-container.sh --defaults $required_options --git-add-private-gpg-key "$test_folder/gpg-locked"
 check only-key "without GitHub, the key gives both" shows "^  Git  *Fake User <fake@example.com>$"
-run_script other-email ubuntu-container.sh --defaults $required_options --git-email a@b.c \
+run_script other-email proxmox-container.sh --defaults $required_options --git-email a@b.c \
     --git-add-private-gpg-key "$test_folder/gpg-locked"
 check other-email "a given email that is not in the key gets a warning" shows "WARN.*'a@b.c' is not in the GPG key"
 
-#@ ubuntu-container git
+#@ proxmox-container git
 # The agent of this fake gpg is a file, which the export makes and gpgconf removes.
 reset_system
 use_proxmox
@@ -511,17 +569,17 @@ gpg_options="$required_options --git-name A --git-email a@b.c --no-git-use-githu
     --auto-updates-no-reboot"
 
 test_case "container GPG key: Ctrl-C at the password leaves no agent"
-TERM=dumb answer_script no-agent ubuntu-container.sh $'||y|1|\x03' $gpg_options
+TERM=dumb answer_script no-agent proxmox-container.sh $'||y|1|\x03' $gpg_options
 check no-agent "exit code 130" has_exit_code 130
 check no-agent "gpg asked for the password" shows "Enter passphrase"
 check no-agent "the agent that gpg started is stopped" not test -e "$test_folder/flag.gpg-agent"
 touch "$test_folder/flag.gpg-agent"
-TERM=dumb answer_script agent-before ubuntu-container.sh $'||y|1|\x03' $gpg_options
+TERM=dumb answer_script agent-before proxmox-container.sh $'||y|1|\x03' $gpg_options
 check agent-before "with an agent from before: exit code 130" has_exit_code 130
 check agent-before "with an agent from before: gpg asked for the password" shows "Enter passphrase"
 check agent-before "an agent from before stays" test -e "$test_folder/flag.gpg-agent"
 
-#@ ubuntu-container git
+#@ proxmox-container git
 # A key with a line that would answer a question with yes. The terminal shows the first lines of a paste itself.
 reset_system
 use_proxmox
@@ -539,7 +597,7 @@ test_case "pasted key: the container script drops the whole paste"
 # in both lists. The last answer makes no container.
 mkdir -p "$test_folder/root/home/me/.ssh"
 ssh-keygen -q -t ed25519 -N '' -f "$test_folder/root/home/me/.ssh/offered-key"
-TERM=dumb answer_script container ubuntu-container.sh \
+TERM=dumb answer_script container proxmox-container.sh \
     "||y|2||$pasted_key||y|2|$pasted_key"$'\n-----END PRIVATE KEY-----'"|$test_folder/gpg-locked|n" \
     $required_options --git-name A --git-email a@b.c --no-git-use-github-ssh $container_options $skip_options --auto-updates-no-reboot
 check container "each paste is refused once" shows_times 2 "$paste_error"

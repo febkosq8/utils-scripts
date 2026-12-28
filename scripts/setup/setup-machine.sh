@@ -1,15 +1,15 @@
 #!/bin/sh
-# Sets this machine up again: finds what is set up here, and runs the newest version of each setup script that you tick.
+# Sets up this machine, new or set up already: finds what is set up here, and runs the newest version of each setup script that you tick.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/sync-machine.sh | sudo sh -s -- [--steps <stepName>,<stepName>] [--user <userName>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/setup-machine.sh | sudo sh -s -- [--steps <stepName>,<stepName>] [--user <userName>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.3.0'
-title='Machine sync'
+version='1.4.0'
+title='Machine setup'
 repo='https://github.com/febkosq8/utils-scripts'
-desc='Sets this machine up again: finds what is set up here, and runs the newest version of each setup script that you tick.'
-usage='sync-machine.sh [--steps <stepName>,<stepName>] [--user <userName>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
+desc='Sets up this machine, new or set up already: finds what is set up here, and runs the newest version of each setup script that you tick.'
+usage='setup-machine.sh [--steps <stepName>,<stepName>] [--user <userName>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 base_url='https://github.com/febkosq8/utils-scripts/releases/latest/download'
 
 # Each step is the script with that name. They run in this order: SSH before the firewall and Fail2Ban, as those read its port. A new
@@ -26,7 +26,7 @@ not_there='Not set up'
 note_width=28
 
 # The name in the log lines and of the state file.
-state_script='sync-machine'
+state_script='setup-machine'
 
 # <--Febkosq8 loader - start-->
 # The same block in every setup script. It loads the shared code from GitHub, as there may be no copy on this machine.
@@ -440,17 +440,17 @@ run_step() {
     esac
     [ "$verbose" -eq 0 ] || set -- "$@" --verbose
     [ "$state_off" -eq 0 ] || set -- "$@" --no-state-file
-    # FEBKOSQ8_SYNC is for warn_session of common.sh, for tick_start of questions.sh and for tailscale.sh.
+    # FEBKOSQ8_SETUP_STEPS is for warn_session of common.sh, for tick_start of questions.sh and for tailscale.sh.
     if is_user_step "$step"; then
         say RUN "As user '$user': $(command_text sh "$step.sh" "$@")"
         # The user must be able to read it.
         chmod 644 "$step_file"
-        set -- as_user env "FEBKOSQ8_SYNC=$picked" sh "$step_file" "$@"
+        set -- as_user env "FEBKOSQ8_SETUP_STEPS=$picked" sh "$step_file" "$@"
     else
         # Not for a step of the user, as that folder can belong to root.
         [ -z "$state_given_dir" ] || set -- "$@" --state-dir "$state_given_dir"
         say RUN "$(command_text sh "$step.sh" "$@")"
-        set -- env "FEBKOSQ8_SYNC=$picked" sh "$step_file" "$@"
+        set -- env "FEBKOSQ8_SETUP_STEPS=$picked" sh "$step_file" "$@"
     fi
     step_code=0
     if ( : </dev/tty ) 2>/dev/null; then
@@ -556,7 +556,7 @@ show_results() {
     [ -z "$state_given_dir" ] || set -- "$@" --state-dir "$state_given_dir"
     [ "$state_off" -eq 0 ] || set -- "$@" --no-state-file
     block_start "$color_yellow" "Some steps are not done. To run only those, use this on $this_machine"
-    block_command "curl -fsSL $base_url/sync-machine.sh | ${SUDO_USER:+sudo }$(command_text sh -s -- "$@")"
+    block_command "curl -fsSL $base_url/setup-machine.sh | ${SUDO_USER:+sudo }$(command_text sh -s -- "$@")"
     printf 'It will run these steps, and no others:\n'
     printf '%s\n' "$steps_left" | tr , '\n' | awk '{ print NR ". " $0 }'
     block_end

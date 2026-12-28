@@ -175,7 +175,7 @@ main() {
     export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
     # A keyring is locked after a restart until someone logs in, and the service could not read the sign-in.
     export VSCODE_CLI_USE_FILE_KEYCHAIN=1
-    # Microsoft allows up to 20 characters. ubuntu-container.sh makes the same name.
+    # Microsoft allows up to 20 characters. proxmox-container.sh makes the same name.
     tunnel_name=$(uname -n | cut -d . -f 1 | cut -c 1-20 | tr '[:upper:]' '[:lower:]')
     # The program keeps the tunnel of now in this file, as {"name":"...","id":"...","cluster":"..."}. Another name would rename it.
     tunnel_file=${VSCODE_CLI_DATA_DIR:-$HOME/.vscode/cli}/code_tunnel.json
@@ -201,7 +201,7 @@ main() {
     prepare_service
 
     if [ "$later" -eq 1 ]; then
-        # The to-do list of ubuntu-container.sh has these two commands too.
+        # The to-do list of proxmox-container.sh has these two commands too.
         warn_alone "The tunnel is not set up yet. To do that later, run as '$user': VSCODE_CLI_USE_FILE_KEYCHAIN=1 $code_path tunnel user login && $code_path tunnel service install --name $tunnel_name"
         return 0
     fi

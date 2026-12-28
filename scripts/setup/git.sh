@@ -336,7 +336,7 @@ main() {
             warn "$problem"
         fi
     elif can_ask && { [ -z "$git_name$default_name" ] || [ -z "$git_email$default_email" ]; }; then
-        # The same places as in ubuntu-container.sh: the GitHub user in the settings, or in the private email address of GitHub.
+        # The same places as in proxmox-container.sh: the GitHub user in the settings, or in the private email address of GitHub.
         github_now=$(github_name "$(git config --global github.user 2>/dev/null ||
             printf '%s\n' "$default_email" | sed -nE 's/^[0-9]+\+([A-Za-z0-9-]+)@users\.noreply\.github\.com$/\1/p')")
         ask_github=1 github_rows='' github_none=''

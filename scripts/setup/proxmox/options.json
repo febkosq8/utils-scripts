@@ -6,25 +6,25 @@
   "readme": "https://github.com/febkosq8/utils-scripts/blob/main/scripts/setup/proxmox/README.md",
   "scripts": [
     {
-      "id": "ubuntu-container",
-      "name": "Ubuntu container",
-      "description": "Creates an Ubuntu container, starts it, and runs the Linux setup scripts inside it.",
-      "path": "scripts/setup/proxmox/ubuntu-container.sh",
-      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/ubuntu-container.sh",
+      "id": "proxmox-container",
+      "name": "Proxmox container",
+      "description": "Runs on the Proxmox host, as root. Makes a new Linux container there and sets it up, or updates an existing one.",
+      "path": "scripts/setup/proxmox/proxmox-container.sh",
+      "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/proxmox/proxmox-container.sh",
       "platforms": [
         "Proxmox"
       ],
       "runAs": "root",
       "interactive": true,
-      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ubuntu-container.sh | sh -s --",
-      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ubuntu-container.sh | sh -s -- {args}",
+      "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/proxmox-container.sh | sh -s --",
+      "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/proxmox-container.sh | sh -s -- {args}",
       "notes": [
-        "Run it as root on the Proxmox host.",
+        "Run it in the shell of the Proxmox host. Inside a container, VM or other machine, use setup-machine.sh.",
         "Before creating anything, it shows every setting and asks you to confirm.",
         "It writes a note on the container's Summary page in Proxmox, with its host name as the title, the important details and a command to make another one like it, without a fixed address and without a MAC address you chose. While the setup runs, or if it stopped, the note says so.",
         "First you tick the scripts to run. Then each of them that has something to set shows one table of settings. A setting from the command line is not asked again.",
-        "At the end it updates every package in the container, and restarts the container if that needs it.",
-        "It never creates over, removes, resizes or restarts a container that already exists. It can set one up again with sync-machine.sh, after asking.",
+        "At the end it updates every package in the container, and restarts the container. On Ubuntu it only does that when an update needs it.",
+        "It never creates over, removes, resizes or restarts a container that already exists. It can set one up again with setup-machine.sh, after asking.",
         "It never waits for you after you confirm. What is left, such as the Tailscale sign-in and the passwords, goes in a to-do script that you start with one line."
       ],
       "needsOneOf": [
@@ -69,7 +69,7 @@
           "group": "Container",
           "section": "General",
           "description": "The host name.",
-          "default": "ubuntu- and 8 random letters or digits, new each run",
+          "default": "the system and 8 random letters or digits, new each run",
           "example": "ubuntu-k3f9x2ab",
           "checks": [
             {
@@ -87,18 +87,18 @@
           ]
         },
         {
-          "flag": "--ubuntu",
+          "flag": "--system",
           "type": "string",
-          "valueName": "<ubuntuVersion>",
+          "valueName": "<systemName>",
           "group": "Container",
           "section": "General",
-          "description": "The Ubuntu version.",
-          "default": "The newest LTS that Proxmox offers",
-          "example": "26.04",
+          "description": "The system of the container: Ubuntu, Debian, Fedora, Rocky Linux or Arch Linux, in a version that Proxmox has a template for. Such as ubuntu-26.04, debian-13, fedora-43, rockylinux-10 or archlinux.",
+          "default": "The newest Ubuntu LTS that Proxmox offers",
+          "example": "debian-13",
           "checks": [
             {
-              "pattern": "^[0-9]+\\.[0-9]+$",
-              "error": "Write the version as two numbers with a dot between them."
+              "pattern": "^(ubuntu-[0-9]+\\.[0-9]+|(debian|fedora|rockylinux)-[0-9]+|archlinux)$",
+              "error": "Write ubuntu, debian, fedora or rockylinux with a hyphen and the version behind it, or archlinux."
             }
           ]
         },
@@ -637,7 +637,7 @@
           "type": "boolean",
           "group": "Setup",
           "section": "Firewall",
-          "description": "Tailscale devices can reach the main network through the container. Needs the firewall step.",
+          "description": "Adds an allow rule that lets Tailscale devices through the firewall. Only needed when Tailscale's own firewall rules are off, and they are on in a new container. Needs the firewall step.",
           "default": false,
           "requires": [
             "--tailscale"
@@ -926,7 +926,7 @@
           "type": "boolean",
           "group": "Extras",
           "section": "Git",
-          "description": "Installs the newest Git from the Git team, and sets it up for the user. Needs a name and email, from --github-user, the GPG key, or --git-name and --git-email. This is already on with --github-user.",
+          "description": "Installs the newest Git for the system, and sets it up for the user. Needs a name and email, from --github-user, the GPG key, or --git-name and --git-email. This is already on with --github-user.",
           "default": "on with --github-user, or else off",
           "conflicts": [
             "--no-git"

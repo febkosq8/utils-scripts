@@ -656,7 +656,7 @@ questions() {
     ! sudo_is_free "$user" || passwordless_now=1
     debug "By 'sudo -l -U $user', '$user' can use sudo for everything without a password now: '$passwordless_now'."
     # Full sudo is a new power for a user who is there and lacks it, so that takes a yes or --passwordless-sudo. In a new container of
-    # ubuntu-container.sh, which sets FEBKOSQ8_STEP, the user of the template gets it too.
+    # proxmox-container.sh, which sets FEBKOSQ8_STEP, the user of the template gets it too.
     give_sudo=1
     if ! id "$user" >/dev/null 2>&1; then
         debug "User '$user' is new, so it gets full sudo."
@@ -792,7 +792,7 @@ main() {
         [ ! -d "$key_part" ] || private_key_plan "$key_part"
     done
 
-    # For a new user, the warning at the end also shows in a run of sync-machine.sh, as that does not name the user.
+    # For a new user, the warning at the end also shows in a run of setup-machine.sh, as that does not name the user.
     warn_login=warn_alone
     if id "$user" >/dev/null 2>&1; then
         warn_login=warn_session
@@ -921,7 +921,7 @@ EOF
             passwd "$user" </dev/tty || passwd "$user" </dev/tty || passwd "$user" </dev/tty ||
                 warn "User '$user' still has no password, so sudo will not work yet. Run: sudo passwd $user"
         else
-            # The to-do list of ubuntu-container.sh has this too.
+            # The to-do list of proxmox-container.sh has this too.
             warn_alone "User '$user' has no password, so sudo will not work yet. Run: sudo passwd $user"
         fi
     else

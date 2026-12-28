@@ -1,11 +1,11 @@
 #!/bin/bash
-# Test cases: setting a machine up again. Run them with tests/run.sh --step sync or tests/run.sh sync-machine.
+# Test cases: setting up a machine, new or set up already. Run them with tests/run.sh --step setup or tests/run.sh setup-machine.
 #
 # See the section Tests in AGENTS.md for how to write a case, and tests/lib/checks.sh for an example. A block starts with a "#@ name" line
 # that names the scripts it covers. It has a shell and a fake system of its own, so it uses nothing from another block.
 # What is above the first block is loaded before each of them.
 
-all_steps=$(sed -n "s/^all_steps='\(.*\)'$/\1/p" "$SETUP_FOLDER/sync-machine.sh")
+all_steps=$(sed -n "s/^all_steps='\(.*\)'$/\1/p" "$SETUP_FOLDER/setup-machine.sh")
 home_folder=$test_folder/root/home/me
 
 # Usage: fake_users [USER...]. The machine has root and these normal users.
@@ -30,7 +30,7 @@ fake_step() {
         echo "main() {"
         echo "    echo \"$1 options: \$*\" >> '$test_folder/calls'"
         echo "    echo \"$1 got: \${SUDO_USER-no caller} \${NVM_DIR-no nvm} \$HOME\" >> '$test_folder/calls'"
-        echo "    echo \"$1 is in a run of: \${FEBKOSQ8_SYNC-}\" >> '$test_folder/calls'"
+        echo "    echo \"$1 is in a run of: \${FEBKOSQ8_SETUP_STEPS-}\" >> '$test_folder/calls'"
         echo "    ${2:-:}"
         echo "}"
         echo 'main "$@"'
@@ -60,7 +60,7 @@ options_of() {
     sed -n "s/^$2 options: //p" "$runs/$1/calls"
 }
 
-# Usage: check_step_options STEP... Gives each real script the options that sync-machine.sh has for it, and behind those one that it must
+# Usage: check_step_options STEP... Gives each real script the options that setup-machine.sh has for it, and behind those one that it must
 # refuse. A script stops at the first option that it does not know, so that must be the last one.
 check_step_options() {
     local step_name wrong_option step_options
@@ -68,8 +68,8 @@ check_step_options() {
     fake_users me
     fake_all_steps
     fake xfce4-session ':'
-    test_case "sync-machine: these scripts know the options they get: $*"
-    run_script options sync-machine.sh --defaults --verbose --state-dir "$test_folder/logs" --user me \
+    test_case "setup-machine: these scripts know the options they get: $*"
+    run_script options setup-machine.sh --defaults --verbose --state-dir "$test_folder/logs" --user me \
         --steps "$(printf '%s\n' "$*" | tr ' ' ,)"
     check options "all of them run" has_exit_code 0
     for step_name in "$@"; do
@@ -83,7 +83,7 @@ check_step_options() {
 
 # Usage: find_steps RUN. Prints what the table would show, as STEP: FOUND, NOTE, and which steps start ticked.
 find_steps() {
-    run_function "$1" sync-machine.sh "
+    run_function "$1" setup-machine.sh "
         user=me user_home='$home_folder' user_shell=/bin/sh
         look_around
         printf '%s' \"\$rows\" | awk -F '\t' '{ print \$1 \": \" \$2 (\$3 == \"\" ? \"\" : \", \" \$3) }'
@@ -101,12 +101,12 @@ whole_screen_scrolls() {
     equals "[r" "$(tr '\033' '\n' < "$run_folder/output.raw" | grep -Eo '^\[([0-9]+;[0-9]+)?r' | tail -1)"
 }
 
-#@ sync-machine
+#@ setup-machine
 reset_system
 fake_users me
 own_fakes
 rm "$test_folder"/bin/{sshd,ufw,docker,cloudflared,fail2ban-client}
-test_case "sync-machine: on a bare machine without an SSH server only base-system starts ticked"
+test_case "setup-machine: on a bare machine without an SSH server only base-system starts ticked"
 find_steps bare
 check bare "each step is not found, with the reason why it is not ticked" equals \
 "base-system: Not set up, Missing: vim, wget, gpg, ...
@@ -128,7 +128,7 @@ quiet-messages: Not set up
 auto-updates: Not set up
 Ticked: base-system" "$(cat "$runs/bare/output")"
 
-test_case "sync-machine: base-system is not set up when a tool is missing"
+test_case "setup-machine: base-system is not set up when a tool is missing"
 fake_tools
 rm "$test_folder"/bin/{htop,jq}
 find_steps two-missing
@@ -139,7 +139,7 @@ check two-missing "the note names both" shows '^base-system: Not set up, Missing
 check two-missing "it starts ticked all the same" shows '^Ticked: base-system$'
 check without-htop "with dnf, htop can be missing" shows '^base-system: Set up, Updates all packages$'
 
-#@ sync-machine
+#@ setup-machine
 reset_system
 fake_users me
 etc_folder=$test_folder/root/etc
@@ -160,7 +160,7 @@ fake git '
 touch "$test_folder/flag.firewall-on"
 printf "ufw %s comment 'fus: %s'\n" 'allow 22/tcp' 'SSH over eth0' 'allow 3389/tcp' 'Remote Desktop over eth0' \
     > "$test_folder/flag.firewall-rules"
-test_case "sync-machine: every step that our scripts set up is found and starts ticked"
+test_case "setup-machine: every step that our scripts set up is found and starts ticked"
 fake_tools
 fake xfce4-session ':'
 find_steps ours
@@ -184,13 +184,13 @@ quiet-messages: Set up
 auto-updates: Set up by our script
 Ticked: $all_steps" "$(cat "$runs/ours/output")"
 
-test_case "sync-machine: a firewall that is off is not ticked, also when our script made its rules"
+test_case "setup-machine: a firewall that is off is not ticked, also when our script made its rules"
 rm "$test_folder/flag.firewall-on"
 find_steps firewall-off
 check firewall-off "the row says why" shows '^firewall: Set up by our script, UFW is off$'
 check firewall-off "the firewall has no tick" not shows '^Ticked: .* firewall '
 
-#@ sync-machine
+#@ setup-machine
 reset_system
 fake_users me
 etc_folder=$test_folder/root/etc
@@ -202,7 +202,7 @@ fake tailscale ':'
 fake xrdp ':'
 fake xfce4-session ':'
 fake node ':'
-test_case "sync-machine: what was set up by hand is found and starts ticked, but not Node.js from elsewhere"
+test_case "setup-machine: what was set up by hand is found and starts ticked, but not Node.js from elsewhere"
 find_steps by-hand
 check by-hand "SSH with an own port" shows '^harden-ssh: Set up, not by our script'
 check by-hand "an own firewall rule" shows '^firewall: Set up, not by our script$'
@@ -213,14 +213,14 @@ check by-hand "Node.js without nvm" shows '^node: Set up, not by our script, Nod
 check by-hand "create-user and node have no tick" shows \
     '^Ticked: base-system tailscale harden-ssh firewall fail2ban docker cloudflared login-messages remote-desktop auto-updates$'
 
-#@ sync-machine
+#@ setup-machine
 reset_system
 fake_users me
 fake_all_steps
 fake xfce4-session ':'
 mkdir "$test_folder/temporary"
-test_case "sync-machine: --defaults runs the steps in a fixed order, as root or as the user"
-TMPDIR=$test_folder/temporary NVM_DIR=/root/.nvm SUDO_USER=me run_script every-step sync-machine.sh --defaults --verbose \
+test_case "setup-machine: --defaults runs the steps in a fixed order, as root or as the user"
+TMPDIR=$test_folder/temporary NVM_DIR=/root/.nvm SUDO_USER=me run_script every-step setup-machine.sh --defaults --verbose \
     --state-dir "$test_folder/logs" --steps "auto-updates,$(printf '%s\n' "$all_steps" | sed 's/ auto-updates$//; s/ /,/g')"
 check every-step "exit code 0" has_exit_code 0
 check every-step "every step runs once, in our order" equals "$all_steps" "$(steps_run every-step)"
@@ -240,50 +240,50 @@ Log out and in again, or open a new SSH session, to use the new settings." \
 check every-step "no temporary file stays" equals '' "$(ls "$test_folder/temporary")"
 
 # In three blocks, as those run side by side. Together they are every step.
-#@ sync-machine
+#@ setup-machine
 # shellcheck disable=SC2046 # One word for each step.
 check_step_options $(printf '%s\n' $all_steps | awk 'NR % 3 == 0')
 
-#@ sync-machine
+#@ setup-machine
 # shellcheck disable=SC2046 # One word for each step.
 check_step_options $(printf '%s\n' $all_steps | awk 'NR % 3 == 1')
 
-#@ sync-machine
+#@ setup-machine
 # shellcheck disable=SC2046 # One word for each step.
 check_step_options $(printf '%s\n' $all_steps | awk 'NR % 3 == 2')
 
-#@ sync-machine
+#@ setup-machine
 reset_system
 fake_users me
 fake_all_steps
 fake_step git 'exit 7'
 touch "$test_folder/flag.no-download.tailscale.sh"
 sed -i.whole '$d' "$test_folder/steps/docker.sh"
-test_case "sync-machine: a step that fails or cannot be downloaded does not stop the others"
-SUDO_USER=me run_script failures sync-machine.sh --defaults --no-state-file --steps git,tailscale,docker,cloudflared
+test_case "setup-machine: a step that fails or cannot be downloaded does not stop the others"
+SUDO_USER=me run_script failures setup-machine.sh --defaults --no-state-file --steps git,tailscale,docker,cloudflared
 check failures "exit code 1" has_exit_code 1
 check failures "only whole scripts run, and the last one too" equals 'git cloudflared' "$(steps_run failures)"
 check failures "the table has the failed step" shows "^git  *Failed  *[0-9ms ]*  Exit code '7'$"
 check failures "the table has the step without a download" shows '^tailscale  *Failed .*No download$'
 check failures "the table has the step that went well" shows '^cloudflared  *Done '
 check failures "a command for only the failed steps" shows \
-    'sync-machine.sh | sudo sh -s -- --steps git,tailscale,docker --user me --defaults --no-state-file$'
+    'setup-machine.sh | sudo sh -s -- --steps git,tailscale,docker --user me --defaults --no-state-file$'
 check failures "no step that needs it worked, so nothing about the session" not shows "Keep this session open\|Log out and in again"
 check failures "the steps leave no state file either" equals '--defaults --no-state-file' "$(options_of failures git)"
 
-#@ sync-machine
+#@ setup-machine
 reset_system
 fake_users me ubuntu
 fake_all_steps
 arrow_down=$'\e[B'
-test_case "sync-machine: the questions choose the user and the steps, and lead back to the table"
+test_case "setup-machine: the questions choose the user and the steps, and lead back to the table"
 # The second user. Then only base-system, back to the table, and latest-git with it.
-answer_script asked sync-machine.sh "2|c |\$|$arrow_down$arrow_down |"
+answer_script asked setup-machine.sh "2|c |\$|$arrow_down$arrow_down |"
 check asked "exit code 0" has_exit_code 0
 check asked "the ticked steps run" equals 'base-system latest-git' "$(steps_run asked)"
 check asked "the steps get no --defaults" equals '' "$(options_of asked base-system)"
 
-#@ sync-machine
+#@ setup-machine
 # An arrow up from the first row goes to the last one, so the third is on remote-desktop. GNOME 49 is no desktop that xRDP can open.
 reset_system
 fake_users me
@@ -293,34 +293,34 @@ fake gnome-shell 'echo "GNOME Shell 49.1"'
 fake xrdp ':'
 to_remote_desktop=$'\e[A\e[A\e[A'
 without_remote_desktop=${all_steps/ remote-desktop/}
-test_case "sync-machine: remote-desktop cannot be ticked without a desktop"
-answer_script no-desktop sync-machine.sh "a$to_remote_desktop |y"
+test_case "setup-machine: remote-desktop cannot be ticked without a desktop"
+answer_script no-desktop setup-machine.sh "a$to_remote_desktop |y"
 check no-desktop "exit code 0" has_exit_code 0
 check no-desktop "the row is off limits and says why" shows '^  > \[-\] remote-desktop  *Set up, not by our script  *Needs a desktop$'
 check no-desktop "Select all and Space leave it out" equals "$without_remote_desktop" "$(steps_run no-desktop)"
-TERM=dumb answer_script numbers sync-machine.sh $'none|15||\x03' --no-state-file
+TERM=dumb answer_script numbers setup-machine.sh $'none|15||\x03' --no-state-file
 check numbers "its number does nothing, so nothing is ticked" shows 'ERROR.*Tick at least one step'
-run_script no-questions sync-machine.sh --defaults
+run_script no-questions setup-machine.sh --defaults
 check no-questions "--defaults leaves it out" not called_like '^remote-desktop options'
-run_script given sync-machine.sh --defaults --steps docker,remote-desktop
+run_script given setup-machine.sh --defaults --steps docker,remote-desktop
 check given "--steps: exit code 1" has_exit_code 1
 check given "--steps: the reason of remote-desktop.sh" \
     shows "ERROR.*'remote-desktop' cannot run here: no desktop was found that xRDP can open\. Install xfce or kde first"
 check given "--steps: no step runs" equals '' "$(steps_run given)"
 
-test_case "sync-machine: remote-desktop can be ticked with a desktop"
+test_case "setup-machine: remote-desktop can be ticked with a desktop"
 fake xfce4-session ':'
-answer_script with-desktop sync-machine.sh "c$to_remote_desktop |y" --no-state-file
+answer_script with-desktop setup-machine.sh "c$to_remote_desktop |y" --no-state-file
 check with-desktop "exit code 0" has_exit_code 0
 check with-desktop "it runs" equals remote-desktop "$(steps_run with-desktop)"
 
-#@ sync-machine
+#@ setup-machine
 reset_system
 fake_users me ubuntu
 fake_all_steps
-test_case "sync-machine: Ctrl-C in a step stops all of it"
+test_case "setup-machine: Ctrl-C in a step stops all of it"
 fake_step latest-git "printf '==> Ready: '; read -r reply </dev/tty"
-SUDO_USER=me answer_script stopped sync-machine.sh $'|\x03' --steps base-system,latest-git,docker
+SUDO_USER=me answer_script stopped setup-machine.sh $'|\x03' --steps base-system,latest-git,docker
 check stopped "exit code 130" has_exit_code 130
 check stopped "the step after it does not run" equals 'base-system latest-git' "$(steps_run stopped)"
 check stopped "the table says which one was stopped" shows '^latest-git  *Stopped'
@@ -330,9 +330,9 @@ check stopped "a command for the steps that are left" shows '--steps latest-git,
 check stopped "the status line was there" screen_drew " Step 2 of 3: Latest-git \\($time_spent\\) \\| Total $time_spent"
 check stopped "the whole screen scrolls again" whole_screen_scrolls
 
-test_case "sync-machine: no as the last answer changes nothing"
+test_case "setup-machine: no as the last answer changes nothing"
 # The y inside another word is no answer.
-answer_script refused sync-machine.sh 'maybe|n' --steps docker
+answer_script refused setup-machine.sh 'maybe|n' --steps docker
 check refused "exit code 1" has_exit_code 1
 check refused "the state file has the answer" state_file_has "Answer to \"Run '1' step now?\": n (default: y)$"
 check refused "the last line says that nothing was changed" shows 'You stopped this .*Nothing was changed\.$'
@@ -340,14 +340,14 @@ check refused "no step runs" equals '' "$(steps_run refused)"
 check refused "the status line was there" screen_drew " Questions \\($time_spent\\) \\| Total $time_spent"
 check refused "the whole screen scrolls again" whole_screen_scrolls
 
-test_case "sync-machine: Ctrl-C at the yes/no question puts the terminal back"
-answer_script stopped-at-question sync-machine.sh $'\x03' --steps docker
+test_case "setup-machine: Ctrl-C at the yes/no question puts the terminal back"
+answer_script stopped-at-question setup-machine.sh $'\x03' --steps docker
 check stopped-at-question "exit code 130" has_exit_code 130
 check stopped-at-question "a line says Ctrl-C" shows 'You stopped this with Ctrl-C .*Nothing was changed\.$'
 check stopped-at-question "the terminal has its old settings" shows "^TTY SAME"
 check stopped-at-question "the whole screen scrolls again" whole_screen_scrolls
 
-#@ sync-machine
+#@ setup-machine
 # A list of 35 rows fits on the 40 rows of the terminal with its question, its keys and the status line. One of 36 would need the last row.
 reset_system
 fake_users me
@@ -359,9 +359,9 @@ fake_step docker "load_shared common.sh questions.sh
     echo \"docker answer: \$answer\" >> '$test_folder/calls'
     choose 'Short list' 1 \"\$(awk 'BEGIN { while (++row <= 35) print row }')\"
     choose 'Long list' 1 \"\$(awk 'BEGIN { while (++row <= 36) print row }')\""
-test_case "sync-machine: the status line stays while a step asks, and the step keeps off its row"
+test_case "setup-machine: the status line stays while a step asks, and the step keeps off its row"
 # The \1 is a pause, until the status line is drawn again.
-answer_script step-asks sync-machine.sh $'|we\1b|\1|2' --steps docker --user me
+answer_script step-asks setup-machine.sh $'|we\1b|\1|2' --steps docker --user me
 drawing=$'\e[^=]*'" Step 1 of 1: Docker \\($time_spent\\) \\| Total $time_spent"$'\e8'
 check step-asks "exit code 0" has_exit_code 0
 check step-asks "it is drawn in the middle of an answer" screen_drew "Name.*: .*we$drawing.*b"
@@ -372,29 +372,29 @@ check step-asks "the whole screen scrolls again" whole_screen_scrolls
 check step-asks "the terminal has its old settings" shows "^TTY SAME"
 check step-asks "it is not in the state file" not state_file_has " Step 1 of 1: Docker (\| Questions ("
 
-#@ sync-machine
+#@ setup-machine
 reset_system
 fake_users me ubuntu
 fake_all_steps
-test_case "sync-machine: a wrong option stops it before any step runs"
-run_script unknown-step sync-machine.sh --defaults --steps docker,no-such-step
+test_case "setup-machine: a wrong option stops it before any step runs"
+run_script unknown-step setup-machine.sh --defaults --steps docker,no-such-step
 check unknown-step "exit code 1" has_exit_code 1
 check unknown-step "an error that names the step" shows "ERROR.*There is no step 'no-such-step'"
 check unknown-step "no step runs" equals '' "$(steps_run unknown-step)"
-run_script unknown-user sync-machine.sh --defaults --user nobody-here
+run_script unknown-user setup-machine.sh --defaults --user nobody-here
 check unknown-user "an error for a user who does not exist" shows "ERROR.*User 'nobody-here' does not exist"
-run_script two-users sync-machine.sh --defaults
+run_script two-users setup-machine.sh --defaults
 check two-users "an error when the user is not clear" shows 'ERROR.*more than one normal user: me ubuntu\. .*--user'
 check two-users "no step runs then" equals '' "$(steps_run two-users)"
 
-test_case "sync-machine: --help shows the options"
-run_script help sync-machine.sh --help
+test_case "setup-machine: --help shows the options"
+run_script help setup-machine.sh --help
 check help "exit code 0" has_exit_code 0
-check help "the options are there" shows '^Usage: sync-machine.sh .*--steps <stepName>,<stepName>.*--user <userName>'
+check help "the options are there" shows '^Usage: setup-machine.sh .*--steps <stepName>,<stepName>.*--user <userName>'
 
-test_case "sync-machine: it does not run on a Proxmox host"
+test_case "setup-machine: it does not run on a Proxmox host"
 fake pveversion ':'
-run_script proxmox-host sync-machine.sh --defaults --user me
+run_script proxmox-host setup-machine.sh --defaults --user me
 check proxmox-host "exit code 1" has_exit_code 1
 check proxmox-host "an error that says so" shows 'ERROR.*this is a Proxmox host'
 check proxmox-host "no step runs" equals '' "$(steps_run proxmox-host)"

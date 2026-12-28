@@ -4,7 +4,7 @@
 
 This folder has one small script for each step of setting up a Linux system. Run only the ones you need, in the order below.
 
-They work on systems that use systemd and `apt`, `dnf` or `pacman`, such as Debian, Ubuntu, Kali, Proxmox, Fedora, Rocky Linux and Arch. A script that cannot work on your system says so and stops before it changes anything. To create an Ubuntu container on Proxmox and run all of this inside it, see [Proxmox](./proxmox/README.md).
+They work on systems that use systemd and `apt`, `dnf` or `pacman`, such as Debian, Ubuntu, Kali, Proxmox, Fedora, Rocky Linux and Arch. A script that cannot work on your system says so and stops before it changes anything. To make a new container and run all of this inside it, run the [Proxmox script](./proxmox/README.md) on the Proxmox host.
 
 > [!TIP]
 > You can run a script again. It updates its own settings and leaves the rest alone.
@@ -17,7 +17,7 @@ Every setting has an option. The script checks each answer at once, and asks aga
 
 > [!TIP]
 > - The script asks about most options you leave out. Enter picks the default. In `(y/N)` the default is the capital letter. Press `y` or `n` to answer. That needs no Enter, except on a simple terminal.
-> - Press `$` to go back to the question before, in every script that asks more than one. Your earlier answers are the defaults then. In Machine sync it does not go back to the step before.
+> - Press `$` to go back to the question before, in every script that asks more than one. Your earlier answers are the defaults then. In Machine setup it does not go back to the step before.
 > - It does not ask what it knows already or what has only one answer, but says what it uses. Most defaults are what is set on the machine now, also when you set it by hand.
 > - A list takes one entry: `[Up/Down] Move`, `[Enter] Accept`. A number jumps to that row.
 > - A checkbox list takes several: `[Up/Down] Move`, `[Space] Select`, `[Enter] Accept`, `[A] Select all`, `[C] Clear all selection`.
@@ -64,13 +64,13 @@ Unless you give `--no-state-file`, each run writes a state file with everything 
 
 ### Answers of the last run
 
-[Machine sync](#machine-sync) and a new [Proxmox container](./proxmox/README.md#ubuntu-container) save your answers in `<scriptName>-answers.txt`, in the folder of the state files. Only you can read it. The next run asks if it should use them as the defaults. You still see every question.
+[Machine setup](#machine-setup) and a new [Proxmox container](./proxmox/README.md#proxmox-container) save your answers in `<scriptName>-answers.txt`, in the folder of the state files. Only you can read it. The next run asks if it should use them as the defaults. You still see every question.
 
 Never saved: root or password login, sudo without a password, Docker without `sudo`, and anything about keys. Delete the file to forget the answers. With `--defaults`, `--no-state-file` or no terminal, the file is not read or written.
 
 ## Order
 
-To set up a machine again, or to bring an old one in line, use [Machine sync](#machine-sync). It runs these scripts for you.
+To set up a new machine, or to bring an old one in line, use [Machine setup](#machine-setup). It runs these scripts for you.
 
 | # | Script | What it does | Run as |
 | --- | --- | --- | --- |
@@ -97,32 +97,32 @@ To set up a machine again, or to bring an old one in line, use [Machine sync](#m
 
 On Arch, run [Base system](#base-system) first, also when you come back later. It updates the package list, which the other scripts need.
 
-## Machine Sync
+## Machine Setup
 
 **Interactive mode** - shows what is set up here, and asks which steps to run.
 
 ```sh
-curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/sync-machine.sh | sudo sh -s --
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/setup-machine.sh | sudo sh -s --
 ```
 
 **Examples with CLI flags**
 
 ```sh
 # Show more detail while it runs
-curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/sync-machine.sh | sudo sh -s -- --verbose
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/setup-machine.sh | sudo sh -s -- --verbose
 ```
 
 ```sh
 # Run only these two steps
-curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/sync-machine.sh | sudo sh -s -- --steps firewall,fail2ban
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/setup-machine.sh | sudo sh -s -- --steps firewall,fail2ban
 ```
 
 ```sh
 # Ask nothing and run every step that starts ticked
-curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/sync-machine.sh | sudo sh -s -- --defaults
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/setup-machine.sh | sudo sh -s -- --defaults
 ```
 
-Brings a machine in line with the newest version of these scripts, also when it was set up by hand or with an older version. It looks at what is set up, shows all steps in a table, and runs the script of each ticked step in the order above. Each script asks its own questions. If a step fails, the others still run. At the end a table shows how each step went, with a command that runs only the ones that are not done. Below it, it says once if you should test SSH from a new terminal, or log in again.
+Sets up a machine with the newest version of these scripts. The machine can be new, or set up already, also by hand or with an older version. It works on `apt`, `dnf` and `pacman` systems. It looks at what is set up, shows all steps in a table, and runs the script of each ticked step in the order above. Each script asks its own questions. If a step fails, the others still run. At the end a table shows how each step went, with a command that runs only the ones that are not done. Below it, it says once if you should test SSH from a new terminal, or log in again.
 
 > [!CAUTION]
 > The step `harden-ssh` turns root login and password login off, unless you say yes to them. First make sure that you can log in with an SSH key. If you are connected over SSH, run this in `tmux` or on the console, as a step can cut the connection.
@@ -143,7 +143,7 @@ What the table says:
 | Set up | It is set up. The script leaves no mark, so nobody can tell by whom. |
 | Not set up | It is not there. For `base-system`: at least one of its tools is missing, and the note says which. |
 
-What is set up starts ticked, and `base-system` always does. These do not, also when they are set up:
+What is set up starts ticked, and `base-system` always does. So on a new machine most steps start without a tick, and you tick the ones you want. These start without one, also when they are set up:
 
 | Step | Starts without a tick |
 | --- | --- |
@@ -474,7 +474,7 @@ Installs UFW, blocks incoming traffic and allows SSH. It reads the port from SSH
 | --- | --- | --- |
 | `--firewall-interface <interfaceName>` | Allow SSH on this interface instead. Repeat it for more. | What is open now. If UFW is off and has no SSH rule: the main network interface, and `tailscale0` if Tailscale is installed |
 | `--firewall-allow-ports <port>,<port>` | Also opens these ports, such as `80,443,51820/udp`. A port is TCP, or UDP with `/udp` behind it. They open on the same interfaces as SSH. | The ports of an earlier run |
-| `--firewall-forward-tailscale` | Lets Tailscale devices reach the main network. `--tailscale-routes` and `--tailscale-exit-node` work without it, unless you turned off Tailscale's own firewall rules. | As it is now, or else off |
+| `--firewall-forward-tailscale` | Adds an allow rule that lets Tailscale devices through the firewall. Only needed when Tailscale's own firewall rules are off and this device shares networks or is an exit node. Only then does the script ask about it. | As it is now, or else off |
 
 Running it again keeps what is open now, also with `--defaults`. If you moved SSH to another port, run it again. The new port opens on the same interfaces, and the old one closes. Your own UFW rules always stay, and the script names them. An SSH rule of your own for some addresses only stays the only one, unless you tick an interface.
 

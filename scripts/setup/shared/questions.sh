@@ -2,7 +2,7 @@
 # Questions, lists to choose from, the status line, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.15.0
+# Version: 1.15.2
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
@@ -36,8 +36,8 @@ step_name() {
     step_shown=$(printf '%.1s' "$step" | tr '[:lower:]' '[:upper:]')${step#?}
 }
 
-# The status line of ubuntu-container.sh and sync-machine.sh. It is on the last row of the terminal, and the rest scrolls above it. It is
-# only ever written to /dev/tty. A script that starts it calls status_stop in its $state_hook.
+# The status line of proxmox-container.sh and setup-machine.sh. It is on the last row of the terminal, and the rest scrolls above
+# it. It is only ever written to /dev/tty. A script that starts it calls status_stop in its $state_hook.
 status_pid=
 # A script sets this to 1 when programs that it does not know get the terminal, such as apt, which can have a scroll area of its own. Each
 # drawing then first sets the rows that scroll again.
@@ -260,8 +260,8 @@ back_nl='
 # nothing on the system, or calls back_end first.
 back_run() {
     ! can_ask || back_key=1 back_hint="${color_dim}[\$] Back$color_off$back_nl"
-    # sync-machine.sh has said it already.
-    back_told=${FEBKOSQ8_SYNC:+1}
+    # setup-machine.sh has said it already.
+    back_told=${FEBKOSQ8_SETUP_STEPS:+1}
     for back_name in $2; do eval "back_was_$back_name=\${$back_name-}"; done
     while :; do
         back='' save_done=''
@@ -1118,8 +1118,8 @@ tick_start() {
     tick_look
     # The rows that are not for the table: the empty line, the question, which can wrap, the help lines and the one of the cursor.
     tick_other=$(((${#1} + 3) / tick_width + 3 + $(tick_help "$2" | wc -l)))
-    # In a step of sync-machine.sh, that script has its status line below this one.
-    if [ -n "$status_pid" ] || { [ -n "${FEBKOSQ8_SYNC:-}" ] && status_size; }; then tick_other=$((tick_other + 1)); fi
+    # In a step of setup-machine.sh, that script has its status line below this one.
+    if [ -n "$status_pid" ] || { [ -n "${FEBKOSQ8_SETUP_STEPS:-}" ] && status_size; }; then tick_other=$((tick_other + 1)); fi
     [ "${tick_size% *}" -eq 0 ] || [ "$(table_fit "${choose_default:-0}" | wc -l)" -le $((${tick_size% *} - tick_other)) ] || return 1
     [ "${tick_size#* }" -eq 0 ] || [ "${tick_size#* }" -gt 26 ] || return 1
     tick_raw || return 1

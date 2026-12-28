@@ -114,7 +114,7 @@ EOF
     fi
     install_packages cloudflared
     success "Installed: $(cloudflared --version)"
-    # The end of ubuntu-container.sh shows this too.
+    # The end of proxmox-container.sh shows this too.
     warn_alone "To sign in, run: cloudflared tunnel login"
 }
 

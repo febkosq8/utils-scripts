@@ -1,16 +1,16 @@
 #!/bin/sh
-# Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.
+# Runs on the Proxmox host, as root. Makes a new Linux container there and sets it up, or updates an existing one.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ubuntu-container.sh | sh -s -- --user <userName> [options] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
-# Run it as root on the Proxmox host. Every option is listed in the README next to this script.
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/proxmox-container.sh | sh -s -- --user <userName> [options] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Inside a container, VM or other machine, use setup-machine.sh instead. Every option is listed in the README next to this script.
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.22.0'
-title='Proxmox Ubuntu container setup'
+version='1.24.0'
+title='Proxmox container setup'
 repo='https://github.com/febkosq8/utils-scripts'
-desc='Creates an Ubuntu container on a Proxmox host and runs the Linux setup scripts inside it.'
-usage='ubuntu-container.sh --user <userName> [--id <containerId>] [--hostname <hostName>] [--ubuntu <ubuntuVersion>]
+desc='Runs on the Proxmox host, as root. Makes a new Linux container there and sets it up, or updates an existing one.'
+usage='proxmox-container.sh --user <userName> [--id <containerId>] [--hostname <hostName>] [--system <systemName>]
   [--template-storage <templateStorageName>] [--storage <diskStorageName>]
   [--disk <sizeInGb>] [--cores <coreCount>] [--memory <sizeInMb>] [--swap <sizeInMb>]
   [--bridge <bridgeName>] [--vlan <vlanTag>] [--mac-address <macAddress>]
@@ -30,26 +30,27 @@ usage='ubuntu-container.sh --user <userName> [--id <containerId>] [--hostname <h
   [--cloudflared] [--vscode-tunnel] [--zsh|--no-zsh]
   [--git|--no-git] [--git-name <gitName>] [--git-email <gitEmail>] [--git-add-private-gpg-key <pathToPrivateGpgKey>]
   [--git-use-github-ssh|--no-git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
-ubuntu-container.sh --id <containerId> --setup-again [--user <userName>] [--defaults] [--verbose]
+proxmox-container.sh --id <containerId> --setup-again [--user <userName>] [--defaults] [--verbose]
   [--state-dir <pathToStateFolder>] [--no-state-file]
-  --setup-again sets up a container that is already there again, with sync-machine.sh inside it, and does not ask if that is right.
+  --setup-again sets up a container that is already there again, with setup-machine.sh inside it, and does not ask if that is right.
+  --system is one that Proxmox has a template for, such as ubuntu-26.04, debian-13, fedora-43, rockylinux-10 or archlinux.
   --ip uses /24 when the bits are left out.
   --gateway can be left out when another container or this host already uses a gateway in the same network.
   --add-febkosq8-public-ssh-keys lets Febkosq8 log in as the user, with the SSH keys Febkosq8 owns.'
 
 base_url='https://github.com/febkosq8/utils-scripts/releases/latest/download'
 skippable='harden-ssh firewall fail2ban shell-profile login-messages quiet-messages auto-updates'
-temp_sudo=/etc/sudoers.d/99-ubuntu-container-setup
+temp_sudo=/etc/sudoers.d/99-proxmox-container-setup
 # Holds the private SSH keys and the list of public ones inside the container, until create-user.sh has used them.
-temp_key_dir=/root/99-ubuntu-container-setup-key
+temp_key_dir=/root/99-proxmox-container-setup-key
 # The same for the GPG key and git.sh. That runs as the user, who cannot enter /root.
-temp_gpg_dir=/var/lib/99-ubuntu-container-setup-gpg-key
+temp_gpg_dir=/var/lib/99-proxmox-container-setup-gpg-key
 # Where the scripts run as root inside the container keep their state files.
 root_state=/root/.local/state/febkosq8-utils-scripts
 febkosq8_keys='github.com/febkosq8/utils-scripts/blob/main/scripts/ssh/ssh-keys.pub'
 
 # The name in the log lines and of the state file.
-state_script='ubuntu-container'
+state_script='proxmox-container'
 
 # <--Febkosq8 loader - start-->
 # The same block in every setup script. It loads the shared code from GitHub, as there may be no copy on this machine.
@@ -178,7 +179,7 @@ check_id() {
         printf "Not a valid container ID: '%s'. Use a number from 100 to 999999999.\n" "$1"
     elif guest_find "$1"; then
         case $guest_is in
-            vm) printf "ID '%s' is the VM '%s', and this script only sets up containers. To set up that VM again, run this script inside it: %s/sync-machine.sh\n" "$1" "$guest_name" "$base_url" ;;
+            vm) printf "ID '%s' is the VM '%s', and this script only sets up containers. To set up that VM again, run this script inside it: %s/setup-machine.sh\n" "$1" "$guest_name" "$base_url" ;;
             elsewhere) printf "Container '%s' ('%s') is on the node '%s'. To set it up again, run this script on that node. Or choose another ID.\n" "$1" "$guest_name" "$guest_node" ;;
             *)
                 if [ -n "$new_only" ]; then
@@ -199,8 +200,8 @@ check_hostname() {
         printf "Not a valid host name: '%s'. Use up to 63 letters, digits and hyphens.\n" "$1"
 }
 
-check_ubuntu() {
-    in_list "$versions" "$1" || printf "No template for Ubuntu '%s'. Choose one of: %s\n" "$1" "$(one_line "$versions")"
+check_system() {
+    in_list "$systems" "$1" || printf "No usable template for the system '%s'. Choose one of: %s\n" "$1" "$(one_line "$systems")"
 }
 
 check_template_storage() {
@@ -657,7 +658,8 @@ settings_of() {
             setting 'Extra ports' --firewall-allow-ports "$open_ports" "$none_text" 'Others can reach an app, like a website'
             [ "$tailscale" -eq 1 ] || return 0
             switch 'SSH over Tailscale' --firewall-interface "$( [ -z "$interfaces" ] || case " $interfaces " in *' tailscale0 '*) echo yes ;; *) echo no ;; esac)" on 'Log in from any device in your Tailscale'
-            switch 'Forward Tailscale' --firewall-forward-tailscale "${forward:+yes}" off 'Lets Tailscale devices into your network' ;;
+            # Without the option there is no row, as Tailscale's own firewall rules are on in a new container and let its traffic through.
+            [ -z "$forward" ] || switch 'Forward Tailscale' --firewall-forward-tailscale yes off '' ;;
         fail2ban)
             ! skipped fail2ban || return 0
             settings_title='Fail2Ban settings'
@@ -672,9 +674,10 @@ settings_of() {
         tailscale)
             [ "$tailscale" -eq 1 ] || return 0
             settings_title='Tailscale settings'
-            setting 'Subnet routes' --tailscale-routes "$routes" "$none_text" 'Home networks that your devices can reach'
-            switch 'Exit node' --tailscale-exit-node "${exit_node:+yes}" off 'Devices away from home go online through it'
-            switch 'Accept routes' --tailscale-accept-routes "${accept_routes:+yes}" off 'It can reach networks your devices share' ;;
+            # In brackets is the flag of "tailscale set" that the row uses.
+            setting 'Subnet routes (--advertise-routes)' --tailscale-routes "$routes" "$none_text" 'Share your home networks'
+            switch 'Exit node (--advertise-exit-node)' --tailscale-exit-node "${exit_node:+yes}" off 'Others go online here'
+            switch 'Accept routes (--accept-routes)' --tailscale-accept-routes "${accept_routes:+yes}" off 'Use what others share' ;;
         docker)
             [ "$docker" -eq 1 ] || return 0
             settings_title='Docker settings'
@@ -703,7 +706,7 @@ settings_of() {
             settings_title='Shell settings'
             switch 'zsh' "$(flag_of zsh "$zsh")" "$(yes_no "$zsh")" on 'Suggests commands as you type. Off keeps Bash' ;;
         auto-updates)
-            ! skipped auto-updates || return 0
+            ! skipped auto-updates && [ "$system" != archlinux ] || return 0
             settings_title='Automatic update settings' settings_check=check_restart
             switch 'Restart if needed' "--auto-updates-${no_reboot:+no-reboot}${reboot_at:+reboot-at}${reboot_after:+reboot-after}" \
                 "${no_reboot:+no}${reboot_at:+yes}${reboot_after:+yes}" on 'If an update needs it, at the time below'
@@ -754,7 +757,6 @@ settings_set() {
                 if [ -z "$block_forwarding" ]; then allow_x11=1; else log "SSH forwarding is blocked, so X11 forwarding stays off."; fi ;;
             firewall:Extra:1) save_as='open-ports'; ask "Ports that other devices can reach, such as 80 for a website. Put commas between them, and /udp behind a UDP one, such as 80,443,51820/udp. Leave empty for none" '' check_open_ports; open_ports=$answer ;;
             firewall:SSH:) interfaces=' eth0' ;;
-            firewall:Forward:*) forward=$on ;;
             fail2ban:Failed:1) save_as='failed-logins'; ask "Failed logins before a ban" 3 check_failed_logins; ban_after=$answer ;;
             fail2ban:Ban:1) save_as='ban-time'; ask "Ban time, such as 30m, 1h or 7d" 1h check_duration; ban_time=$answer ;;
             fail2ban:Host:) never_ban_host='' never_ban_host_on=0 ;;
@@ -799,8 +801,13 @@ ask_settings() {
     for script in $settings_scripts; do
         settings_of "$script"
         printf '%s' "$settings_given" | while IFS=$(printf '\t') read -r label flag value; do
-            # Without the title of the table, these need a longer name.
-            case $label in Version) label='Node.js version' ;; Name) label='Git name' ;; Email) label='Git email' ;; esac
+            # Without the title of the table, these need a longer name. The line has the option already, so the flag in brackets goes.
+            case $label in
+                Version) label='Node.js version' ;;
+                Name) label='Git name' ;;
+                Email) label='Git email' ;;
+                *' (--'*) label=${label%% (--*} ;;
+            esac
             from_flag "$label" "$flag" "$value"
         done
         if [ -z "$settings_rows" ]; then
@@ -1035,34 +1042,59 @@ templates_list() {
     done
 }
 
-# Usage: template_of VERSION. Prints the newest template of this Ubuntu version.
-template_of() {
-    printf '%s\n' "$available" | grep -F "ubuntu-$1-standard_" | sort -V | tail -n 1
+# Prints the templates of Proxmox for the systems that the setup scripts know. Newer versions of Proxmox also list some for arm64.
+# shortcut: only amd64. A host with another processor would need the templates for that one, so look at the host when someone has one.
+templates_known() {
+    pveam available --section system 2>/dev/null | awk '{ print $2 }' |
+        grep -E '^(ubuntu-[0-9]+\.[0-9]+-standard|debian-[0-9]+-standard|fedora-[0-9]+-default|rockylinux-[0-9]+-default|archlinux-base)_.*_amd64\.' || true
 }
 
-# Usage: storages_with VERSION. Lists the storages that have the newest template of this Ubuntu version.
+# Lists the systems in $available, each with its newest version first, such as debian-13. The versions only come from Proxmox. Arch has none.
+# The number behind a name is the lowest version, only for a system that had an OpenSSH before 8.2. That one cannot read
+# /etc/ssh/sshd_config.d, where harden-ssh.sh writes its settings, so the setup would stop there.
+systems_list() {
+    for value in ubuntu:20.04 debian:11 fedora:0 rockylinux:9; do
+        printf '%s\n' "$available" | sed -nE "s/^(${value%:*}-[0-9.]+)-.*/\1/p" | sort -t - -k 2 -unr |
+            awk -F - -v lowest="${value#*:}" '$2 + 0 >= lowest + 0'
+    done
+    ! printf '%s\n' "$available" | grep -q '^archlinux-' || echo archlinux
+}
+
+# Prints the name of $system for people, such as Rocky Linux 10.
+system_name() {
+    case $system in
+        ubuntu-*) echo "Ubuntu ${system#*-}" ;;
+        debian-*) echo "Debian ${system#*-}" ;;
+        fedora-*) echo "Fedora ${system#*-}" ;;
+        rockylinux-*) echo "Rocky Linux ${system#*-}" ;;
+        archlinux) echo 'Arch Linux' ;;
+    esac
+}
+
+# Usage: template_of SYSTEM. Prints the newest template of this system.
+template_of() {
+    printf '%s\n' "$available" | grep -F "$1-" | sort -V | tail -n 1
+}
+
+# Usage: storages_with SYSTEM. Lists the storages that have the newest template of this system.
 storages_with() {
     printf '%s\n' "$downloaded" | awk -v file="$(template_of "$1")" '$2 == file { print $1 }'
 }
 
-# Usage: choose_ubuntu. Shows for each version if it is a long-term one, and if its template is here already.
-choose_ubuntu() {
+# Usage: choose_system. Shows for each system if its template is here already, and for Ubuntu if it is a long-term version.
+choose_system() {
     entries=
-    for value in $versions; do
-        lts=No
-        ! in_list "$lts_versions" "$value" || lts=Yes
+    for value in $systems; do
+        case $value in ubuntu-*) lts=No ;; *) lts=- ;; esac
+        ! in_list "$lts_systems" "$value" || lts=Yes
         here=$(storages_with "$value" | sed "s/.*/'&'/" | paste -sd , - | sed 's/,/, /g')
         entries="$entries$value	$lts	${here:+Downloaded on }${here:-Needs download}
 "
     done
-    table_rows 'Version|LTS|Template' "${entries%?}"
-    if [ -n "$newest_lts" ]; then
-        debug "Default Ubuntu version: '$newest_lts', the newest long-term one."
-    else
-        debug "Default Ubuntu version: the newest one, as Proxmox has no long-term one."
-    fi
-    save_as=ubuntu
-    choose_table "Ubuntu version of the container" "${newest_lts:-$(printf '%s\n' "$versions" | tail -n 1)}" "$table_body" "$table_head"
+    table_rows 'System|LTS|Template' "${entries%?}"
+    debug "Default system: '$default_system'. That is the newest long-term version of Ubuntu, or else the first of the list."
+    save_as=system
+    choose_table "System of the container" "$default_system" "$table_body" "$table_head"
 }
 
 # Usage: choose_storage QUESTION DEFAULT ROWS.
@@ -1135,6 +1167,13 @@ container_network() {
         address == "-" { address = $4; sub(/\/.*/, "", address) }
         END { print address, gateway, state }'
 } 2>/dev/null </dev/null
+
+# Prints the IPv4 address of the new container, or nothing. The hostname of Arch has no -I, so then the host looks.
+container_address() {
+    container_ip=$(in_container hostname -I 2>/dev/null | awk '{ print $1 }' || true)
+    [ -n "$container_ip" ] || container_ip=$(guest_address "$id" CT eth0)
+    printf '%s\n' "$container_ip"
+}
 
 # Usage: guest_address ID TYPE CARD. Prints the IPv4 address that this card has now, or nothing. A VM is asked through its agent.
 guest_address() {
@@ -1706,28 +1745,78 @@ user_step() {
     steps_done="$steps_done $step"
 }
 
-# The last install step, as the steps before it can add packages and sources. It does what aup does for apt.
-full_update() {
-    stage_step full-update
-    step_t0=$(date +%s)
+# Installs what the template of the system lacks and the setup scripts need: curl for every step, and an SSH server.
+first_packages() {
+    case $system in
+        ubuntu-*|debian-*)
+            stage_step 'curl install'
+            say RUN "In container '$id', as 'root', if curl is missing: apt-get update && apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates"
+            # The first update of the container itself can use apt at this moment. "update" is tried again, as in full_update.
+            # shellcheck disable=SC2016 # The container's shell expands these.
+            in_container env DEBIAN_FRONTEND=noninteractive sh -c 'command -v curl >/dev/null 2>&1 && exit
+tries=0
+until apt-get update; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 6 ] || exit 1
+    sleep 20
+done
+apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
+                fail "Could not install curl inside the container." ;;
+        archlinux)
+            stage_step 'first packages'
+            # The template has no keys to check packages with. The newest keys come first, as the other packages can be signed with those.
+            run_in_container sh -c 'pacman-key --init && pacman-key --populate archlinux && pacman -Sy --noconfirm --needed archlinux-keyring' ||
+                fail "Could not set up the package keys inside the container."
+            run_in_container pacman -Su --noconfirm --needed curl diffutils openssh || fail "Could not install the first packages inside the container."
+            run_in_container systemctl enable --now sshd || fail "Could not start the SSH server inside the container." ;;
+        *)
+            stage_step 'first packages'
+            # By its path, as the package curl cannot be installed next to curl-minimal.
+            run_in_container dnf install -y /usr/bin/curl openssh-server tar || fail "Could not install the first packages inside the container."
+            run_in_container systemctl enable --now sshd || fail "Could not start the SSH server inside the container." ;;
+    esac
+}
+
+# Updates every package in the container. For apt it does what aup does. The others need no clean-up, as a new container has nothing old.
+update_everything() {
+    case $system in
+        archlinux) run_in_container pacman -Syu --noconfirm; return ;;
+        fedora-*|rockylinux-*) run_in_container dnf upgrade --refresh -y; return ;;
+    esac
     debug "A failed update of the package list is tried up to '6' times. The other two parts are not tried again."
     say RUN "In container '$id', as 'root': apt-get -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold with update, then with full-upgrade, then with autoremove."
     # A timer in the container can use apt at this moment. The timeout does not cover the lock of "update", so that is tried again.
     # shellcheck disable=SC2016 # The container's shell expands these.
-    if in_container env DEBIAN_FRONTEND=noninteractive sh -c 'for part in update full-upgrade autoremove; do
+    in_container env DEBIAN_FRONTEND=noninteractive sh -c 'for part in update full-upgrade autoremove; do
     tries=0
     until apt-get -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$part"; do
         tries=$((tries + 1))
         [ "$part" = update ] && [ "$tries" -lt 6 ] || exit 1
         sleep 20
     done
-done'; then
+done'
+}
+
+# The last install step, as the steps before it can add packages and sources.
+full_update() {
+    stage_step full-update
+    step_t0=$(date +%s)
+    update_code=0
+    update_everything || update_code=$?
+    if [ "$update_code" -eq 0 ]; then
         success "'$step_shown' finished in '$(took "$step_t0")'."
         steps_done="$steps_done $step"
+        case $system in
+            ubuntu-*) ;;
+            *)
+                # Only Ubuntu always makes this file when an update needs a restart. Nobody uses the container yet, so the others just get one.
+                log "$(system_name) does not say if an update needs a restart, so the container restarts at the end."
+                run_in_container touch /var/run/reboot-required || : ;;
+        esac
     else
         # The setup itself is done, so this does not stop the run. The end says how to do it later.
         update_failed=1
-        debug "The full update ended with exit code '$in_code' after '$(took "$step_t0")'. The setup goes on without it."
+        debug "The full update ended with exit code '$update_code' after '$(took "$step_t0")'. The setup goes on without it."
         warn "Could not update every package in container '$id'."
     fi
 }
@@ -1802,7 +1891,7 @@ rerun_command() {
     # --defaults answers no to what is off here. What is on by default has a --no- option for that.
     set -- --defaults --user "$user"
     [ "$hostname" = "$default_hostname" ] || set -- "$@" --hostname "$hostname"
-    set -- "$@" --ubuntu "$ubuntu" --template-storage "$template_storage" --storage "$storage" --disk "$disk" \
+    set -- "$@" --system "$system" --template-storage "$template_storage" --storage "$storage" --disk "$disk" \
         --cores "$cores" --memory "$memory" --swap "$swap" --bridge "$bridge" ${vlan:+--vlan "$vlan"}
     # Two containers cannot share a fixed address or a MAC address, so the note says to add one.
     [ "$ip" != dhcp ] || set -- "$@" --ip dhcp
@@ -1867,7 +1956,7 @@ EOF
     [ "$state_off" -eq 0 ] || set -- "$@" --no-state-file
     # The Notes box fits about 68 characters, and one longer line makes the whole note wider than the box.
     # So the address is split too. Its next lines start at the left edge, as a space there would break it.
-    printf 'curl -fsSL %s/\\\n%s/\\\nubuntu-container.sh | sh -s --' \
+    printf 'curl -fsSL %s/\\\n%s/\\\nproxmox-container.sh | sh -s --' \
         "${base_url%%/febkosq8/*}" "febkosq8/${base_url#*/febkosq8/}"
     # An option goes on a new line when the line has 40 characters or more. The first option always does.
     note_width=40
@@ -1989,7 +2078,7 @@ note_text() {
     printf '<table width="100%%">\n'
     note_row SSH "$note_ssh"
     note_row 'Shell from the host' "<code>pct enter $id</code>"
-    note_row System "Ubuntu $ubuntu, user $user"
+    note_row System "$(system_name), user $user"
     printf '</table>\n\n<p></p>\n'
     {
         printf '<table width="100%%">\n'
@@ -2357,7 +2446,7 @@ main() {
     load_shared common.sh questions.sh keys.sh gpg.sh
     start_masked "$@"
     defaults=0
-    id='' hostname='' ubuntu='' template_storage='' storage='' disk='' cores='' memory='' swap=''
+    id='' hostname='' system='' template_storage='' storage='' disk='' cores='' memory='' swap=''
     bridge='' vlan='' mac_address='' ip='' gateway='' privileged='' onboot=''
     user='' key_file='' file_keys='' github_user='' add_github=0 github='' github_keys='' github_notes='' url_from='' url='' url_keys='' url_notes='' add_febkosq8_ssh_keys='' febkosq8_notes='' key_off='' private_keys='' passwordless='' timezone='' ssh_port='' allow_root='' allow_password='' skip=''
     tailscale='' docker='' node='' pnpm='' pm2='' cloudflared='' vscode_tunnel='' zsh='' git='' git_name='' git_email='' profile_name='' profile_email='' github_email=''
@@ -2373,12 +2462,12 @@ main() {
             *) case ", $new_only," in *", $1,"*) ;; *) new_only="$new_only${new_only:+, }$1" ;; esac ;;
         esac
         case $1 in
-            --id|--hostname|--ubuntu|--template-storage|--storage|--disk|--cores|--memory|--swap|--bridge|--vlan|--mac-address|--ip|--gateway|--dns|--github-user|--add-file-public-ssh-keys|--add-url-public-ssh-keys|--add-private-ssh-key|--user|--timezone|--ssh-port|--skip|--ssh-max-login-tries|--firewall-allow-ports|--firewall-interface|--fail2ban-never-ban|--fail2ban-ban-after-failed-logins|--fail2ban-ban-duration|--tailscale-routes|--auto-updates-reboot-at|--auto-updates-reboot-after|--node-version|--git-name|--git-email|--git-add-private-gpg-key)
+            --id|--hostname|--system|--template-storage|--storage|--disk|--cores|--memory|--swap|--bridge|--vlan|--mac-address|--ip|--gateway|--dns|--github-user|--add-file-public-ssh-keys|--add-url-public-ssh-keys|--add-private-ssh-key|--user|--timezone|--ssh-port|--skip|--ssh-max-login-tries|--firewall-allow-ports|--firewall-interface|--fail2ban-never-ban|--fail2ban-ban-after-failed-logins|--fail2ban-ban-duration|--tailscale-routes|--auto-updates-reboot-at|--auto-updates-reboot-after|--node-version|--git-name|--git-email|--git-add-private-gpg-key)
                 [ $# -ge 2 ] || fail "$1 needs a value."
                 case $1 in
                     --id) id=$2 ;;
                     --hostname) hostname=$2 ;;
-                    --ubuntu) ubuntu=$2 ;;
+                    --system) system=$2 ;;
                     --template-storage) template_storage=$2 ;;
                     --storage) storage=$2 ;;
                     --disk) disk=$2 ;;
@@ -2463,7 +2552,7 @@ main() {
     step_begun='' stage_number=0 stage_name='' stage_table='' state_hook=run_ended
     stage_start Checks
     machine_start
-    machine_root "on the Proxmox host"
+    machine_root "on the Proxmox host. Inside a container, VM or other machine, run setup-machine.sh instead"
     if [ "$machine_ok" -eq 1 ]; then
         machine_check "is this a Proxmox host"
         missing=
@@ -2473,25 +2562,25 @@ main() {
         if [ -z "$missing" ]; then
             machine_passed "this is a Proxmox host, with pct, pveam, pvesm and pvesh."
         else
-            machine_failed "missing '${missing# }'. Run this script on a Proxmox host."
+            machine_failed "missing '${missing# }'. This script must run on the Proxmox host. Inside a container, VM or other machine, run setup-machine.sh instead."
         fi
     fi
     # The other checks need these tools.
     if [ "$machine_ok" -eq 1 ] && [ "$existing" -eq 0 ]; then
-        machine_check "which Ubuntu templates does Proxmox have"
+        machine_check "which systems does Proxmox have a template for"
         show_command pveam update
         busy_start 'Updating the list of templates...'
         pveam update >/dev/null 2>&1 || { busy_stop; warn "Could not update the template list. Using the list from before."; }
         busy_start 'Reading the list of templates...'
-        available=$(pveam available --section system 2>/dev/null | awk '{ print $2 }' | grep -E '^ubuntu-[0-9]+\.[0-9]+-standard_' || true)
+        available=$(templates_known)
         busy_stop
         show_read pveam available --section system
-        versions=$(printf '%s\n' "$available" | sed -E 's/^ubuntu-([0-9.]+)-.*/\1/' | sort -un)
-        if [ -n "$available" ]; then
-            debug "Ubuntu templates that Proxmox can download: $(quoted "$available")."
-            machine_passed "Ubuntu templates: $(one_line "$versions")."
+        systems=$(systems_list)
+        debug "Templates that Proxmox can download, for the systems that the setup scripts know: $(quoted "$available")."
+        if [ -n "$systems" ]; then
+            machine_passed "systems with a template: $(one_line "$systems")."
         else
-            machine_failed "Proxmox lists no Ubuntu templates. Check that this host can reach the internet."
+            machine_failed "Proxmox lists no template of a system that this script knows. Check that this host can reach the internet."
         fi
         machine_check "which storages can hold templates"
         busy_start 'Looking at the storages...'
@@ -2543,14 +2632,14 @@ main() {
     ! guest_find "$id" || fail "ID '$id' was taken in the meantime. Nothing was created."
 
     # A long-term version has an even year and .04.
-    lts_versions=$(printf '%s\n' "$versions" | awk -F. '$1 % 2 == 0 && $2 == "04"')
-    newest_lts=$(printf '%s\n' "$lts_versions" | tail -n 1)
-    # A new random host name each run, such as ubuntu-k3f9x2ab.
+    lts_systems=$(printf '%s\n' "$systems" | awk -F '[-.]' '$1 == "ubuntu" && $2 % 2 == 0 && $3 == "04"')
+    default_system=$(printf '%s\n' "${lts_systems:-$systems}" | head -n 1)
+    # A new random host name each run, such as ubuntu-k3f9x2ab. The name of the system goes in front once that is known.
     # Reads exactly 8 bytes: an endless tr </dev/urandom | head pipe can hang when SIGPIPE is ignored.
-    default_hostname="ubuntu-$(od -An -N8 -tu1 /dev/urandom | awk '{ for (i = 1; i <= NF; i++) printf "%s", substr("abcdefghijklmnopqrstuvwxyz0123456789", $i % 36 + 1, 1) }')"
+    random_name=$(od -An -N8 -tu1 /dev/urandom | awk '{ for (i = 1; i <= NF; i++) printf "%s", substr("abcdefghijklmnopqrstuvwxyz0123456789", $i % 36 + 1, 1) }')
     host_timezone=$(timedatectl show --property=Timezone --value 2>/dev/null || true)
-    debug "Long-term versions of Ubuntu, with an even year and .04: $(quoted "$lts_versions")."
-    debug "Random host name of this run: '$default_hostname'."
+    debug "Long-term versions of Ubuntu, with an even year and .04: $(quoted "$lts_systems")."
+    debug "Random part of the host name in this run: '$random_name'."
     debug "Time zone of this host, the default for the container: $(quoted "$host_timezone")."
 
     # The options, before any question.
@@ -2569,7 +2658,7 @@ main() {
     done
     check_given check_id "$id"
     check_given check_hostname "$hostname"
-    check_given check_ubuntu "$ubuntu"
+    check_given check_system "$system"
     check_given check_template_storage "$template_storage"
     check_given check_storage "$storage"
     check_given check_disk "$disk"
@@ -2634,7 +2723,7 @@ main() {
     save_read
     # After going back, the questions start again with these as they are now, so that nothing of a dropped answer stays. Every
     # variable that ask_questions changes and that has a value before it must be here.
-    back_run ask_questions 'id again hostname ubuntu template_storage storage disk cores memory swap bridge vlan mac_address ip gateway privileged onboot
+    back_run ask_questions 'id again system hostname template_storage storage disk cores memory swap bridge vlan mac_address ip gateway privileged onboot
         github_user profile_name profile_email github_email user_default user skip git tailscale docker node cloudflared vscode_tunnel
         key_file file_keys github github_keys github_notes url url_keys url_notes add_febkosq8_ssh_keys febkosq8_notes key_off private_keys gpg_file gpg_id gpg_name passwordless timezone
         never_ban_host never_ban_host_on never_ban ssh_port allow_root allow_password max_tries block_forwarding allow_x11
@@ -2667,7 +2756,7 @@ again_exec() {
     (umask 022 && pct exec "$id" -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 "$@")
 }
 
-# Runs sync-machine.sh inside the container $id, which was there before this run. Never put anything here that changes the container
+# Runs setup-machine.sh inside the container $id, which was there before this run. Never put anything here that changes the container
 # itself, and never call create_container or its exit trap for it, as that offers to remove the container.
 set_up_again() {
     state_left='Nothing was changed.' stage_count=$((stage_number + 1))
@@ -2711,22 +2800,22 @@ set_up_again() {
     [ -z "$state_given_dir" ] || set -- "$@" --state-dir "$state_given_dir"
     [ "$state_off" -eq 0 ] || set -- "$@" --no-state-file
     log "Connecting to container '$id' ('$guest_name')."
-    show_step root sync-machine.sh "$@"
+    show_step root setup-machine.sh "$@"
     state_left="Container '$id' keeps what was done in it so far."
     # The script in the container has a status line of its own.
     status_stop
     again_code=0
     if can_ask; then
         debug "The script in the container has the terminal, so its output is only in its own state file."
-        on_terminal again_exec sh -c "$again_run" sh "$base_url/sync-machine.sh" "$@" || again_code=$?
+        on_terminal again_exec sh -c "$again_run" sh "$base_url/setup-machine.sh" "$@" || again_code=$?
     else
-        in_container sh -c "$again_run" sh "$base_url/sync-machine.sh" "$@" || again_code=$?
+        in_container sh -c "$again_run" sh "$base_url/setup-machine.sh" "$@" || again_code=$?
     fi
     log "Back on $this_host."
     if [ "$state_off" -eq 0 ]; then
         again_state_dir=${state_given_dir:-$root_state}
-        again_read="cat \"\$(ls -t $(shell_quote "$again_state_dir")/sync-machine-*.log | head -n 1)\""
-        log "State files of the setup, inside the container: $again_state_dir. To read the newest one of sync-machine, run on $this_host: ${todo_sudo}$(command_text pct exec "$id" -- sh -c "$again_read")"
+        again_read="cat \"\$(ls -t $(shell_quote "$again_state_dir")/setup-machine-*.log | head -n 1)\""
+        log "State files of the setup, inside the container: $again_state_dir. To read the newest one of setup-machine, run on $this_host: ${todo_sudo}$(command_text pct exec "$id" -- sh -c "$again_read")"
     fi
     if [ "$again_code" -ne 0 ]; then
         # state_end has its own words for a run that was stopped.
@@ -2766,8 +2855,7 @@ ask_questions() {
         [ "$back$again" = 0 ] || return 0
         id=
     done
-    given "Host name" --hostname "$hostname" || { ask "Host name" "$default_hostname" check_hostname; hostname=$answer; }
-    if [ -z "$ubuntu" ] || [ -z "$template_storage" ] && [ -z "${downloaded+set}" ]; then
+    if [ -z "$system" ] || [ -z "$template_storage" ] && [ -z "${downloaded+set}" ]; then
         busy_start 'Looking for downloaded templates...'
         downloaded=$(templates_list)
         busy_stop
@@ -2775,16 +2863,18 @@ ask_questions() {
         downloaded=$found
         debug "Downloaded templates, each behind its storage: $(quoted "$downloaded")."
     fi
-    given "Ubuntu version" --ubuntu "$ubuntu" || { choose_ubuntu; ubuntu=$answer; }
+    given "System of the container" --system "$system" || { choose_system; system=$answer; }
+    default_hostname=${system%%-*}-$random_name
+    given "Host name" --hostname "$hostname" || { ask "Host name" "$default_hostname" check_hostname; hostname=$answer; }
     # A storage that has the template already is used without a question, so nothing is downloaded twice.
     if ! given "Storage for the template" --template-storage "$template_storage"; then
-        value=$(storages_with "$ubuntu")
+        value=$(storages_with "$system")
         template_storage=$(pick_default "${value:-$template_storages}" local)
-        debug "Template '$(template_of "$ubuntu")' is on these storages: $(quoted "$value")."
+        debug "Template '$(template_of "$system")' is on these storages: $(quoted "$value")."
         debug "Default storage for the template: '$template_storage'. 'local' goes first, then the first of the list."
         if [ -z "$value" ]; then
             save_as='template-storage'
-            choose_storage "Storage to download the Ubuntu template to" "$template_storage" "$template_rows"; template_storage=$answer
+            choose_storage "Storage to download the template to" "$template_storage" "$template_rows"; template_storage=$answer
         elif can_ask; then
             log "The template is already downloaded on '$template_storage'."
         fi
@@ -2856,7 +2946,9 @@ ask_questions() {
             fail2ban) text="Blocks an address after too many wrong logins" ;;
             shell-profile) text="Short commands, such as aup to update everything" ;;
             login-messages) text="Warns strangers at login. Shows you disk and memory use" ;;
-            quiet-messages) text="Hides Ubuntu's own welcome text and news at login" ;;
+            quiet-messages)
+                text="Hides the system's own welcome text at login"
+                case $system in ubuntu-*) text="Hides Ubuntu's own welcome text and news at login" ;; esac ;;
             auto-updates) text="Installs updates daily. Restarts later if one needs it" ;;
             # The GitHub account has a name and email for Git.
             git) text="Keeps the history of your code. You get the newest Git"; pick_given=$git pick_flag=$git_flag; [ -n "$github_user" ] || pick=0 ;;
@@ -3008,6 +3100,11 @@ ask_questions() {
         debug "Addresses of this host on bridge '$bridge' and on its default route: $(quoted "$never_ban_host")."
         [ -n "$never_ban_host" ] || warn "Found no address of this Proxmox host, so Fail2Ban can ban it."
     fi
+    if [ "$system" = archlinux ] && ! skipped auto-updates; then
+        # auto-updates.sh ignores the restart there, so the summary and the note must not promise one.
+        log "Arch Linux needs no restart setting, as its automatic updates never restart a container.${reboot_at:+ --auto-updates-reboot-at does nothing.}${reboot_after:+ --auto-updates-reboot-after does nothing.}"
+        reboot_at='' reboot_after='' no_reboot=1
+    fi
     ask_settings
     [ -z "$back" ] || return 0
     [ -z "$gpg_id" ] || gpg_mail_check
@@ -3034,13 +3131,13 @@ ask_questions() {
     fi
     ! skipped harden-ssh || root_login=unchanged password_login=unchanged
 
-    template=$(template_of "$ubuntu")
+    template=$(template_of "$system")
     features=nesting=1
     if [ "$docker" -eq 1 ] && [ "$privileged" -eq 0 ]; then
         features="$features,keyctl=1"
         debug "The container gets 'keyctl', as Docker needs it in one that is not privileged."
     fi
-    debug "Newest template of Ubuntu '$ubuntu': '$template'."
+    debug "Newest template of '$system': '$template'."
     net="name=eth0,bridge=$bridge,ip=$ip${gateway:+,gw=$gateway}${vlan:+,tag=$vlan}${mac_address:+,hwaddr=$mac_address}"
     net_shown="$bridge${vlan:+, VLAN $vlan}, $ip${gateway:+, gateway $gateway}"
     cores_s=s
@@ -3119,7 +3216,10 @@ create_container() {
     fi
 
     stage_step "container $id"
-    set -- pct create "$id" "$template_storage:vztmpl/$template" --hostname "$hostname" --ostype ubuntu \
+    # Proxmox knows Rocky Linux as centos.
+    ostype=${system%%-*}
+    [ "$ostype" != rockylinux ] || ostype=centos
+    set -- pct create "$id" "$template_storage:vztmpl/$template" --hostname "$hostname" --ostype "$ostype" \
         --cores "$cores" --memory "$memory" --swap "$swap" --rootfs "$storage:$disk" --net0 "$net" \
         --unprivileged "$((1 - privileged))" --features "$features" --onboot "$onboot" ${dns:+--nameserver "$dns"}
     if [ -n "$key_file$github$url" ]; then
@@ -3161,27 +3261,15 @@ create_container() {
         [ "$tries" -ne 1 ] || debug "The first try got no answer. It is tried again every 2 seconds."
         # A lookup that gets no answer can take many seconds itself, so the time counts too.
         if [ "$tries" -ge 60 ] || [ $(($(date +%s) - network_t0)) -ge 120 ]; then
-            address=$(in_container hostname -I 2>/dev/null | awk '{ print $1 }' || true)
+            address=$(container_address)
             [ -n "$address" ] || fail "Container '$id' has no working network: it got no address. Check the bridge, the VLAN and DHCP."
             fail "Container '$id' has no working network or DNS. Its address is '$address', so check the gateway, the DNS server and the VLAN."
         fi
         sleep 2
     done
-    address=$(in_container hostname -I 2>/dev/null | awk '{ print $1 }' || true)
+    address=$(container_address)
     debug "The network works after '$(took "$network_t0")', with '$tries' failed tries. Address of the container: $(quoted "$address")."
-    stage_step 'curl install'
-    say RUN "In container '$id', as 'root', if curl is missing: apt-get update && apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates"
-    # The first update of the container itself can use apt at this moment. "update" is tried again, as in full_update.
-    # shellcheck disable=SC2016 # The container's shell expands these.
-    in_container env DEBIAN_FRONTEND=noninteractive sh -c 'command -v curl >/dev/null 2>&1 && exit
-tries=0
-until apt-get update; do
-    tries=$((tries + 1))
-    [ "$tries" -lt 6 ] || exit 1
-    sleep 20
-done
-apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
-        fail "Could not install curl inside the container."
+    first_packages
 
     # The README gives the reason for this order. Each stage starts with the number of its steps that will run.
     stage_start 'System and user' $((2 + 2 * git))
@@ -3313,7 +3401,7 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
     line_before='' file_gap=''
     gap
 
-    address=$(in_container hostname -I 2>/dev/null | awk '{ print $1 }' || true)
+    address=$(container_address)
     unfinished=0
     write_note finished
     [ "$state_off" -eq 1 ] || log "State files of the steps, inside the container: ${state_given_dir:-$root_state}${user_state:+ and $user_state}"
@@ -3329,8 +3417,13 @@ apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates' ||
     fi
     block_end
     if [ "$update_failed" -eq 1 ]; then
+        case $system in
+            archlinux) value='pacman -Syu' ;;
+            fedora-*|rockylinux-*) value='dnf upgrade --refresh' ;;
+            *) value="sh -c 'apt-get update && apt-get full-upgrade'" ;;
+        esac
         block_start "$color_yellow" "Run this later on $this_host to update container '$id'"
-        block_command "${todo_sudo}pct exec $id -- sh -c 'apt-get update && apt-get full-upgrade'"
+        block_command "${todo_sudo}pct exec $id -- $value"
         printf '%s\n' "The setup could not update every package. This tries it again."
         block_end
     fi

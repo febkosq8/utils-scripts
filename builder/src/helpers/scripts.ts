@@ -16,7 +16,7 @@ export const platforms: string[] = [
 	...new Set(scriptFolders.flatMap((folder) => folder.scripts.flatMap((script) => script.platforms))),
 ];
 
-/** The page of a script, such as /setup/proxmox/ubuntu-container. */
+/** The page of a script, such as /setup/proxmox/proxmox-container. */
 export function getScriptPage(folder: ScriptFolder, script: Script): string {
 	return `${folder.folder.replace(/^scripts/, "")}/${script.id}`;
 }

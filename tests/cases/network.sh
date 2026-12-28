@@ -129,12 +129,12 @@ check stopped-early "the settings file is as it was before" cmp "$ssh_settings" 
 check stopped-early "SSH does not restart" not called_like restart
 
 #@ harden-ssh
-# One run on a system that has both, as a step of sync-machine.sh with the firewall after it.
+# One run on a system that has both, as a step of setup-machine.sh with the firewall after it.
 reset_system
 touch "$test_folder/flag.ssh-socket"
 fake getenforce 'echo Enforcing'
 fake semanage 'echo "semanage $*" >> "$TEST_FOLDER/calls"; [ "$2" != -l ] || echo "ssh_port_t   tcp   22"'
-FEBKOSQ8_SYNC='harden-ssh firewall' run_script socket-and-selinux harden-ssh.sh --ssh-port 2222 --user me
+FEBKOSQ8_SETUP_STEPS='harden-ssh firewall' run_script socket-and-selinux harden-ssh.sh --ssh-port 2222 --user me
 
 test_case "socket systems"
 check socket-and-selinux "exit code 0" has_exit_code 0
@@ -560,7 +560,7 @@ check_ssh_not_changed no-default-option
 check no-default-option "an error that the system has no default file" shows "ERROR.*keeps no default '$main_ssh_settings'"
 check no-default-option "the file is as it was" cmp "$main_ssh_settings" "$test_folder/old-main-settings"
 
-#@ harden-ssh firewall ubuntu-container
+#@ harden-ssh firewall proxmox-container
 # That a run alone shows the warning is in the cases "harden works" and "firewall default".
 reset_system
 test_case "warnings for a logged-in user only in a run alone"
@@ -570,17 +570,17 @@ FEBKOSQ8_STEP=1 run_function step shared/common.sh 'warn_alone "Keep this open."
 check step "a step in a new container goes on" shows "^done$"
 check step "a step in a new container does not show it" not shows "Keep this open"
 run_function session-alone shared/common.sh 'warn_session "Log in again."'
-FEBKOSQ8_SYNC=node run_function session-sync shared/common.sh 'verbose=1; warn_session "Log in again."; warn_alone "Sign in."'
+FEBKOSQ8_SETUP_STEPS=node run_function session-in-setup shared/common.sh 'verbose=1; warn_session "Log in again."; warn_alone "Sign in."'
 check session-alone "a script that runs by itself shows a warning about the session" shows "\[WARN\].*Log in again\."
-check session-sync "a step of sync-machine.sh has it as a debug line" shows "\[DEBUG\].*Log in again\."
-check session-sync "a step of sync-machine.sh does not show it as a warning" not shows "\[WARN\].*Log in again"
-check session-sync "a step of sync-machine.sh still shows another warning" shows "\[WARN\].*Sign in\."
+check session-in-setup "a step of setup-machine.sh has it as a debug line" shows "\[DEBUG\].*Log in again\."
+check session-in-setup "a step of setup-machine.sh does not show it as a warning" not shows "\[WARN\].*Log in again"
+check session-in-setup "a step of setup-machine.sh still shows another warning" shows "\[WARN\].*Sign in\."
 for script_name in harden-ssh.sh firewall.sh; do
     check none "$script_name gives its warning about the open session this way" \
         file_has "$test_folder/scripts/$script_name" "^ *warn_session \"Keep this session open"
     check none "$script_name has it once" equals 1 "$(grep -c "Keep this session open" "$test_folder/scripts/$script_name")"
 done
-check none "the Proxmox script tells its steps" file_has "$test_folder/scripts/ubuntu-container.sh" 'FEBKOSQ8_STEP=1 sh "$f"'
+check none "the Proxmox script tells its steps" file_has "$test_folder/scripts/proxmox-container.sh" 'FEBKOSQ8_STEP=1 sh "$f"'
 
 #@ firewall
 reset_system
@@ -859,6 +859,8 @@ add_firewall_rule 'allow in on eth1 to any port 22 proto tcp' 'fus: SSH over eth
 add_firewall_rule 'allow in on eth1 to any port 5432 proto tcp' 'fus: Extra port 5432/tcp over eth1'
 add_firewall_rule 'allow in on eth1 to any port 51820 proto udp' 'fus: Extra port 51820/udp over eth1'
 add_firewall_rule 'route allow in on tailscale0 out on eth0' 'fus: Forward Tailscale to eth0'
+# Tailscale's own firewall rules are off, so the script asks about the forwarding.
+fake tailscale 'echo "{ \"AdvertiseRoutes\": [ \"192.0.2.0/24\" ], \"NetfilterMode\": 0 }"'
 
 test_case "ask: firewall, Enter on a rerun opens nothing new"
 answer_script only-enter firewall.sh '||'
@@ -974,12 +976,15 @@ check one-interface "SSH is open there" called_like "^ufw allow in on eth0 to an
 #@ firewall
 reset_system
 touch "$test_folder/flag.tailscale"
+fake tailscale 'echo "{ \"AdvertiseRoutes\": [ \"192.0.2.0/24\" ], \"NetfilterMode\": 0 }"'
 NO_COLOR='' answer_script with-color firewall.sh ' |80,abc|80|dawda|y'
 
 test_case "ask: firewall, unticked with keys"
 check with-color "exit code 0" has_exit_code 0
 check with-color "an error for a bad port" shows "ERROR.*Not a port: 'abc'"
 check with-color "an error for a bad yes or no" shows "ERROR.*y for yes"
+check with-color "with Tailscale's own rules off and a shared network it asks, and no is the default" \
+    shows "Add an allow rule to let Tailscale devices through the firewall? .* are off, so sharing networks needs it (y/N)"
 check with-color "nothing opens on eth0, port 80 opens on Tailscale, and Tailscale is forwarded" \
     equals "allow in on tailscale0 to any port 22 proto tcp
 allow in on tailscale0 to any port 80 proto tcp
@@ -1158,7 +1163,7 @@ fake tailscale 'echo "tailscale $*" >> "$TEST_FOLDER/calls"; [ "$1" != status ]'
 
 test_case "tailscale"
 touch "$test_folder/flag.firewall-on"
-FEBKOSQ8_SYNC='tailscale firewall' run_script firewall-later tailscale.sh --defaults
+FEBKOSQ8_SETUP_STEPS='tailscale firewall' run_script firewall-later tailscale.sh --defaults
 run_script sign-in tailscale.sh --tailscale-routes 10.0.0.0/24,fd00::/64 --tailscale-exit-node
 check sign-in "exit code 0" has_exit_code 0
 check sign-in "both routes are set after the sign-in" \
@@ -1215,7 +1220,11 @@ test_case "ask: tailscale, a new device"
 PTY_COLUMNS=80 answer_script new-enter tailscale.sh ''
 check new-enter "exit code 0" has_exit_code 0
 check new-enter "each network has a row that fits, without a tick" \
-    shows "^ *> \[ \] Share '192.0.2.0/25'  *Your other devices can reach it$"
+    shows "^ *> \[ \] Share '192.0.2.0/25' (--advertise-routes)  *Other devices reach it$"
+check new-enter "the exit node has its flag on the same line" \
+    shows "\[ \] Exit node (--advertise-exit-node)  *Others go online here$"
+check new-enter "the use of shared networks has its flag on the same line" \
+    shows "\[ \] Use shared networks (--accept-routes)  *Use what others share$"
 check new-enter "the network of Docker has no row" not shows "Share '172.17.0.0/16'"
 check new-enter "Enter alone turns nothing on" not called_like "routes=\|exit-node"
 answer_script new-network tailscale.sh $'\e[B '

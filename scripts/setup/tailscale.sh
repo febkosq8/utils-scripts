@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.8.0'
+version='1.9.0'
 title='Tailscale setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Tailscale, signs in and turns on automatic updates. It can also share networks or act as an exit node.'
@@ -203,14 +203,15 @@ main() {
     fi
     [ -z "$exit_node" ] || from_flag "Exit node" --tailscale-exit-node yes
     [ -z "$accept_routes" ] || from_flag "Use shared networks" --tailscale-accept-routes yes
-    # The name of each row, and then its cells.
+    # The name of each row, and then its cells, with the flag of "tailscale set" for it. The last cell has at most 22 characters, so that
+    # the table fits in 80 columns with every IPv4 network.
     rows=$(
         [ -n "$routes" ] || {
-            printf '%s\n' "$networks" | awk 'NF { print $1 "\tShare \047" $1 "\047\tYour other devices can reach it" }'
-            printf 'other\tShare another network\tYou type its range next\n'
+            printf '%s\n' "$networks" | awk 'NF { print $1 "\tShare \047" $1 "\047 (--advertise-routes)\tOther devices reach it" }'
+            printf 'other\tShare another network (--advertise-routes)\tYou type it next\n'
         }
-        [ -n "$exit_node" ] || printf 'exit-node\tExit node\tYour other devices can go online through it\n'
-        [ -n "$accept_routes" ] || printf 'use-shared\tUse shared networks\tThis device can reach what others share\n'
+        [ -n "$exit_node" ] || printf 'exit-node\tExit node (--advertise-exit-node)\tOthers go online here\n'
+        [ -n "$accept_routes" ] || printf 'use-shared\tUse shared networks (--accept-routes)\tUse what others share\n'
     )
     back_run questions 'exit_node accept_routes'
     routes=${routes:-$networks} exit_node=${exit_node:-0} accept_routes=${accept_routes:-0}
@@ -282,10 +283,10 @@ EOF
         debug "No shared networks and no exit node, so forwarding is not changed."
     fi
     if [ "$later" -eq 1 ]; then
-        # Automatic updates go last, as they are not available everywhere. The to-do list of ubuntu-container.sh has this too.
+        # Automatic updates go last, as they are not available everywhere. The to-do list of proxmox-container.sh has this too.
         warn_alone "This device is not signed in to Tailscale yet. To do that later, run on this device: sudo sh -c 'tailscale up && tailscale set --accept-dns=true$later_settings && tailscale set --auto-update=true'"
     else
-        case " ${FEBKOSQ8_SYNC:-} " in
+        case " ${FEBKOSQ8_SETUP_STEPS:-} " in
             *' firewall '*) debug "The step 'firewall' comes later in this run, so nothing is said about SSH over Tailscale." ;;
             *) ! ssh_is_closed || warn "Run firewall.sh next, so SSH also works over Tailscale." ;;
         esac

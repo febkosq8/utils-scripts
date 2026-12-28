@@ -95,7 +95,7 @@ list_options() {
 # Usage: check_container_options SCRIPT... An option that the Proxmox script does not have needs a reason here.
 check_container_options() {
     local script option missing_options
-    list_options "$SETUP_FOLDER/proxmox/ubuntu-container.sh" > "$test_folder/container-options"
+    list_options "$SETUP_FOLDER/proxmox/proxmox-container.sh" > "$test_folder/container-options"
     test_case "options of the setup scripts are in the container script: $1 to ${*: -1}"
     check none "the container script has over 60 options" test "$(wc -l < "$test_folder/container-options")" -gt 60
     for script in "$@"; do
@@ -1083,32 +1083,33 @@ check with-sudo "the folder, the file and the copy are made as me" equals "mkdir
     "$(sed -n 's/^setpriv --reuid 1 --regid 1 --init-groups -- \([a-z]*\) .*/\1/p' "$runs/with-sudo/calls" | sort -u | paste -sd " " -)"
 
 #@ common firewall
-# The first folder belongs to the user of this test. A fake ls makes root the owner of the others: safe, and open to everyone.
+# A fake ls gives the owner of every folder, as a test in a container runs as root: a user, and then root, safe and open to everyone.
 reset_system
 given_folder="$test_folder/given-state-folder"
 rm -rf "$given_folder"
 mkdir "$given_folder"
 
-# Usage: root_owns_all MODE.
-root_owns_all() {
+# Usage: owns_all USER_ID MODE.
+owns_all() {
     fake ls "
         case \$1 in
-            -nd) echo '$1 2 0 0 0 x' ;;
+            -nd) echo '$2 2 $1 $1 0 x' ;;
             *) exec \"\$STORE/tools/ls\" \"\$@\" ;;
         esac"
 }
 
 test_case "--state-dir: root writes nothing in a folder of someone else"
+owns_all 1000 drwxr-xr-x
 run_script of-a-user firewall.sh --state-dir "$given_folder"
 check of-a-user "a folder of a user: exit code 0" has_exit_code 0
 check of-a-user "a folder of a user: written as that user" \
     equals "mkdir sh tee" "$(sed -n 's/^setpriv .* -- \([a-z]*\).*/\1/p' "$runs/of-a-user/calls" | sort -u | paste -sd " " -)"
-root_owns_all drwxr-xr-x
+owns_all 0 drwxr-xr-x
 run_script of-root firewall.sh --state-dir "$given_folder"
 check of-root "a folder only root can change: exit code 0" has_exit_code 0
 check of-root "a folder only root can change: written as root" not called_like setpriv
 check of-root "a folder only root can change: UFW is called" called_like "^ufw "
-root_owns_all drwxrwxrwx
+owns_all 0 drwxrwxrwx
 run_script open-to-all firewall.sh --state-dir "$given_folder"
 check open-to-all "a folder others can change: exit code 1" has_exit_code 1
 check open-to-all "a folder others can change: the reason" \
@@ -1222,8 +1223,8 @@ check_help $first_scripts
 check_no_state_file $first_scripts
 check_container_options $first_scripts
 
-#@ latest-git login-messages node quiet-messages remote-desktop shell-profile tailscale ubuntu-container vscode-tunnel
-last_scripts="latest-git login-messages node quiet-messages remote-desktop shell-profile tailscale ubuntu-container vscode-tunnel"
+#@ latest-git login-messages node quiet-messages remote-desktop shell-profile tailscale proxmox-container vscode-tunnel
+last_scripts="latest-git login-messages node quiet-messages remote-desktop shell-profile tailscale proxmox-container vscode-tunnel"
 check_help $last_scripts
 check_no_state_file $last_scripts
 # Without remote-desktop: a container has no desktop.
@@ -1293,20 +1294,20 @@ for run_name in only-account only-switch; do
     check "$run_name" "$run_name: nothing is read or changed" not called_like .
 done
 
-#@ create-user ubuntu-container
+#@ create-user proxmox-container
 reset_system
 use_proxmox
 echo "$public_key" > "$test_folder/github"
 echo '{"login":"octocat","id":583231,"name":"The Octocat","email":"o@b.c"}' > "$test_folder/flag.profile"
 test_case "GitHub user: the name alone never adds a login key to a container"
-run_script only-account ubuntu-container.sh --defaults --user me --skip harden-ssh --github-user octocat
+run_script only-account proxmox-container.sh --defaults --user me --skip harden-ssh --github-user octocat
 check only-account "exit code 0" has_exit_code 0
 check only-account "the keys of the account are not read" not called_like "octocat\.keys"
 check only-account "create-user.sh gets no login key" not called_like "create-user\.sh .*-keys"
 check only-account "the container is made without a login key" not called_like "pct create .*--ssh-public-keys"
 check only-account "Git gets the name and email of the account" \
     called_like "git\.sh --defaults --git-name The Octocat --git-email o@b\.c$"
-run_script only-switch ubuntu-container.sh --defaults --user me --add-github-user-public-ssh-keys
+run_script only-switch proxmox-container.sh --defaults --user me --add-github-user-public-ssh-keys
 check only-switch "only the switch: exit code 1" has_exit_code 1
 check only-switch "only the switch: an error that names the account" shows_times 1 "ERROR.*--github-user"
 
@@ -2165,7 +2166,7 @@ check own-keys-only "no question" not shows "==> Copy private SSH keys\|==> Priv
 check own-keys-only "one line says why, and names the option" shows_times 1 \
     "INFO.*No private SSH key to copy to 'ubuntu': the only ones .* 'ubuntu' has already\. .*--add-private-ssh-key <pathToPrivateKey>"
 
-#@ create-user ubuntu-container
+#@ create-user proxmox-container
 # That create-user.sh allows root's own login key with a warning is in the case "private key: copied with the right modes".
 reset_system
 use_proxmox
@@ -2174,7 +2175,7 @@ make_key ec-key ecdsa
 mkdir -p "$test_folder/root/home/root/.ssh"
 cp "$test_folder/login-key.pub" "$test_folder/root/home/root/.ssh/authorized_keys"
 test_case "private key: root's own login key is allowed with a warning, the option can repeat"
-run_script two-keys ubuntu-container.sh --defaults $required_options \
+run_script two-keys proxmox-container.sh --defaults $required_options \
     --add-private-ssh-key "$test_folder/login-key" --add-private-ssh-key "$test_folder/ec-key"
 check two-keys "exit code 0" has_exit_code 0
 check two-keys "one warning for root's login key" \
@@ -2185,7 +2186,7 @@ check two-keys "the copies are removed" called_like "rm -rf .*setup-key"
 check two-keys "both paths are in the note" equals "<$test_folder/login-key>
 <$test_folder/ec-key>" "$(note_options two-keys | grep -A1 -xF -e "<--add-private-ssh-key>" | grep -F "<$test_folder/")"
 
-#@ create-user ubuntu-container
+#@ create-user proxmox-container
 reset_system
 use_proxmox
 make_key first-key
@@ -2193,7 +2194,7 @@ make_key second-key
 same_type="--add-private-ssh-key $test_folder/first-key --add-private-ssh-key $test_folder/second-key"
 test_case "private key: two of one type are refused"
 run_script create-user create-user.sh --user me $same_type
-run_script container ubuntu-container.sh --defaults $required_options $same_type
+run_script container proxmox-container.sh --defaults $required_options $same_type
 for run_name in create-user container; do
     check "$run_name" "$run_name: exit code 1" has_exit_code 1
     check "$run_name" "$run_name: one error that names both files" \

@@ -31,8 +31,8 @@ Go to **[utils-scripts.febkosq8.me](https://utils-scripts.febkosq8.me)**, pick a
 | Task | Platforms | Description |
 | --- | --- | --- |
 | [Linux setup](./scripts/setup/README.md) | Linux | Sets up a Linux system step by step: updates, user, SSH, firewall, shell, and developer tools. Works with `apt`, `dnf` and `pacman`. |
-| [Machine sync](./scripts/setup/README.md#machine-sync) | Linux | Sets a machine up again: finds what is set up and runs the newest version of each setup script you tick. Works with `apt`, `dnf` and `pacman`. |
-| [Proxmox setup](./scripts/setup/proxmox/README.md) | Proxmox | Creates an Ubuntu container and runs the Linux setup inside it, or sets up an existing one again. |
+| [Machine setup](./scripts/setup/README.md#machine-setup) | Linux | Sets up a machine, new or set up already: finds what is set up and runs the newest version of each setup script you tick. Works with `apt`, `dnf` and `pacman`. |
+| [Proxmox setup](./scripts/setup/proxmox/README.md) | Proxmox | Runs on the Proxmox host, as root. Makes a new Linux container there and sets it up, or updates an existing one. |
 
 ## Using a script
 
@@ -69,7 +69,7 @@ bash tests/run.sh <scriptName>
 
 Replace `<scriptName>`, with the brackets, by its name without `.sh`, such as `firewall`. Both show every case by name, the output of each failed one, and a table per script.
 
-GitHub Actions runs the same cases on every push to `main` and on every pull request, with one job per area and a last job, `Summary`, with the results of all of them. The areas are listed in `STEPS` in `tests/lib/run.py`. Add a new script there and give it cases in `tests/cases/`, or the run fails. To check that nothing is left out:
+GitHub Actions runs the same cases on every push to `main` and on every pull request, with one job per area on Ubuntu, one job with all cases on each of Debian, Fedora, Rocky Linux and Arch Linux, and a last job, `Summary`, with the results of all of them. The areas are listed in `STEPS` in `tests/lib/run.py`. Add a new script there and give it cases in `tests/cases/`, or the run fails. To check that nothing is left out:
 
 ```sh
 # Check the areas

@@ -181,7 +181,7 @@ run_script no-ssh-rule firewall.sh --defaults
 check no-ssh-rule "exit code 0" has_exit_code 0
 check no-ssh-rule "nothing opens with --defaults" equals "" "$(firewall_changes no-ssh-rule)"
 check no-ssh-rule "one warning says so" shows_times 1 "WARN.*no rule lets SSH in"
-answer_script no-ssh-rule-enter firewall.sh '||'
+answer_script no-ssh-rule-enter firewall.sh '|'
 check no-ssh-rule-enter "exit code 0" has_exit_code 0
 check no-ssh-rule-enter "nor with Enter" equals "" "$(firewall_changes no-ssh-rule-enter)"
 
@@ -299,10 +299,22 @@ add_firewall_rule 'allow OpenSSH'
 add_firewall_rule 'route allow in on tailscale0 out on eth0 to 192.0.2.0/24'
 
 test_case "firewall: your own forward rule for Tailscale is not made wider"
+fake tailscale 'echo "{ \"AdvertiseRoutes\": [ \"0.0.0.0/0\", \"::/0\" ], \"NetfilterMode\": 1 }"'
 answer_script own-forward firewall.sh '||'
 check own-forward "exit code 0" has_exit_code 0
-check own-forward "yes is the default" shows "Let your Tailscale devices reach .* (Y/n)"
+check own-forward "it names only the exit node, and yes is the default" \
+    shows "Add an allow rule to let Tailscale devices .* are off, so the exit node needs it (Y/n)"
 check own-forward "no other forward rule" not called_like "^ufw route"
+
+test_case "ask: firewall, no question about Tailscale when its own firewall rules are on"
+fake tailscale 'echo "{ \"AdvertiseRoutes\": [ \"192.0.2.0/24\" ], \"NetfilterMode\": 2 }"'
+add_firewall_rule 'route allow in on tailscale0 out on eth0' 'fus: Forward Tailscale to eth0'
+answer_script own-rules-on firewall.sh '|'
+check own-rules-on "exit code 0" has_exit_code 0
+check own-rules-on "it does not ask" not shows "Add an allow rule"
+check own-rules-on "a line says why" \
+    shows "INFO.*Not asked about an allow rule for Tailscale devices: Tailscale's own firewall rules are on"
+check own-rules-on "the forward rule of an earlier run stays" not called_like "^ufw route"
 
 #@ tailscale
 reset_system

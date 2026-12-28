@@ -5,7 +5,7 @@
 # that names the scripts it covers. It has a shell and a fake system of its own, so it uses nothing from another block.
 # What is above the first block is loaded before each of them.
 
-answers_file=$state_folder/ubuntu-container-answers.txt
+answers_file=$state_folder/proxmox-container-answers.txt
 arrow_down=$'\e[B'
 skipped_steps="--skip firewall --skip fail2ban --skip shell-profile --skip login-messages --skip quiet-messages --skip auto-updates"
 
@@ -25,10 +25,10 @@ offers_answers() {
     grep -Eq "Use your answers from the last run on '$time_pattern' as the defaults\? \(Y/n\)" "$run_folder/output"
 }
 
-#@ ubuntu-container
+#@ proxmox-container
 reset_system
 use_proxmox
-some_options="--ubuntu 24.04 --template-storage local --storage local-lvm --cores 1 --swap 0 --timezone Europe/London $skipped_steps"
+some_options="--system ubuntu-24.04 --template-storage local --storage local-lvm --cores 1 --swap 0 --timezone Europe/London $skipped_steps"
 
 # All that is risky, secret or only for one container is in these answers.
 first_answers=(
@@ -40,14 +40,14 @@ first_answers=(
     " $arrow_down $arrow_down $arrow_down$arrow_down "  # SSH: root and password login, edit the port, block forwarding
     "$arrow_down" 2222 '' ''                  # Another port, Docker without sudo, create the container
 )
-answer_script first-run ubuntu-container.sh "$(join_answers "${first_answers[@]}")" $some_options
+answer_script first-run proxmox-container.sh "$(join_answers "${first_answers[@]}")" $some_options
 cp "$answers_file" "$test_folder/first-answers"
 
 test_case "saved answers: the file has nothing secret, risky or only for this container"
 check first-run "exit code 0" has_exit_code 0
 check first-run "root and password login were on" called_like "harden-ssh.sh .*--ssh-allow-root-login --ssh-allow-password-login"
 check first-run "the first lines are our header and the full time in UTC" \
-    equals "# fus: answers of the last run of ubuntu-container
+    equals "# fus: answers of the last run of proxmox-container
 # Managed by fus: https://github.com/febkosq8/utils-scripts
 $script_time" "$(head -3 "$test_folder/first-answers")"
 check first-run "exactly these answers are in it" equals "disk 20
@@ -69,7 +69,7 @@ used_answers=(
     '' '' '' ' ' "$test_folder/hostkey.pub" '' n  # No GitHub profile, user, scripts, public keys, all of them, sudo
     '' '' '' '' ''                # SSH settings, the row Other and its port, Docker, create the container
 )
-answer_script used ubuntu-container.sh "$(join_answers "${used_answers[@]}")" $some_options
+answer_script used proxmox-container.sh "$(join_answers "${used_answers[@]}")" $some_options
 check used "exit code 0" has_exit_code 0
 check used "the question comes first" offers_answers
 check used "disk and memory are the ones of the last run" called_like "^pct create .*--memory 1024 .*--rootfs local-lvm:20 "
@@ -83,14 +83,14 @@ check used "Docker runs" called_like "docker.sh"
 
 test_case "saved answers: refused"
 cp "$answers_file" "$test_folder/answers-before"
-answer_script refused ubuntu-container.sh $'n|||\x03' $some_options
+answer_script refused proxmox-container.sh $'n|||\x03' $some_options
 check refused "the disk has the normal default" shows "==> Disk size in GB \[15\]: "
 check refused "a run that stops before the end leaves the file as it was" cmp "$test_folder/answers-before" "$answers_file"
 
-#@ ubuntu-container
+#@ proxmox-container
 reset_system
 use_proxmox
-more_options="--id 100 --hostname web --ubuntu 24.04 --template-storage local --storage local-lvm --cores 1 --memory 512 --swap 0
+more_options="--id 100 --hostname web --system ubuntu-24.04 --template-storage local --storage local-lvm --cores 1 --memory 512 --swap 0
     --vlan 1 --mac-address 02:00:00:00:00:10 --ip dhcp --start-on-boot --timezone Europe/London --git-name A --git-email a@b.c
     --no-passwordless-sudo --no-git-use-github-ssh $skipped_steps"
 save_answers $'disk\tabc' $'bridge\tvmbr9' $'settings-harden-ssh\tRoot Password|Root Password SSH Login Block X11' $'id\t103'
@@ -98,7 +98,7 @@ cp "$answers_file" "$test_folder/answers-before"
 
 test_case "saved answers: values that do not fit, and a login that someone wrote into the file"
 # Use the answers, disk, bridge, not privileged, scripts, no GPG key, SSH settings, and then no.
-answer_script no-fit ubuntu-container.sh '|||||||n' $required_options $more_options
+answer_script no-fit proxmox-container.sh '|||||||n' $required_options $more_options
 check no-fit "one line for the disk" shows_times 1 "INFO.*does not fit anymore.*'abc'"
 check no-fit "one line for the bridge" shows_times 1 "INFO.*does not fit anymore.*'vmbr9' is not in the list\.$"
 check no-fit "the disk has the normal default" shows "==> Disk size in GB \[15\]: "
@@ -110,7 +110,7 @@ check no-fit "after a no at the end the file is as it was" cmp "$test_folder/ans
 test_case "saved answers: --defaults does not read or write them"
 save_answers $'memory\t4096'
 cp "$answers_file" "$test_folder/answers-before"
-run_script with-defaults ubuntu-container.sh --defaults $required_options
+run_script with-defaults proxmox-container.sh --defaults $required_options
 check with-defaults "exit code 0" has_exit_code 0
 check with-defaults "the memory has the normal default" called_like "^pct create .*--memory 2048 "
 check with-defaults "the file is as it was" cmp "$test_folder/answers-before" "$answers_file"

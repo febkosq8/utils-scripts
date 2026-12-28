@@ -50,17 +50,25 @@ TITLES = {
     "network": "SSH, firewall and remote access",
     "tools": "Developer tools",
     "proxmox": "Proxmox container",
-    "sync": "Machine sync",
+    "setup": "Machine setup",
 }
 STEPS = {
     "base": "common questions keys base-system create-user login-messages login-summary shell-profile auto-updates quiet-messages latest-git",
     "network": "harden-ssh add-keys firewall fail2ban tailscale cloudflared remote-desktop",
     "tools": "gpg git node docker vscode-tunnel",
-    "proxmox": "ubuntu-container",
-    "sync": "sync-machine",
+    "proxmox": "proxmox-container",
+    "setup": "setup-machine",
 }
 STEPS = {step: names.split() for step, names in STEPS.items()}
 NO_CASES = {"login-summary"}  # Only installed by login-messages; it has no cases of its own.
+# The systems that run every case on GitHub, each in a container job with "tests/run.sh --system NAME".
+SYSTEMS = {
+    "debian": "Debian 13",
+    "fedora": "Fedora 45",
+    "rocky": "Rocky Linux 10",
+    "arch": "Arch Linux",
+}
+JOBS = {"areas": TITLES, "systems": SYSTEMS}  # The jobs in tests.yml that run cases.
 
 # A block of cases: the scripts on its "#@" line, its lines, the area, where it starts, and what its file has above the first block.
 Block = namedtuple("Block", "scripts lines area file line head")
@@ -112,11 +120,12 @@ def known_scripts():
 def summary():
     """The last job on GitHub: one page about all jobs. NEEDS has their results and outputs, as JSON."""
     needs = json.loads(os.environ.get("NEEDS") or "{}")
-    results = {job: needs.get(job, {}).get("result", "missing") for job in ["checks", "areas", *needs]}
+    results = {job: needs.get(job, {}).get("result", "missing") for job in ["checks", *JOBS, *needs]}
     areas = []
-    for step, title in TITLES.items():
-        text = needs.get("areas", {}).get("outputs", {}).get(step)
-        areas.append((title, json.loads(text) if text else None))
+    for job, titles in JOBS.items():
+        for name, title in titles.items():
+            text = needs.get(job, {}).get("outputs", {}).get(name)
+            areas.append((title, json.loads(text) if text else None))
     given = [n for _, n in areas if n]
     good, bad = sum(n["passed"] for n in given), sum(n["failed"] for n in given)
     failed = [t for t, n in areas if n and n["failed"]]
@@ -125,9 +134,10 @@ def summary():
     wrong = [f"{bad} of {good + bad} tests failed in {', '.join(failed)}"] if failed else []
     wrong += [f"Not every test ran in {', '.join(halted)}"] if halted else []
     wrong += [f"No result from {', '.join(silent)}"] if silent else []
-    # A failed area ends its job with a failure too, so that is only news when the areas themselves are fine.
-    jobs = [f"{'an area job' if job == 'areas' else job.capitalize()} ended with: {result}" for job, result in results.items()
-            if result != "success" and not (job == "areas" and wrong)]
+    # A failed area or system ends its job with a failure too, so that is only news when all of them are fine.
+    names = {"areas": "an area job", "systems": "a system job"}
+    jobs = [f"{names.get(job, job.capitalize())} ended with: {result}" for job, result in results.items()
+            if result != "success" and not (job in JOBS and wrong)]
     wrong = wrong + jobs if wrong else [f"All {good} tests passed, but {' and '.join(jobs)}"] if jobs else []
     print(f"{'Area':<34}{'Passed':>8}{'Failed':>8}{'Time':>8}")
     for title, n in areas:
@@ -218,8 +228,10 @@ def check_steps():
               for b in blocks if not b.scripts or b.scripts[0] not in STEPS.get(b.area, [])]
     if sorted(run) != sorted(TITLES.items()) or set(TITLES) != set(STEPS):
         wrong.append("The areas in tests.yml are not the ones in TITLES and STEPS in tests/lib/run.py, each once and with its title.")
-    wrong += [f"The job areas in tests.yml does not pass on the numbers of {s}." for s in STEPS
-              if f"\n      {s}: ${{{{ steps.test.outputs.{s} }}}}\n" not in workflow]
+    if sorted(re.findall(r"^ +- system: (.+)\n +name: (.+)$", workflow, re.M)) != sorted(SYSTEMS.items()):
+        wrong.append("The systems in tests.yml are not the ones in SYSTEMS in tests/lib/run.py, each once and with its title.")
+    wrong += [f"The job {job} in tests.yml does not pass on the numbers of {name}." for job, titles in JOBS.items() for name in titles
+              if f"\n      {name}: ${{{{ steps.test.outputs.{name} }}}}\n" not in workflow]
     if len(needs) != 1 or sorted(needs[0].split(", ")) != sorted(set(jobs) - {"summary"}):
         wrong.append("The job summary in tests.yml does not need every other job.")
     for text in wrong:
@@ -464,14 +476,14 @@ def show(blocks, results, seconds, step):
         annotate(f"{len(empty)} blocks ran no case", block=empty[0])
 
     good, bad = sum(r[1] for r in rows), sum(r[2] for r in rows)
-    print(f"\n{'Script':<18}{'Passed':>8}{'Failed':>8}{'Time':>9}")
+    print(f"\n{'Script':<26}{'Passed':>8}{'Failed':>8}{'Time':>9}")
     for r in rows + [("Total", good, bad, sum(r[3] for r in rows))]:
-        print(f"{r[0]:<18}{r[1]:>8}{r[2]:>8}{r[3]:>8.1f}s")
+        print(f"{r[0]:<26}{r[1]:>8}{r[2]:>8}{r[3]:>8.1f}s")
     print()
     failed = bad + len(stops) + len(empty)
     log("ERROR" if failed else "SUCCESS",
         f"{good} passed, {bad} failed, {len(results) - len(stops)}/{len(results)} parts finished, {seconds:.0f}s")
-    pages.area(TITLES.get(step, "Tests"), known_scripts(), rows, cases, stops, empty, seconds)
+    pages.area({**TITLES, **SYSTEMS}.get(step, "Tests"), known_scripts(), rows, cases, stops, empty, seconds)
     if GITHUB and step and os.environ.get("GITHUB_OUTPUT"):
         names = [pages.case_name(c)[:300] for c in cases if not c["ok"]][:pages.MOST_FAILED]
         with open(os.environ["GITHUB_OUTPUT"], "a") as f:
@@ -511,13 +523,18 @@ def main(wanted):
     options, wanted = wanted, []
     while options:
         option = options.pop(0)
-        value = options.pop(0) if option in ("--step", "--file", "--jobs") and options else ""
+        value = options.pop(0) if option in ("--step", "--system", "--file", "--jobs") and options else ""
         if option == "--step":
             if value not in STEPS:
                 print(f"--step needs one of: {', '.join(STEPS)}", file=sys.stderr)
                 return 2
             step = value
             picked = [b for b in picked if b.area == step]
+        elif option == "--system":
+            if value not in SYSTEMS:
+                print(f"--system needs one of: {', '.join(SYSTEMS)}", file=sys.stderr)
+                return 2
+            step = value  # Only the name for the results. Every case runs.
         elif option == "--file":
             picked, problem = blocks_of_file(picked, value)
             if problem:
@@ -556,7 +573,7 @@ def main(wanted):
     def weight(block):
         text = "\n".join(block.lines)
         runs = re.findall(r"\b(?:run_script|answer_script) .*", text)
-        slow = [run for run in runs if "ubuntu-container.sh" in run]
+        slow = [run for run in runs if "proxmox-container.sh" in run]
         return len(runs) + 6 * len(slow) + 40 * ("make_source_keys" in text)
     queue = deque(sorted(picked, key=weight, reverse=True))
     log("INFO", f"Running {len(picked)} blocks of cases in {workers} parts side by side. Each line shows when its case ended.")

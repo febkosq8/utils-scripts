@@ -30,7 +30,7 @@ time_spent='([0-9]+m )?[0-9]+s'
 script_time='25-Dec-2026 12:00:00 UTC'
 escape=$(printf '\033')
 
-# The options that ubuntu-container.sh needs in every run, and some for the extra steps.
+# The options that proxmox-container.sh needs in every run, and some for the extra steps.
 required_options="--user me --add-file-public-ssh-keys $test_folder/hostkey.pub"
 docker_node_git_options="--docker --node --git-name A --git-email a@b.c"
 

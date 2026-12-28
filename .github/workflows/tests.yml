@@ -3,8 +3,8 @@
 # The tests run copies of the real scripts in a temp folder with fake system commands, so
 # they change nothing on the runner. To run them on your own computer: bash tests/run.sh
 #
-# Checks and the areas run side by side, each with a summary of its own. Summary comes last and
-# puts them in one table. tests/run.sh --check-steps fails when this file misses an area.
+# Checks, the areas and the systems run side by side, each with a summary of its own. Summary comes
+# last and puts them in one table. tests/run.sh --check-steps fails when this file misses one.
 name: Tests
 
 on:
@@ -52,15 +52,15 @@ jobs:
             name: Developer tools
           - area: proxmox
             name: Proxmox container
-          - area: sync
-            name: Machine sync
+          - area: setup
+            name: Machine setup
     # The jobs of a matrix share their outputs, so each area has one with its own name.
     outputs:
       base: ${{ steps.test.outputs.base }}
       network: ${{ steps.test.outputs.network }}
       tools: ${{ steps.test.outputs.tools }}
       proxmox: ${{ steps.test.outputs.proxmox }}
-      sync: ${{ steps.test.outputs.sync }}
+      setup: ${{ steps.test.outputs.setup }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,9 +79,72 @@ jobs:
           AREA: ${{ matrix.area }}
         run: bash tests/run.sh --step "$AREA"
 
+  # Every case once more on each system in SYSTEMS in tests/lib/run.py, for its own sh, awk and basic
+  # tools. The system commands are the same fakes as above. The cases run as root here.
+  systems:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: debian
+            name: Debian 13
+            image: debian:13
+            # As root, sshd also wants this folder, which a real Debian makes at each start.
+            install: |
+              apt-get update
+              apt-get install -y --no-install-recommends ca-certificates dash diffutils git gnupg openssh-client openssh-server procps python3 zsh
+              mkdir -p /run/sshd
+          - system: fedora
+            name: Fedora 45
+            image: fedora:45
+            install: |
+              dnf install -y --setopt=install_weak_deps=False dash diffutils findutils gawk git gnupg2 openssh-clients openssh-server procps-ng python3 tar zsh
+          - system: rocky
+            name: Rocky Linux 10
+            image: rockylinux:10
+            # dash is only in EPEL.
+            install: |
+              dnf install -y epel-release
+              dnf install -y --setopt=install_weak_deps=False dash diffutils findutils gawk git gnupg2 openssh-clients openssh-server procps-ng python3 tar zsh
+          - system: arch
+            name: Arch Linux
+            image: archlinux:latest # Arch has no releases
+            # The image comes without a key of its own to trust the packages with.
+            install: |
+              pacman-key --init
+              pacman-key --populate archlinux
+              pacman -Syu --needed --noconfirm dash diffutils git gnupg openssh procps-ng python zsh
+    container:
+      image: ${{ matrix.image }}
+      options: --init # cleans up ended programs, as a real system does
+    env:
+      LANG: C.UTF-8 # as on the runner
+    outputs:
+      debian: ${{ steps.test.outputs.debian }}
+      fedora: ${{ steps.test.outputs.fedora }}
+      rocky: ${{ steps.test.outputs.rocky }}
+      arch: ${{ steps.test.outputs.arch }}
+    steps:
+      # Before the checkout, as that uses git.
+      - name: Install what the image lacks
+        run: ${{ matrix.install }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test
+        id: test
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: bash tests/run.sh --system "$SYSTEM"
+
   summary:
     name: Summary
-    needs: [checks, areas]
+    needs: [checks, areas, systems]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

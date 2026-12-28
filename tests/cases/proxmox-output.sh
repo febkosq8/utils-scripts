@@ -132,13 +132,13 @@ check_status_line() {
     check "$1" "the loop of the status line has ended" equals "$naps_at_end" "$(wc -l < "$test_folder/naps")"
 }
 
-#@ ubuntu-container
+#@ proxmox-container
 # A run with only what is needed. A note that cannot be written must not change anything else, and neither must a strict umask.
 reset_system
 use_proxmox
 touch "$test_folder/flag.no-note"
 umask 077
-run_script defaults ubuntu-container.sh --defaults $required_options
+run_script defaults proxmox-container.sh --defaults $required_options
 umask 022
 
 test_case "note: failed write only warns"
@@ -190,18 +190,18 @@ check defaults "create-user gets the user, the keys of root and sudo without a p
 check defaults "harden-ssh gets the port and the user" called_like "harden-ssh.sh --defaults --ssh-port 22 --user me"
 check defaults "a step of the user runs as me in the home folder of me" called_like "runuser -u me -- env HOME=/home/me"
 
-#@ ubuntu-container
+#@ proxmox-container
 # An update that needs a restart, and two things that only the user can do.
 reset_system
 use_proxmox
 touch "$test_folder/flag.restart-needed"
-run_script setup ubuntu-container.sh --defaults $required_options --no-passwordless-sudo --tailscale \
+run_script setup proxmox-container.sh --defaults $required_options --no-passwordless-sudo --tailscale \
     --tailscale-routes 192.0.2.0/24 --tailscale-exit-node --tailscale-accept-routes
 
 test_case "container temp sudo only around the user step"
 check setup "sudo without a password is on only during the shell-profile step" equals $'step\non\nstep\noff\nstep' "$(awk '
     /NOPASSWD/ { print "on" }
-    /rm -f .*99-ubuntu-container-setup/ { print "off" }
+    /rm -f .*99-proxmox-container-setup/ { print "off" }
     /download\/(fail2ban|shell-profile|login-messages)\.sh/ { print "step" }' "$runs/setup/calls")"
 check setup "the output has the SSH command" shows "ssh -p 22 me@10.0.0.5"
 
@@ -225,7 +225,7 @@ check setup "exit code 0" has_exit_code 0
 check setup "only root can use the script" equals 0700 "$(file_mode "$todo_script")"
 check setup "it has our header below the first line" equals "# fus: to-do script for container 100
 # Managed by fus: https://github.com/febkosq8/utils-scripts" "$(sed -n 2,3p "$todo_script")"
-check setup "it says when it was made" grep -Eq "^# Made: $time_pattern, by ubuntu-container.sh " "$todo_script"
+check setup "it says when it was made" grep -Eq "^# Made: $time_pattern, by proxmox-container.sh " "$todo_script"
 check setup "one plain line runs it" shows "^sh $todo_script$"
 check setup "the state file has that line too" state_file_has "^sh $todo_script$"
 check setup "the setup itself does not sign in" not called_like "tailscale up"
@@ -261,7 +261,7 @@ check failed-sign-in "it shows the command to run again" shows "^sh $todo_script
 check failed-sign-in "the script is still there" test -f "$todo_script"
 check failed-sign-in "never two empty lines" has_no_two_empty_lines "$runs/failed-sign-in/output"
 check failed-sign-in "it starts with its name, like every script" shows "^Script     : to-do-100\.sh$"
-check failed-sign-in "it has the version of the setup" shows "^Version    : $(version_of ubuntu-container.sh)$"
+check failed-sign-in "it has the version of the setup" shows "^Version    : $(version_of proxmox-container.sh)$"
 check failed-sign-in "it has a state file of its own" shows "^State file : $state_folder/to-do-100-.*\.log$"
 check failed-sign-in "each item has a title" shows "^=== To do 1 of 2: Tailscale sign-in ===$"
 check failed-sign-in "a command is shown before it runs" shows "\[RUN\] \[to-do-100\] pct exec 100 -- passwd me$"
@@ -287,11 +287,11 @@ check second-time "the address to approve the networks" shows "^https://login.ta
 check second-time "the script is gone" test ! -e "$todo_script"
 rm "$todo_starter"
 
-#@ ubuntu-container
+#@ proxmox-container
 # The sign-in for the VS Code Tunnel is all that is left.
 reset_system
 use_proxmox
-run_script tunnel-setup ubuntu-container.sh --defaults $required_options --vscode-tunnel
+run_script tunnel-setup proxmox-container.sh --defaults $required_options --vscode-tunnel
 make_todo_starter /dev/null
 cp -p "$todo_script" "$test_folder/tunnel-to-do"
 session_folder=$test_folder/root/run/user/1000
@@ -325,12 +325,12 @@ check tunnel-runs "it says so" shows "The tunnel already runs\.$"
 check tunnel-runs "it does not start again" not called "$tunnel_start"
 rm "$todo_starter"
 
-#@ ubuntu-container
+#@ proxmox-container
 # Two steps are skipped, and the restart after the update fails. Nothing is left for a to-do script.
 reset_system
 use_proxmox
 touch "$test_folder/flag.restart-needed" "$test_folder/flag.no-restart" "$test_folder/flag.no-zone"
-run_script failed-restart ubuntu-container.sh --defaults $required_options --skip firewall --skip shell-profile
+run_script failed-restart proxmox-container.sh --defaults $required_options --skip firewall --skip shell-profile
 
 test_case "container: a time zone that only the host knows"
 check failed-restart "base-system does not get it" called_like "base-system.sh --defaults$"
@@ -380,12 +380,12 @@ check failed-restart "a block for the restart" shows_times 1 "^=== Run this on h
 check failed-restart "the block has the command" shows_times 1 "^pct reboot 100$"
 check failed-restart "no to-do script" test ! -e "$todo_script"
 
-#@ ubuntu-container
+#@ proxmox-container
 # On a terminal with color. The setup leaves a password to choose, which passwd must read from the terminal.
 reset_system
 use_proxmox
 use_slow_firewall_step
-NO_COLOR= answer_script colored ubuntu-container.sh '' --defaults $required_options --no-passwordless-sudo
+NO_COLOR= answer_script colored proxmox-container.sh '' --defaults $required_options --no-passwordless-sudo
 
 test_case "container status line, after a good run"
 check colored "exit code 0" has_exit_code 0
@@ -395,7 +395,7 @@ test_case "color: Proxmox and the steps in the container"
 status_bars=$(tr '\033' '\n' < "$runs/colored/output.raw" | grep '^\[1;97;44m')
 check colored "the status line is a colored bar over 99 of the 100 columns" \
     equals "" "$(echo "$status_bars" | grep -Ev "^.{9} Stage .{92}$")"
-check colored "a level has its color" shows "$escape\[34m\[INFO\]$escape\[0m \[ubuntu-container\]"
+check colored "a level has its color" shows "$escape\[34m\[INFO\]$escape\[0m \[proxmox-container\]"
 check colored "the steps are told that there is color" called_like "FEBKOSQ8_COLOR=1 sh -c"
 
 test_case "color: action blocks and the to-do script"
@@ -413,14 +413,14 @@ check to-do "passwd gets the terminal itself" file_has "$test_folder/flag.on-ter
 check to-do "the state file has the block" state_file_has "^=== Do this now: choose a password for .me. ===$"
 check to-do "the state file has no codes" not state_file_has "$escape"
 
-#@ ubuntu-container
+#@ proxmox-container
 # The Firewall step fails: on a terminal without color, and then without a terminal.
 reset_system
 use_proxmox
 use_slow_firewall_step
 touch "$test_folder/flag.fail.firewall.sh"
 start_time=$(date +%s)
-answer_script on-terminal ubuntu-container.sh '' --defaults $required_options
+answer_script on-terminal proxmox-container.sh '' --defaults $required_options
 
 test_case "container status line, after a failed step"
 check on-terminal "exit code 1" has_exit_code 1
@@ -441,7 +441,7 @@ check on-terminal "the error says that there is none" shows "It left no state fi
 rm "$test_folder/bin/sleep" "$test_folder/bin/pct" "$test_folder/bin/pct.fake" "$test_folder/flag.versions"
 slow_state_copy_from firewall.sh
 touch "$test_folder/flag.step-state-file" "$test_folder/flag.no-version.harden-ssh.sh"
-run_script slow-copy ubuntu-container.sh --defaults $required_options
+run_script slow-copy proxmox-container.sh --defaults $required_options
 
 test_case "container: an error stays behind the lines before it"
 error_order='
@@ -474,19 +474,19 @@ create-user.sh: @$(version_of create-user.sh)
 harden-ssh.sh: unknown
 firewall.sh: @$(version_of firewall.sh)" "$(note_rows slow-copy | sed -nE 's/^<a [^>]*>([a-z-]+\.sh)<\/a>: /\1: /p')"
 
-#@ ubuntu-container
+#@ proxmox-container
 # Proxmox makes no container here, so the run ends right after the summary.
 reset_system
 use_proxmox
 touch "$test_folder/flag.no-create"
-run_script no-container ubuntu-container.sh --defaults $required_options
+run_script no-container proxmox-container.sh --defaults $required_options
 
 test_case "note: none when Proxmox made no container"
 check no-container "exit code 1" has_exit_code 1
 check no-container "making the container is tried" called_like "pct create"
 check no-container "no note is written" not called_like "description"
 
-#@ ubuntu-container
+#@ proxmox-container
 # Every step and extra, with most options. There is no key file, as the long test paths would count.
 reset_system
 use_proxmox
@@ -501,7 +501,7 @@ all_options="--defaults --user me --dns 1.1.1.1
     --auto-updates-reboot-at 04:30 --docker --docker-without-sudo --pnpm --pm2 --node-version lts/* --cloudflared --zsh
     --vscode-tunnel --git-name A --git-email a@b.c --git-use-github-ssh"
 set -f
-run_script everything ubuntu-container.sh $all_options --add-url-public-ssh-keys https://keys.example/k
+run_script everything proxmox-container.sh $all_options --add-url-public-ssh-keys https://keys.example/k
 set +f
 
 test_case "container options for the steps: passed on and shown"
@@ -538,7 +538,7 @@ done
 
 # A very long address leaves no room for the links.
 set -f
-run_script long-address ubuntu-container.sh $all_options \
+run_script long-address proxmox-container.sh $all_options \
     --add-url-public-ssh-keys "https://keys.example/$(printf '%0600d' 0)"
 set +f
 test_case "note: fits with everything on"
@@ -549,9 +549,9 @@ check long-address "a long address: exit code 0" has_exit_code 0
 check long-address "a long address: at most 8192 characters too" note_fits
 check long-address "a long address: no links" not file_has "$runs/long-address/note" "$linked_script"
 check long-address "a long address: the scripts are there without a link" \
-    file_has "$runs/long-address/note" "<td>ubuntu-container.sh @$(version_of ubuntu-container.sh)</td>"
+    file_has "$runs/long-address/note" "<td>proxmox-container.sh @$(version_of proxmox-container.sh)</td>"
 
-#@ ubuntu-container
+#@ proxmox-container
 # Names with odd characters, and both login flags.
 reset_system
 use_proxmox
@@ -559,7 +559,7 @@ mkdir "$test_folder/key folder"
 key_file="$test_folder/key folder/it's.pub"
 # As a program on Windows saves it: a byte order mark, and a carriage return at the end.
 printf '\357\273\277%s\r\n' "$(cat "$test_folder/hostkey.pub")" > "$key_file"
-run_script odd-names ubuntu-container.sh --defaults --user me --add-file-public-ssh-keys "$key_file" \
+run_script odd-names proxmox-container.sh --defaults --user me --add-file-public-ssh-keys "$key_file" \
     --git-name "O'Neil \`B\` \$X 5%41" --git-email a@b.c --docker --pm2 --skip fail2ban --ssh-port 2222 --passwordless-sudo \
     --ssh-allow-root-login --ssh-allow-password-login --auto-updates-reboot-after 30 --state-dir "$test_folder/state <&s"
 
@@ -576,7 +576,7 @@ check odd-names "the last note has the host name as the title" file_has "$last_n
 check odd-names "the last note has no status" not file_has "$last_note" "Setup is \|Setup stopped "
 check odd-names "the last note has no line about a fixed address" not file_has "$last_note" "fixed address"
 check odd-names "the last note links the script, with its version" file_has "$last_note" \
-    "<a href=\"https://github.com/febkosq8/utils-scripts\">ubuntu-container.sh</a> $(version_of ubuntu-container.sh)</div>$"
+    "<a href=\"https://github.com/febkosq8/utils-scripts\">proxmox-container.sh</a> $(version_of proxmox-container.sh)</div>$"
 check odd-names "the last note has no key" not file_has "$last_note" AAAA
 
 # Usage: script_link PATH. PATH is the one below scripts/setup.
@@ -584,7 +584,7 @@ script_link() {
     echo "<a href=\"https://github.com/febkosq8/utils-scripts/blob/main/scripts/setup/$1\">${1##*/}</a>"
 }
 wanted_metadata=$(
-    echo "Main script: $(script_link proxmox/ubuntu-container.sh) @$(version_of ubuntu-container.sh)"
+    echo "Main script: $(script_link proxmox/proxmox-container.sh) @$(version_of proxmox-container.sh)"
     echo "Run started: TIME"
     echo "Setup took: TIME"
     for script in base-system create-user latest-git git harden-ssh firewall shell-profile docker node login-messages quiet-messages \
@@ -612,14 +612,14 @@ check odd-names "not privileged" has_note_row "Privileged: no"
 check odd-names "sudo without a password" has_note_row "Sudo: no password needed"
 check odd-names "the command for a shell" has_note_row_like "pct enter 100"
 check odd-names "the state file on the host" \
-    has_note_row_like "^On the host: <samp>$test_folder/state &lt;&amp;s/ubuntu-container-"
+    has_note_row_like "^On the host: <samp>$test_folder/state &lt;&amp;s/proxmox-container-"
 check odd-names "the state files in the container" has_note_row_like "^In the container: .*<br><samp>/home/me/.local/state/"
 check odd-names "no temporary sudo rule" not called_like NOPASSWD
 
 test_case "note: command has every option, no ID, no random host name"
 check odd-names "exactly the options of this run" equals "<--defaults>
 <--user> <me>
-<--ubuntu> <24.04>
+<--system> <ubuntu-24.04>
 <--template-storage> <local>
 <--storage> <local-lvm>
 <--disk> <15>
@@ -671,14 +671,14 @@ check odd-names "auto-updates gets the minutes" \
 check odd-names "the note has the minutes" has_note_row "Update restart: $minutes_text"
 check odd-names "the summary has the minutes" shows "Update restart  *$minutes_text$"
 
-#@ ubuntu-container
+#@ proxmox-container
 # What cannot work is refused before anything is made. One full run for each way to refuse, and the functions for the rest.
 reset_system
 use_proxmox
 test_case "container options: refused when they cannot work"
 # Usage: check_refused RUN "ERROR" OPTION...
 check_refused() {
-    run_script "$1" ubuntu-container.sh --defaults $required_options "${@:3}"
+    run_script "$1" proxmox-container.sh --defaults $required_options "${@:3}"
     check "$1" "${*:3}: exit code 1" has_exit_code 1
     check "$1" "${*:3}: an error" shows "ERROR.*$2"
     check "$1" "${*:3}: no container is made" not called_like "pct create"
@@ -691,7 +691,7 @@ check_refused minutes-and-none "cannot be used together" --auto-updates-reboot-a
 check_refused time-and-none "cannot be used together" --auto-updates-reboot-at 04:30 --auto-updates-no-reboot
 
 # Every setting of an option is empty, but for the ones that a line sets.
-run_function without-script ubuntu-container.sh '
+run_function without-script proxmox-container.sh '
     picks_offered= skip= git=0 tailscale=0 docker=0 node=0 cloudflared=0 vscode_tunnel=0 zsh= docker_no_sudo= github_ssh=
     node_version= ssh_port= allow_root= allow_password= max_tries= block_forwarding= allow_x11= open_ports= interfaces= forward=
     never_ban= ban_after= ban_time= routes= exit_node= accept_routes= reboot_at= reboot_after= no_reboot=
@@ -712,7 +712,7 @@ check without-script "a time without automatic updates" shows "^--auto-updates-r
 check without-script "password logins without harden-ssh" shows "^--ssh-allow-password-login needs the harden-ssh step\.$"
 check without-script "an SSH port without harden-ssh" shows "^--ssh-port needs the harden-ssh step\.$"
 
-run_function bad-values ubuntu-container.sh '
+run_function bad-values proxmox-container.sh '
     (check_ports 80,0)
     (check_addresses abc)
     (check_time 25:00)
@@ -735,7 +735,7 @@ check bad-values "the zone of the host is fine without being in the list" not sh
 check bad-values "root logins when root gets no key" shows "^With --ssh-allow-root-login, root needs an SSH key"
 
 test_case "container MAC address: refused values"
-run_function mac-values ubuntu-container.sh '
+run_function mac-values proxmox-container.sh '
     for mac_address in 02:00:00:00:00 02:00:00:00:00:0g 020000000010 00-00-00-00-00-00 0b:00:00:00:00:10 0a-00-00-00-00-1f; do
         echo "$mac_address: $(check_mac_address "$mac_address")"
     done
@@ -762,7 +762,7 @@ net1: e1000=02:00:00:00:00:2A,bridge=vmbr0
 EOF
 check_refused used-mac-address "MAC address '02:00:00:00:00:21' is already used by container '105' ('web')\." \
     --mac-address 02:00:00:00:00:21
-run_function used-by ubuntu-container.sh '
+run_function used-by proxmox-container.sh '
     for mac_address in 02:00:00:00:00:22 02-00-00-00-00-2a; do
         echo "$mac_address: $(check_mac_address "$mac_address")"
     done'

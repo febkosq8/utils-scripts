@@ -2,46 +2,51 @@
 
 ## What does this script do?
 
-This folder has scripts that run on a Proxmox host.
+It runs on the Proxmox host, as root. It makes a new container there with Ubuntu, Debian, Fedora, Rocky Linux or Arch Linux and sets it up, or updates an existing one.
 
 > [!IMPORTANT]
-> They need `curl` and access to GitHub, and must run as root in the Proxmox shell.
+> Run it in the shell of the Proxmox host. It needs `curl` and access to GitHub. Inside a container, VM or other machine, use [Machine setup](../README.md#machine-setup).
 
 | Script | What it does |
 | --- | --- |
-| [Ubuntu container](#ubuntu-container) | Creates an Ubuntu container and sets it up, or sets up an existing one again |
+| [Proxmox container](#proxmox-container) | Runs on the Proxmox host, as root. Makes a new Linux container there and sets it up, or updates an existing one. |
 
-## Ubuntu Container
+## Proxmox Container
 
 **Interactive mode** - asks for the settings.
 
 ```sh
-curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ubuntu-container.sh | sh -s --
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/proxmox-container.sh | sh -s --
 ```
 
 **Examples with CLI flags**
 
 ```sh
 # Show more detail while it runs
-curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ubuntu-container.sh | sh -s -- --verbose
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/proxmox-container.sh | sh -s -- --verbose
 ```
 
 ```sh
 # Take the public SSH keys from a file on the host
-curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ubuntu-container.sh | sh -s -- --user <userName> --add-file-public-ssh-keys <pathToPublicKeys>
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/proxmox-container.sh | sh -s -- --user <userName> --add-file-public-ssh-keys <pathToPublicKeys>
 ```
 
 ```sh
 # Take the public SSH keys from a text file on the web
-curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ubuntu-container.sh | sh -s -- --user <userName> --add-url-public-ssh-keys <urlToPublicKeys>
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/proxmox-container.sh | sh -s -- --user <userName> --add-url-public-ssh-keys <urlToPublicKeys>
+```
+
+```sh
+# Make a Debian container
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/proxmox-container.sh | sh -s -- --system debian-13
 ```
 
 ```sh
 # Ask nothing and use the defaults
-curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ubuntu-container.sh | sh -s -- --defaults --user <userName> --add-file-public-ssh-keys <pathToPublicKeys>
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/proxmox-container.sh | sh -s -- --defaults --user <userName> --add-file-public-ssh-keys <pathToPublicKeys>
 ```
 
-Creates an Ubuntu container, starts it, and runs the [Linux setup](../README.md) scripts inside it. Before creating anything, it shows every setting and asks you to confirm.
+Runs on the Proxmox host, as root. It creates a container there, starts it, and runs the [Linux setup](../README.md) scripts inside it. Before creating anything, it shows every setting and asks you to confirm.
 
 > [!TIP]
 > - The script asks about each option you leave out. Enter picks the default. It does not ask what has only one answer, or where to keep a template that is already downloaded.
@@ -64,14 +69,14 @@ The script never creates over, removes, resizes or restarts a container that alr
 
 ### Set up an existing container again
 
-Give the ID of a container on this host, and the script asks if it should set it up again. If you say yes, it runs [Machine sync](../README.md#machine-sync) inside the container, which asks its own questions.
+Give the ID of a container on this host, and the script asks if it should set it up again. If you say yes, it runs [Machine setup](../README.md#machine-setup) inside the container, which asks its own questions.
 
 ```sh
 # Set up an existing container again
-curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ubuntu-container.sh | sh -s -- --id <containerId>
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/proxmox-container.sh | sh -s -- --id <containerId>
 ```
 
-If the container is stopped, the script asks before it starts it. Only `--user`, `--setup-again`, `--defaults`, `--verbose`, `--state-dir` and `--no-state-file` work with an existing container. For a VM, run Machine sync inside the VM. For a container on another node, run the script on that node.
+If the container is stopped, the script asks before it starts it. Only `--user`, `--setup-again`, `--defaults`, `--verbose`, `--state-dir` and `--no-state-file` work with an existing container. For a VM, run Machine setup inside the VM. For a container on another node, run the script on that node.
 
 The state files of that setup are inside the container. At the end the script shows their folder and the command that reads the newest one from the host.
 
@@ -80,8 +85,8 @@ The state files of that setup are inside the container. At the end the script sh
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `--id <containerId>` | The container ID. | Next free ID |
-| `--hostname <hostName>` | The host name. | `ubuntu-` and 8 random letters or digits, such as `ubuntu-k3f9x2ab` |
-| `--ubuntu <ubuntuVersion>` | The Ubuntu version, such as `26.04`. | The newest LTS that Proxmox offers |
+| `--system <systemName>` | The [system of the container](#system-of-the-container), such as `ubuntu-26.04`, `debian-13`, `fedora-43`, `rockylinux-10` or `archlinux`. | The newest Ubuntu LTS that Proxmox offers |
+| `--hostname <hostName>` | The host name. | The system and 8 random letters or digits, such as `ubuntu-k3f9x2ab` |
 | `--template-storage <templateStorageName>` | Where the template is kept. | One that has the template already, or else any that can hold it. Of several, `local` or else the first |
 | `--storage <diskStorageName>` | Where the disk is kept. | The one with the most free space. Of equal ones, `local-lvm` or else the first |
 | `--disk <sizeInGb>` | The disk size. | `15` GB |
@@ -101,7 +106,21 @@ The state files of that setup are inside the container. At the end the script sh
 > [!CAUTION]
 > With `--privileged`, root inside the container is also root on the host.
 
-The container always has nesting on, because Ubuntu needs it.
+The container always has nesting on, because systemd needs it.
+
+### System of the container
+
+The script updates the template list of Proxmox and offers every version of these systems that is in it, for `amd64`. So a new version shows up by itself.
+
+| System | What the setup does differently |
+| --- | --- |
+| Ubuntu, from 20.04 | Nothing |
+| Debian, from 11 | Always restarts at the end |
+| Fedora | Installs an SSH server first, as the template has none. Always restarts at the end |
+| Rocky Linux, from 9 | The same as Fedora |
+| Arch Linux | Makes the package keys first, then updates everything and starts the SSH server. Always restarts at the end. Has no restart settings for automatic updates, as those never restart a container there |
+
+Older versions are left out, as their SSH server cannot read the settings of Harden SSH. The restart at the end is there because only Ubuntu always says if an update needs one.
 
 ### Log options
 
@@ -138,14 +157,14 @@ For a new container, your answers are saved on the host as the defaults for the 
 | `--skip <stepName>` | Skips a step. Repeat it for more. Steps you can skip: `harden-ssh`, `firewall`, `fail2ban`, `shell-profile`, `login-messages`, `quiet-messages` and `auto-updates`. | `<none>` |
 | `--firewall-allow-ports <port>,<port>` | Extra ports that other devices can reach, such as `80` for a website or `80,443,51820/udp` for several. A port is TCP, or UDP with `/udp` behind it. Needs the `firewall` step. | `<none>` |
 | `--firewall-interface <interfaceName>` | Where SSH is allowed: `eth0` or `tailscale0`. Repeat it for both. `eth0` must be one of them, so SSH on your main network stays open. | `eth0`, and `tailscale0` with `--tailscale` |
-| `--firewall-forward-tailscale` | Your Tailscale devices can reach the main network through the container. Needs `--tailscale`. | Off |
+| `--firewall-forward-tailscale` | Adds an allow rule that lets Tailscale devices through the firewall. Only needed when Tailscale's own firewall rules are off, and they are on in a new container. Needs `--tailscale`. | Off |
 | `--fail2ban-never-ban <addressOrRange>` | Fail2Ban never bans this address or range, such as `192.168.1.0/24`, on top of the Proxmox host. Repeat it for more. Needs the `fail2ban` step. | Only the Proxmox host: its addresses on the container's bridge and on its default route |
 | `--no-fail2ban-never-ban-host` | Fail2Ban can ban the Proxmox host too. | Off |
 | `--fail2ban-ban-after-failed-logins <failedLoginCount>` | Failed logins before a ban. Needs the `fail2ban` step. | `3` |
 | `--fail2ban-ban-duration <banDuration>` | How long a ban lasts, such as `30m`, `1h` or `7d`. Needs the `fail2ban` step. | `1h` |
 | `--auto-updates-reboot-after <minuteCount>` | The container restarts by itself this many minutes after the update has finished, from 1 to 1440, only when an update needs it. Needs the `auto-updates` step. | `20` |
 | `--auto-updates-reboot-at <hour>:<minute>` | Restarts at this time instead, such as `03:45`, only when an update needs it. Needs the `auto-updates` step. | `<none>` |
-| `--auto-updates-no-reboot` | The container never restarts by itself. Use only one of these three. | Off |
+| `--auto-updates-no-reboot` | The container never restarts by itself. Use only one of these three. | Off, but always so on Arch Linux |
 | `--tailscale` | Installs Tailscale and gives the container `/dev/net/tun`. Needs Proxmox 8.1 or newer. You sign in [at the end](#what-is-left-to-do). | Off |
 | `--tailscale-routes <networkRange>,<networkRange>` | Shares these networks with your Tailscale devices, such as `192.168.1.0/24`. Needs `--tailscale`. | `<none>` |
 | `--tailscale-exit-node` | Offers the container as an exit node. Needs `--tailscale`. | Off |
@@ -162,7 +181,7 @@ For a new container, your answers are saved on the host as the defaults for the 
 | `--vscode-tunnel` | Installs Microsoft's program for a VS Code Tunnel, so the user can open the container in VS Code or a browser from anywhere. You sign in [at the end](#what-is-left-to-do). | Off |
 | `--zsh` | Installs zsh and makes it the user's default shell. Needs the `shell-profile` step. | On, unless you skip that step |
 | `--no-zsh` | Keeps Bash as the user's shell. | Off |
-| `--git` | Installs the newest Git from the Git team, and sets it up for the user. Needs a name and email. | On with `--github-user`, `--git-name`, `--git-email` or `--git-add-private-gpg-key`, or else off |
+| `--git` | Installs the [newest Git](../README.md#latest-git) for the system, and sets it up for the user. Needs a name and email. | On with `--github-user`, `--git-name`, `--git-email` or `--git-add-private-gpg-key`, or else off |
 | `--no-git` | Leaves Git out, also when `--github-user` is there for its SSH keys. | Off |
 | `--git-name <gitName>` | The name on the user's commits, and the full name of the user's account if that can hold it. Includes `--git`. | The GitHub account's with `--github-user`, or else the GPG key's, or else none |
 | `--git-email <gitEmail>` | The email on the user's commits. Includes `--git`. | The GitHub account's with `--github-user`, or the GPG key's when they differ, or else none |
@@ -216,8 +235,8 @@ The steps run in this order. Each one is the normal setup script. The ones that 
 | 13 | [VS Code Tunnel](../README.md#vs-code-tunnel) | With `--vscode-tunnel` | Needs the user. You sign in at the end |
 | 14 | [Login messages](../README.md#login-messages) | Unless skipped | |
 | 15 | [Quiet messages](../README.md#quiet-messages) | Unless skipped | |
-| 16 | [Automatic updates](../README.md#automatic-updates) | Unless skipped | Late, so its `apt` runs do not get in the way |
-| 17 | Full update, as `aup` does it | Always | After all scripts, so everything they installed is up to date |
+| 16 | [Automatic updates](../README.md#automatic-updates) | Unless skipped | Late, so its updates do not get in the way |
+| 17 | Full update of all packages | Always | After all scripts, so everything they installed is up to date |
 | 18 | Wrap-up: removes temporary files from the container, restarts it, and writes the script for [what is left to do](#what-is-left-to-do) | Always. The restart and the script only when needed | Last, as only the full update shows if a restart is needed |
 
 After the restart, the setup waits up to 2 minutes until the network works again. If the restart does not work, the setup still finishes, and the end shows the command to run for it.

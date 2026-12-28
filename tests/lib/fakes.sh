@@ -75,7 +75,7 @@ build_store() {
         fi'
     # The real sshd, which only checks the settings file of the test.
     fake sshd "exec $real_sshd"' "$@" -f "$TEST_FOLDER/root/etc/ssh/sshd_config"'
-    # The real install, without an owner, as the tests do not run as root.
+    # The real install, without an owner, as the tests often do not run as root, and the fake users do not exist.
     fake install '
         arguments=()
         while [ $# -gt 0 ]; do
@@ -129,7 +129,13 @@ build_store() {
     fake_from_file pct
     fake pveam '
         case $1 in
-            available) printf "system ubuntu-%s_amd64.tar.zst\n" 24.04-standard_24.04-2 24.10-standard_24.10-1 ;;
+            available)
+                # An Ubuntu that is too old, one for another processor and a system that no script knows come in no list.
+                printf "system %s.tar.zst\n" alpine-3.23-default_20260116_amd64 archlinux-base_20260420-1_amd64 \
+                    debian-13-standard_13.6-1_amd64 debian-13-standard_13.6-1_arm64 fedora-43-default_20260115_amd64 \
+                    fedora-44-default_20260713_amd64 rockylinux-10-default_20251001_amd64 ubuntu-18.04-standard_18.04.1-1_amd64 \
+                    ubuntu-24.04-standard_24.04-2_amd64 ubuntu-24.10-standard_24.10-1_amd64
+                ;;
             list) cat "$TEST_FOLDER/flag.templates.$2" 2>/dev/null ;;
             *) echo "pveam $*" >> "$TEST_FOLDER/calls" ;;
         esac'

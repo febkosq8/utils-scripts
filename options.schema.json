@@ -20,7 +20,7 @@
       "required": ["id", "name", "description", "path", "url", "platforms", "runAs", "baseCommand", "commandTemplate", "options"],
       "additionalProperties": false,
       "properties": {
-        "id": { "type": "string", "pattern": "^[a-z0-9-]+$", "description": "The README anchor, such as ubuntu-container." },
+        "id": { "type": "string", "pattern": "^[a-z0-9-]+$", "description": "The README anchor, such as proxmox-container." },
         "name": { "type": "string" },
         "description": { "type": "string" },
         "path": { "type": "string", "description": "Script path from the repository root." },

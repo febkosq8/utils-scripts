@@ -7,7 +7,7 @@
 # What is above the first block is loaded before each of them.
 
 # These options answer every question about the container itself, so a run starts with the ones about the setup in it.
-container_options="--id 100 --hostname a --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512
+container_options="--id 100 --hostname a --system ubuntu-24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512
     --swap 0 --bridge vmbr0 --vlan 1 --mac-address 02:00:00:00:00:10 --ip dhcp --privileged --start-on-boot"
 
 # Usage: join_answers ANSWER... Prints the answers the way answer_script wants them, with | between them.
@@ -44,18 +44,18 @@ folder_is_empty() {
     equals "" "$(ls -A "$1")"
 }
 
-#@ ubuntu-container
+#@ proxmox-container
 # The \1 is a pause, so the status line is drawn while the question waits. In the file drawings, each \2 is one drawing on the last row.
 reset_system
 use_proxmox
 test_case "ask: container, status line below the questions"
-typed_answers=$(join_answers '' $'we\1b' $'\1\e[B\e[A\1' '' '' '' '' '' '' y '' 30 '' '' '' '' '' '' $'\1 \1 ' $'\x03')
-answer_script waiting ubuntu-container.sh "$typed_answers" $required_options --no-passwordless-sudo
+typed_answers=$(join_answers '' $'\1\e[B\e[A\1' $'we\1b' '' '' '' '' '' '' y '' 30 '' '' '' '' '' '' $'\1 \1 ' $'\x03')
+answer_script waiting proxmox-container.sh "$typed_answers" $required_options --no-passwordless-sudo
 drawing_mark=$(printf '\002')
 status_line=" Stage 2 of 7: Questions ([0-9m ]*s) | Total [0-9m ]*s"
 sed "s/${escape}7$escape\\[40;1H$escape\\[2K$status_line${escape}8/$drawing_mark/g" "$runs/waiting/output.raw" |
     tr -d '\r' > "$test_folder/drawings"
-sed -n "/Ubuntu version of the container$/,/Ubuntu version of the container: /p" "$test_folder/drawings" > "$test_folder/list-drawings"
+sed -n "/System of the container$/,/System of the container: /p" "$test_folder/drawings" > "$test_folder/list-drawings"
 sed -n "/Public SSH keys that/,\$p" "$test_folder/drawings" > "$test_folder/checkbox-drawings"
 
 check waiting "exit code 130" has_exit_code 130
@@ -81,10 +81,10 @@ check waiting "no MAC address of your own is the default" \
     file_has "$test_folder/drawings" "==> Set your own MAC address for the container? With no, Proxmox makes one (y/N): "
 check waiting "the log says that Proxmox makes the MAC address" state_file_has "INFO.*MAC address of the container: Proxmox makes one$"
 check waiting "the only storage for the template is used, with a line that says so" \
-    state_file_has "INFO.*Storage to download the Ubuntu template to: local. There is no other choice\."
-check waiting "that is no question" not shows "==> Storage to download the Ubuntu template to"
+    state_file_has "INFO.*Storage to download the template to: local. There is no other choice\."
+check waiting "that is no question" not shows "==> Storage to download the template to"
 
-#@ ubuntu-container
+#@ proxmox-container
 # One long run, with typed answers to all questions.
 reset_system
 use_proxmox
@@ -136,7 +136,7 @@ fake qm '
 
 typed_answers=(
     101 ''                          # Container ID: taken, then the default
-    web 9 1 ''                      # Host name, Ubuntu version (there is no row 9), storage for the disk, its size
+    9 web 1 ''                      # System (there is no row 9), host name, storage for the disk, its size
     badinput 4 '' ''                # CPU cores: wrong, then right. Memory, swap
     $'\e[B'                         # Network bridge: the second one
     '' '$' n '$' y ''               # VLAN: yes, back from its table, no, back from the address, yes, the first row
@@ -155,7 +155,7 @@ typed_answers=(
     '' Alex '' a@b.c                # Git settings, name, email: empty is wrong, then right
     '' '' ''                        # Shell settings, update settings, create the container
 )
-answer_script all-typed ubuntu-container.sh "$(join_answers "${typed_answers[@]}")"
+answer_script all-typed proxmox-container.sh "$(join_answers "${typed_answers[@]}")"
 screen=$runs/all-typed/output
 
 test_case "ask: container, bad answers asked again"
@@ -224,16 +224,21 @@ check all-typed "a setting that is on says on" shows "^  > \[on\]   Restart if n
 check all-typed "a value that is not set says none" shows "^    \[keep\] At a set time  *<none>  "
 check all-typed "no row has the name of an option" not shows "^ *>\{0,1\} *\[[a-z ]*\] .*--"
 
-test_case "ask: container, table of Ubuntu versions"
-grep -A3 "Ubuntu version of the container$" "$screen" > "$test_folder/version-table"
-check all-typed "the table shows which version is long-term and where its template is. An older build does not count" equals \
-"    Version          LTS  Template
-  > 24.04 (default)  Yes  Downloaded on 'usb'
-    24.10            No   Needs download" "$(sed -n 2,4p "$test_folder/version-table")"
-check all-typed "the table is in the state file" state_file_has "^24.04    Yes  Downloaded on 'usb'$"
-check all-typed "the choice is in the log" shows "Ubuntu version of the container: 24.04$"
+test_case "ask: container, table of systems"
+grep -A8 "System of the container$" "$screen" > "$test_folder/system-table"
+check all-typed "each system has its newest version first, and an older build does not count as downloaded" equals \
+"    System                  LTS     Template
+    ubuntu-24.10            No      Needs download
+  > ubuntu-24.04 (default)  Yes     Downloaded on 'usb'
+    debian-13               <none>  Needs download
+    fedora-44               <none>  Needs download
+    fedora-43               <none>  Needs download
+    rockylinux-10           <none>  Needs download
+    archlinux               <none>  Needs download" "$(sed -n 2,9p "$test_folder/system-table")"
+check all-typed "the table is in the state file" state_file_has "^ubuntu-24.04   Yes     Downloaded on 'usb'$"
+check all-typed "the choice is in the log" shows "System of the container: ubuntu-24.04$"
 check all-typed "a line says that the template is there already" shows "INFO.*The template is already downloaded on 'usb'\.$"
-check all-typed "no question about a storage for the template" not shows "Storage to download the Ubuntu template to"
+check all-typed "no question about a storage for the template" not shows "Storage to download the template to"
 check all-typed "nothing is downloaded" not called_like "pveam download"
 
 test_case "ask: container, numbers and ticks used"
@@ -253,7 +258,7 @@ check all-typed "the password for me is left for the to-do list" shows "Ask you 
 
 test_case "note: every answer is in the command, and the time is the state file's"
 check all-typed "the command has exactly the options of the answers, without the fixed address, gateway and MAC address" equals \
-"<--defaults> <--user> <me> <--hostname> <web> <--ubuntu> <24.04> <--template-storage> <usb> <--storage> <local> <--disk> <15> \
+"<--defaults> <--user> <me> <--hostname> <web> <--system> <ubuntu-24.04> <--template-storage> <usb> <--storage> <local> <--disk> <15> \
 <--cores> <4> <--memory> <2048> <--swap> <1024> <--bridge> <vmbr1> <--vlan> <50> <--start-on-boot> \
 <--add-file-public-ssh-keys> <$test_folder/hostkey.pub> <--no-passwordless-sudo> <--timezone> <Europe/London> <--ssh-port> <2222> \
 <--ssh-max-login-tries> <5> <--ssh-block-forwarding> <--skip> <firewall> <--no-fail2ban-never-ban-host> <--docker> \
@@ -262,7 +267,7 @@ check all-typed "the command has exactly the options of the answers, without the
 # The questions take a while, so a time taken after them would not match the name of the state file.
 made_time=$(sed -n 's/^<div>Made \(.*\) by .*/\1/p' "$runs/all-typed/note")
 check all-typed "the time in the note is a full UTC time" grep -Eqx "$time_pattern" <<< "$made_time"
-check all-typed "there is a state file with that time" test -f "$state_folder/ubuntu-container-$(tr ' :' '_-' <<< "$made_time").log"
+check all-typed "there is a state file with that time" test -f "$state_folder/proxmox-container-$(tr ' :' '_-' <<< "$made_time").log"
 
 test_case "ask: container, Fail2Ban can ban this host"
 check all-typed "the row of this host has its address on the bridge" shows "\[on\]   Never ban this host  192.0.2.5  *Proxmox can"
@@ -280,8 +285,8 @@ ask_fail2ban='
     never_ban_host=$(host_addresses | paste -sd " " -)
     ask_settings
     echo "never banned: <$never_ban_host>, on: $never_ban_host_on"'
-answer_function with-keys ubuntu-container.sh $'\e[B\e[B ' "$ask_fail2ban"
-TERM=dumb answer_function with-numbers ubuntu-container.sh 'all|3|' "$ask_fail2ban"
+answer_function with-keys proxmox-container.sh $'\e[B\e[B ' "$ask_fail2ban"
+TERM=dumb answer_function with-numbers proxmox-container.sh 'all|3|' "$ask_fail2ban"
 for run_name in with-keys with-numbers; do
     check $run_name "$run_name: exit code 0" has_exit_code 0
     check $run_name "$run_name: the row starts on, with both addresses" \
@@ -293,7 +298,7 @@ done
 check with-numbers "a simple terminal takes no all for settings" \
     shows "ERROR.*Enter numbers from 1 to '4', separated by spaces, not 'all'"
 
-#@ ubuntu-container git
+#@ proxmox-container git
 # One run with --defaults and fixed values. Another container on the network has a gateway, and root has a key that GitHub knows.
 reset_system
 use_proxmox
@@ -306,7 +311,7 @@ echo "net0: name=eth0,bridge=vmbr0,ip=192.168.1.51/24,gw=192.168.1.2,tag=20" > "
 cp "$test_folder/hostkey" "$test_folder/root/home/root/.ssh/github"
 fake ssh 'echo "ssh $*" >> "$TEST_FOLDER/calls"'
 key_address="https://keys.example/key?page=1&name='2'"
-run_script fixed ubuntu-container.sh --defaults $required_options --github-user some-name --add-github-user-public-ssh-keys \
+run_script fixed proxmox-container.sh --defaults $required_options --github-user some-name --add-github-user-public-ssh-keys \
     --add-url-public-ssh-keys "$key_address" --ip 192.168.1.50 --gateway 192.168.2.1 --vlan 20 --id 120 --privileged --docker \
     --no-start-on-boot
 note_options fixed > "$test_folder/options"
@@ -342,17 +347,17 @@ check fixed "the details in the note have both sources as links, with the quotes
 test_case "container: with --defaults, GitHub is not asked about the SSH keys on this host"
 check fixed "ssh is not called" not called_like "^ssh "
 
-#@ ubuntu-container
+#@ proxmox-container
 # One full run shows that a bad address stops the script. The others only need the functions that look at an address. That a plain
 # address gets /24 is also in "container fixed address", as an option, and in "ask: container, default gateway", as an answer.
 reset_system
 use_proxmox
 test_case "container plain address gets /24"
-run_script bad-option ubuntu-container.sh --defaults $required_options --ip 192.0.2.6/33 --gateway 192.0.2.1
+run_script bad-option proxmox-container.sh --defaults $required_options --ip 192.0.2.6/33 --gateway 192.0.2.1
 check bad-option "exit code 1 for a bad address" has_exit_code 1
 check bad-option "the error names the address" shows "ERROR.*Not a valid address: '192.0.2.6/33'"
 check bad-option "no container is made" not called_like "pct create"
-run_function addresses ubuntu-container.sh '
+run_function addresses proxmox-container.sh '
     gateway=
     for address in 192.0.2.6 192.0.2.6/28 192.0.2.6/ 192.0.2.256; do
         find_problem check_ip "$address"
@@ -368,7 +373,7 @@ check addresses "a slash without bits is refused" shows "^192.0.2.6/: Not a vali
 check addresses "a number over 255 is refused" shows "^192.0.2.256: Not a valid address: '192.0.2.256'"
 check addresses "the own address is refused as the gateway" shows "^own address: The gateway cannot be the address"
 
-#@ ubuntu-container
+#@ proxmox-container
 # Usage: guest_config ID ADDRESS [VLAN]. A container on the bridge. ADDRESS is as in the config of Proxmox, such as dhcp. The part
 # behind [snapshot] is from an older state, so it must not count.
 guest_config() {
@@ -411,7 +416,7 @@ fake ip '
 
 # That --gateway wins is in "container fixed address".
 test_case "container gateway, no questions"
-run_script default-gateway ubuntu-container.sh --defaults $required_options --ip 192.0.2.6/24 --vlan 40
+run_script default-gateway proxmox-container.sh --defaults $required_options --ip 192.0.2.6/24 --vlan 40
 check default-gateway "exit code 0" has_exit_code 0
 check default-gateway "the container gets the gateway that most containers on VLAN 40 use" \
     called_like "pct create .*ip=192.0.2.6/24,gw=192.0.2.5[, ]"
@@ -425,14 +430,14 @@ check default-gateway "the state file has what the lookup of 106 found" \
 check default-gateway "the state file has how many use the gateway" state_file_has "use gateway '192.0.2.5': '2'"
 check default-gateway "the state file has the choice" state_file_has "Chosen as the default gateway: '192.0.2.5'"
 
-run_script no-gateway ubuntu-container.sh --defaults $required_options --ip 192.0.2.38/28 --vlan 30
+run_script no-gateway proxmox-container.sh --defaults $required_options --ip 192.0.2.38/28 --vlan 30
 check no-gateway "exit code 1 when there is only a guess" has_exit_code 1
 check no-gateway "the error names the option and the guess" \
     shows "ERROR.*needs a gateway.*--gateway <gatewayAddress>.*it may be '192.0.2.33', but that is a guess"
 check no-gateway "no container is made" not called_like "pct create"
 
 # Each network in a shell of its own, as ask_gateway ends the script when there is only a guess.
-run_function networks ubuntu-container.sh '
+run_function networks proxmox-container.sh '
     verbose=1 bridge=vmbr0 back=
     for network in "192.0.2.6/24" "192.0.2.6/24 20" "192.0.2.6/24 30" "192.168.1.9/22 30" "192.0.2.9/24 30" "192.0.2.33/28 30" \
         "192.0.2.6/32 30"; do
@@ -456,8 +461,8 @@ check networks "no guess in a network of one address" shows "^192.0.2.6/32 30:.*
 
 # The own address is refused as the gateway. The answer .7 is the default while the address stays, and a new address brings a new default.
 test_case "ask: container, default gateway"
-answer_script going-back ubuntu-container.sh '192.0.2.6|192.0.2.6|192.0.2.7|$|$|192.0.2.38/28|||||n' $required_options --id 100 \
-    --hostname a --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512 --swap 0 \
+answer_script going-back proxmox-container.sh '192.0.2.6|192.0.2.6|192.0.2.7|$|$|192.0.2.38/28|||||n' $required_options --id 100 \
+    --hostname a --system ubuntu-24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512 --swap 0 \
     --bridge vmbr0 --vlan 30 --mac-address 02:00:00:00:00:10 --privileged --start-on-boot --passwordless-sudo \
     --timezone Europe/London --skip harden-ssh --skip shell-profile --skip firewall --skip fail2ban --skip auto-updates
 check going-back "exit code 1 after the answer no" has_exit_code 1
@@ -479,7 +484,7 @@ check going-back "after going back, the address is the default with its bits" sh
 check going-back "Enter takes the default" shows "192.0.2.38/28, gateway 192.0.2.33$"
 check going-back "the containers are looked up once" equals 1 "$(grep -c "^lookup" "$runs/going-back/calls")"
 
-#@ ubuntu-container git
+#@ proxmox-container git
 # The SSH keys come first, then the Git settings of root, then those of the login users me and ubuntu.
 reset_system
 use_proxmox
@@ -497,7 +502,7 @@ ask_for_profile='
 
 test_case "ask: container, GitHub user found on the host"
 echo "Hi octocat! $no_shell" > "$test_folder/reply"
-answer_function nothing-found ubuntu-container.sh '' "$ask_for_profile"
+answer_function nothing-found proxmox-container.sh '' "$ask_for_profile"
 check nothing-found "nothing found: exit code 0" has_exit_code 0
 check nothing-found "with nothing found, no is the default" \
     equals "Import from your GitHub profile? (y/N):" "$(import_lines nothing-found)"
@@ -511,7 +516,7 @@ done
 
 HOME=$test_folder/root/home/me git config --global github.user other-cat
 HOME=$test_folder/root/home/ubuntu git config --global github.user third-cat
-answer_function login-user ubuntu-container.sh n "$ask_for_profile"
+answer_function login-user proxmox-container.sh n "$ask_for_profile"
 check login-user "Git settings of login users: exit code 0" has_exit_code 0
 check login-user "without a key and a name for root, the first login user with a name in the Git settings gives the default" \
     equals "Found GitHub user 'other-cat' in the Git settings of user 'me' on this machine ('proxmox').
@@ -521,7 +526,7 @@ check login-user "the Git settings of a login user are read as that user" called
 cp "$test_folder/hostkey" "$root_home/.ssh/github"
 HOME=$root_home git config --global user.email 1+octocat@users.noreply.github.com
 echo "Hi some-name/repo! $no_shell" > "$test_folder/reply"
-answer_function deploy-key ubuntu-container.sh '||' "$ask_for_profile"
+answer_function deploy-key proxmox-container.sh '||' "$ask_for_profile"
 check deploy-key "a deploy key: exit code 0" has_exit_code 0
 check deploy-key "a deploy key does not count, so the user in the Git settings of root is the default" \
     equals "GitHub gave no user name for the private SSH keys on this machine ('proxmox'): '1' a deploy key of a repository.
@@ -535,7 +540,7 @@ check deploy-key "a debug line says that it is a deploy key" shows "DEBUG.*githu
 # After a no, no is the default when going back, and a refused name is not offered again.
 HOME=$root_home git config --global github.user other-cat
 echo "Hi octocat! $no_shell" > "$test_folder/reply"
-answer_script going-back ubuntu-container.sh $'n|$|y||n|\x03' $container_options
+answer_script going-back proxmox-container.sh $'n|$|y||n|\x03' $container_options
 found_line="Found GitHub user 'octocat', as GitHub knows an SSH key on this machine ('proxmox'): '$root_home/.ssh/github'."
 check going-back "exit code 130 after Ctrl-C at the username" has_exit_code 130
 check going-back "the SSH key wins over the Git settings, no is the default after a no, and a refused name is not offered again" \
@@ -549,7 +554,7 @@ GitHub username:" "$(import_lines going-back)"
 check going-back "GitHub is asked once" equals 1 "$(grep -c "^ssh .*BatchMode=yes .*git@github.com$" "$runs/going-back/calls")"
 check going-back "the state file has the command" state_file_has "DEBUG.*Reads with: timeout 10 ssh "
 
-#@ ubuntu-container git
+#@ proxmox-container git
 # Several keys, of root and the login users me and ubuntu. The fake GitHub answers with the file reply.NAME for the key NAME, or not at
 # all.
 reset_system
@@ -583,7 +588,7 @@ ask_for_profile='
 test_case "ask: container, each SSH key on this host"
 ssh-keygen -q -t ed25519 -N secret -f "$test_folder/locked-key"
 cp "$test_folder/locked-key" "$root_ssh_folder/locked"
-answer_function only-locked ubuntu-container.sh '' "$ask_for_profile"
+answer_function only-locked proxmox-container.sh '' "$ask_for_profile"
 check only-locked "only a key with a passphrase: exit code 0" has_exit_code 0
 check only-locked "with only a key with a passphrase, one line says why there is no name" \
     equals "GitHub gave no user name for the private SSH keys on this machine ('proxmox'): '1' not asked because of its passphrase.
@@ -595,7 +600,7 @@ cp "$test_folder/hostkey.pub" "$root_ssh_folder/refused.pub"
 echo "git@github.com: Permission denied (publickey)." > "$test_folder/reply.refused"
 echo x > "$root_ssh_folder/known_hosts"
 ln -s "$test_folder/hostkey" "$root_ssh_folder/link"
-answer_function no-account ubuntu-container.sh '' "$ask_for_profile"
+answer_function no-account proxmox-container.sh '' "$ask_for_profile"
 check no-account "no account: exit code 0" has_exit_code 0
 check no-account "without an account, one line says why, and no is the default" \
     equals "GitHub gave no user name for the private SSH keys on this machine ('proxmox'): '1' not asked because of its passphrase, \
@@ -611,7 +616,7 @@ check no-account "a debug line about the key that GitHub does not know" \
 # GitHub knows only the key of a login user. The copy step then lists the keys that GitHub was asked about, and the one with a passphrase.
 cp "$test_folder/hostkey" "$me_ssh_folder/id_me"
 echo "Hi octocat! $no_shell" > "$test_folder/reply.id_me"
-PTY_COLUMNS=400 answer_function login-user ubuntu-container.sh 'y|' '
+PTY_COLUMNS=400 answer_function login-user proxmox-container.sh 'y|' '
     find_github_user
     github_found_show
     ask_private_keys me'
@@ -632,7 +637,7 @@ for key_name in a "work key"; do
     cp "$test_folder/hostkey" "$root_ssh_folder/$key_name"
     echo "Hi octocat! $no_shell" > "$test_folder/reply.$key_name"
 done
-answer_function one-account ubuntu-container.sh '||' "$ask_for_profile"
+answer_function one-account proxmox-container.sh '||' "$ask_for_profile"
 check one-account "one account: exit code 0" has_exit_code 0
 check one-account "one account is the default, with all its key files, also those of two users" \
     equals "Found GitHub user 'octocat', as GitHub knows an SSH key on this machine ('proxmox'): '$root_ssh_folder/a', \
@@ -644,7 +649,7 @@ Use GitHub profile 'octocat'" "$(import_lines one-account)"
 # Another user has a key of another account. The answers are the second row, back, and then Other.
 cp "$test_folder/hostkey" "$ubuntu_ssh_folder/b"
 echo "Hi other-cat! $no_shell" > "$test_folder/reply.b"
-PTY_COLUMNS=400 answer_function two-accounts ubuntu-container.sh $'|\e[B|$|\e[B|octocat|' "$ask_for_profile"
+PTY_COLUMNS=400 answer_function two-accounts proxmox-container.sh $'|\e[B|$|\e[B|octocat|' "$ask_for_profile"
 check two-accounts "several accounts: exit code 0" has_exit_code 0
 check two-accounts "several accounts are in a table, and going back to it works" \
     equals "Found '2' GitHub users, as GitHub knows several SSH keys on this machine ('proxmox').
@@ -672,7 +677,7 @@ fake ssh '
     rm "$TEST_FOLDER/running/$$"
     echo "Hi octocat! You are in." >&2
     exit 1'
-run_function many-keys ubuntu-container.sh 'github_keys_ask "$(printf "/keys/%s\n" 1 2 3 4 5 6 7 8 9 10 11 12)"'
+run_function many-keys proxmox-container.sh 'github_keys_ask "$(printf "/keys/%s\n" 1 2 3 4 5 6 7 8 9 10 11 12)"'
 check many-keys "12 keys: exit code 0" has_exit_code 0
 check many-keys "each of the 12 keys gets its answer" shows_times 12 "^/keys/[0-9]*.octocat.GitHub user 'octocat'$"
 check many-keys "never more than 10 are asked at the same time" \
@@ -691,7 +696,7 @@ fake ssh '
             kill -INT 0 ;;
     esac
     exec '"$real_sleep"' 30'
-TMPDIR=$test_folder/temporary answer_script no-answer ubuntu-container.sh '' $container_options
+TMPDIR=$test_folder/temporary answer_script no-answer proxmox-container.sh '' $container_options
 check no-answer "exit code 130 after Ctrl-C while GitHub does not answer" has_exit_code 130
 check no-answer "five ssh processes were running" equals 5 "$(grep -c . "$test_folder/ssh-processes")"
 while read -r process_id; do
@@ -699,7 +704,7 @@ while read -r process_id; do
 done < "$test_folder/ssh-processes"
 check no-answer "no temporary file is left" folder_is_empty "$test_folder/temporary"
 
-#@ ubuntu-container
+#@ proxmox-container
 # The spinner sleeps 0.1 seconds between two drawings, and shows from the fourth one on. Here each of these takes longer and writes a line
 # to naps. The check of container ID 102 waits for five of them, so the spinner has turned by then on any computer. With flag.ctrl-c, it
 # then sends the signal of a Ctrl-C to all processes of the terminal.
@@ -720,27 +725,27 @@ fake pvesh '
     esac'
 
 test_case "ask: spinner during a slow check"
-answer_script slow-check ubuntu-container.sh $'102|web|\x03' $required_options
+answer_script slow-check proxmox-container.sh $'102||web|\x03' $required_options
 tr -d '\n' < "$runs/slow-check/output.raw" > "$test_folder/one-line"
 sed '1,/==> Host name/d' "$runs/slow-check/output.raw" > "$test_folder/after-host-name"
-check slow-check "exit code 130 after Ctrl-C at the third question" has_exit_code 130
+check slow-check "exit code 130 after Ctrl-C at the fourth question" has_exit_code 130
 check slow-check "a slow check shows a spinner that turns, and it is gone before the next question" \
-    file_has "$test_folder/one-line" "$escape\[K[|] Checking.*$escape\[K/ Checking.*$escape\[K[^|/-].*==> Host name"
-check slow-check "there is a question after the quick check" file_has "$test_folder/after-host-name" "==> Ubuntu version"
+    file_has "$test_folder/one-line" "$escape\[K[|] Checking.*$escape\[K/ Checking.*$escape\[K[^|/-].*==> System of"
+check slow-check "there is a question after the quick check" file_has "$test_folder/after-host-name" "==> Storage for the disk"
 check slow-check "a quick check shows no spinner" not file_has "$test_folder/after-host-name" "Checking\.\.\."
 check slow-check "the state file has no spinner" not state_file_has "Checking\.\.\."
 check slow-check "the state file has the answer" state_file_has "Answer to .Container ID.: 102 (default: 100)$"
 
 test_case "ask: spinner, Ctrl-C leaves nothing"
 touch "$test_folder/flag.ctrl-c"
-answer_script stopped ubuntu-container.sh 102 $required_options
+answer_script stopped proxmox-container.sh 102 $required_options
 check stopped "exit code 130" has_exit_code 130
 check stopped "the spinner was there" file_has "$runs/stopped/output.raw" " Checking\.\.\."
 check stopped "the last line says Ctrl-C" shows "You stopped this with Ctrl-C"
 check stopped "no process of the script is left" no_process_left
 check stopped "the terminal has its old settings" shows "^TTY SAME"
 
-#@ ubuntu-container
+#@ proxmox-container
 # The lookup before the second question has a spinner of its own. After it, the lookup goes on until the one of the way back turned again,
 # so a sign that ends too early makes this hang. The spinner sleeps 0.1 seconds between two drawings.
 reset_system
@@ -778,7 +783,7 @@ check going-back "the sign shows, and its row is clean before the question" \
 check going-back "the lookup shows no sign of its own then" not file_has "$test_folder/after-back" 'Looking\.\.\.'
 check going-back "the lookup has no second log line" shows_times 1 'The lookup is done'
 
-#@ ubuntu-container
+#@ proxmox-container
 # \t is Tab and \x7f is Backspace. The $ after a Tab goes back to the second question.
 reset_system
 test_case "ask: a size in MB or GB"
@@ -810,7 +815,7 @@ check simple "a simple terminal: exit code 0" has_exit_code 0
 check simple "it asks for MB" shows "^got 4096 1536 1024$"
 check simple "it does not name Tab" not shows Tab
 
-#@ ubuntu-container
+#@ proxmox-container
 # Root and password logins go on, then $ leads back from the last question to the first one, and all of it is answered again.
 reset_system
 use_proxmox
@@ -823,7 +828,7 @@ fake stty '
     "$real_stty" size
     "$STORE/tools/sleep" 0.2
     exec "$real_stty" "$settings_read"'
-given_options="--id 100 --ubuntu 24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512 --swap 0 --vlan 1
+given_options="--id 100 --system ubuntu-24.04 --template-storage local --storage local-lvm --disk 8 --cores 1 --memory 512 --swap 0 --vlan 1
     --mac-address 02:00:00:00:00:10 --ip dhcp --privileged --start-on-boot --timezone Europe/London --skip shell-profile
     --skip firewall --skip fail2ban --skip auto-updates"
 
@@ -845,7 +850,7 @@ last_answers=(
     '' '' n            # Scripts, sources of public keys, sudo without a password
     '' '' y            # SSH settings, Git settings, create the container
 )
-answer_script direct ubuntu-container.sh "$(join_answers "${last_answers[@]}")" $required_options $given_options
+answer_script direct proxmox-container.sh "$(join_answers "${last_answers[@]}")" $required_options $given_options
 back_answers=(
     $'$\n'             # The first question has none before it. The Enter right behind the $ answers nothing
     'a$b' one $'\e[B'  # Host name: wrong, then right. Bridge: the second one
@@ -857,8 +862,8 @@ back_answers=(
     $' \e[B ' '' y     # SSH settings: root and password login off
 )
 # Without the answers of the run before, as those would be offered first.
-rm "$state_folder/ubuntu-container-answers.txt"
-answer_script back ubuntu-container.sh "$(join_answers "${back_answers[@]}")" $required_options $given_options
+rm "$state_folder/proxmox-container-answers.txt"
+answer_script back proxmox-container.sh "$(join_answers "${back_answers[@]}")" $required_options $given_options
 results_of back > "$test_folder/results"
 
 check direct "exit code 0 with only the last answers" has_exit_code 0
@@ -900,7 +905,7 @@ check back "the line about the profile comes again with its question" equals 3 \
 check direct "the terminal has its old settings with only the last answers" shows "^TTY SAME"
 check back "the terminal has its old settings after going back" shows "^TTY SAME"
 
-#@ ubuntu-container
+#@ proxmox-container
 # The same way back with every kind of question, with arrow keys and on a simple terminal. $ comes at the first question, at a list and
 # at the last question. No full run is needed for it.
 reset_system
@@ -945,7 +950,7 @@ Summary: two a 1" "$(grep "^Summary" "$runs/$terminal/output")"
 done
 
 echo "$public_key" > "$test_folder/github"
-answer_function key-table ubuntu-container.sh 'octocat| |$||' '
+answer_function key-table proxmox-container.sh 'octocat| |$||' '
     ask_all() {
         ask_keys github_fetch "GitHub name or address" check_github
         [ -z "$back" ] || return 0
@@ -960,7 +965,7 @@ check key-table "going back to the list of SSH keys shows it again" shows_times 
 check key-table "the keys are read once" equals 1 "$(grep -c "octocat.keys" "$runs/key-table/calls")"
 check key-table "the earlier answers are used, so the key stays unticked" shows "^got octocat, without ssh-ed25519 AAAA"
 
-#@ ubuntu-container git
+#@ proxmox-container git
 # The copy of a GPG key goes when its answer goes, and nothing stays after Ctrl-C.
 reset_system
 use_proxmox
@@ -973,9 +978,9 @@ PATH=$command_path GNUPGHOME=$test_folder/root/home/root/.gnupg gpg --batch --im
 rm -rf "$test_folder/temporary"
 mkdir "$test_folder/temporary"
 test_case "ask: container, Ctrl-C after going back leaves nothing"
-TMPDIR=$test_folder/temporary answer_script stopped ubuntu-container.sh $'||y||y|$|$|$|$|\x03' $required_options $container_options \
-    --git-name A --git-email a@b.c --no-git-use-github-ssh --timezone Europe/London --skip shell-profile --skip firewall \
-    --skip fail2ban --skip harden-ssh --skip auto-updates
+TMPDIR=$test_folder/temporary answer_script stopped proxmox-container.sh $'||y||y|$|$|$|$|\x03' $required_options \
+    $container_options --git-name A --git-email a@b.c --no-git-use-github-ssh --timezone Europe/London --skip shell-profile \
+    --skip firewall --skip fail2ban --skip harden-ssh --skip auto-updates
 check stopped "exit code 130" has_exit_code 130
 check stopped "the GPG key was copied before going back" \
     equals 1 "$(grep -c "export-secret-keys" "$runs/stopped/calls")"
@@ -990,15 +995,15 @@ check stopped "the screen has that line too" shows "You stopped this with Ctrl-C
 check stopped "the state file does not say Failed" not state_file_has Failed
 check stopped "the screen does not say Failed" not shows Failed
 
-#@ ubuntu-container
+#@ proxmox-container
 # Two settings for forwarding, and two for the restart time. The key a ticks nothing here, as it does in other lists.
 reset_system
 use_proxmox
 test_case "ask: container, settings that exclude each other"
-answer_function all-on ubuntu-container.sh $' \e[B \e[B \e[B \e[B \e[B ||5|a\e[B \e[B |04:30' '
+answer_function all-on proxmox-container.sh $' \e[B \e[B \e[B \e[B \e[B ||5|a\e[B \e[B |04:30' '
     skip=" firewall fail2ban shell-profile" tailscale=0 docker=0 node=0 git=0
     key_file=given github= url= allow_root= allow_password= ssh_port= max_tries= block_forwarding= allow_x11=
-    no_reboot= reboot_at= reboot_after= timezone=Europe/London
+    system=ubuntu-24.04 no_reboot= reboot_at= reboot_after= timezone=Europe/London
     ask_settings
     echo "root: $allow_root, password: $allow_password, port: $ssh_port, tries: $max_tries"
     echo "blocked: $block_forwarding, X11: ${allow_x11:-<none>}"
@@ -1011,7 +1016,7 @@ check all-on "a fixed restart time wins over minutes after the update" shows "^r
 check all-on "the question for the time names the time zone" shows "as <hour>:<minute> in 'Europe/London' time \[03:45\]: "
 check all-on "a line says so for the restart" shows "INFO.*The restart has a fixed time"
 
-#@ ubuntu-container
+#@ proxmox-container
 reset_system
 use_proxmox
 touch "$test_folder/flag.usb-storage"
@@ -1031,34 +1036,34 @@ fake_disk_storages() {
 # That one storage for the template, or a template that is there already, gives no question is in the first two blocks of this file.
 test_case "ask: container, storage for the template"
 fake_disk_storages 62914560
-answer_script needs-download ubuntu-container.sh $'\e[B|||||n' $required_options --id 100 --hostname a --ubuntu 24.10 --disk 8 --cores 1 \
-    --memory 512 --swap 0 --bridge vmbr0 --vlan 1 --mac-address 02:00:00:00:00:10 --ip dhcp --privileged --start-on-boot \
+answer_script needs-download proxmox-container.sh $'\e[B|||||n' $required_options --id 100 --hostname a --system ubuntu-24.10 --disk 8 \
+    --cores 1 --memory 512 --swap 0 --bridge vmbr0 --vlan 1 --mac-address 02:00:00:00:00:10 --ip dhcp --privileged --start-on-boot \
     --passwordless-sudo --timezone Europe/London --skip harden-ssh --skip shell-profile --skip firewall --skip fail2ban --skip auto-updates
 check needs-download "exit code 1 after the answer no" has_exit_code 1
 check needs-download "each row shows the free space with its part of the total" \
     shows "^  > local (default)  dir   50 GB / 100 GB (50%)$"
 check needs-download "a template that needs a download goes to the chosen storage" \
-    shows "INFO.*Storage to download the Ubuntu template to: usb$"
+    shows "INFO.*Storage to download the template to: usb$"
 check needs-download "the summary has that storage" shows "^  Template  *usb:"
 check needs-download "the disk goes to the storage with the most free space" shows "^  > nas (default) "
 check needs-download "the other storages are in the table" shows "^    local  *dir  *40 GB / 100 GB (40%)$"
 check needs-download "the summary has the storage of the disk" shows "^  Disk  *nas, 8 GB$"
 
 fake_disk_storages 52428800
-run_function defaults ubuntu-container.sh '
+run_function defaults proxmox-container.sh '
     template_storages="local usb"
     available=$(pveam available --section system | awk "{ print \$2 }")
     found_in "$(templates_list)"
     downloaded=$found
-    echo "24.04 is on:" $(storages_with 24.04)
-    echo "used: $(pick_default "$(storages_with 24.04)" local)"
+    echo "24.04 is on:" $(storages_with ubuntu-24.04)
+    echo "used: $(pick_default "$(storages_with ubuntu-24.04)" local)"
     found_in "$(storages rootdir)"
     echo "disk: $(most_free "$found")"'
 check defaults "a template can be on both storages" shows "^24.04 is on: local usb$"
 check defaults "it is then used from local" shows "^used: local$"
 check defaults "local-lvm gets the disk when two storages have the same free space" shows "^disk: local-lvm$"
 
-#@ ubuntu-container
+#@ proxmox-container
 reset_system
 use_proxmox
 # The copy of the summary stops for a while at its last line, to check that all of it is on the screen before the question about it.
@@ -1068,7 +1073,7 @@ fake tee '
         printf "%s\n" "$line"
     done | "$STORE/tools/tee" "$@"'
 test_case "ask: container, only the confirm"
-answer_script all-given ubuntu-container.sh "||n" $required_options $container_options --add-febkosq8-public-ssh-keys \
+answer_script all-given proxmox-container.sh "||n" $required_options $container_options --add-febkosq8-public-ssh-keys \
     --passwordless-sudo --timezone Europe/London --skip shell-profile --skip firewall \
     --skip fail2ban --skip auto-updates --ssh-port 22 --ssh-max-login-tries 3 --ssh-block-forwarding --ssh-allow-root-login \
     --ssh-allow-password-login --docker --docker-without-sudo --node --node-version 24 --pnpm --pm2 --cloudflared \
@@ -1089,7 +1094,7 @@ for answer_line in "Container ID: '100', from --id" "Disk size in GB: '8', from 
     "X11 forwarding: 'no', from --ssh-block-forwarding" "Docker without sudo: 'yes', from --docker-without-sudo" \
     "Node.js version: '24', from --node-version" "Git email: 'a@b.c', from --git-email"; do
     check all-given "one line for the option that answered: $answer_line" \
-        shows_times 1 "\[ubuntu-container\] $answer_line\. Not asked\.$"
+        shows_times 1 "\[proxmox-container\] $answer_line\. Not asked\.$"
 done
-sed -n 's/.*\[ubuntu-container\] \([^:]*\):.* Not asked\.$/\1/p' "$runs/all-given/output" | sort | uniq -d > "$test_folder/repeated"
+sed -n 's/.*\[proxmox-container\] \([^:]*\):.* Not asked\.$/\1/p' "$runs/all-given/output" | sort | uniq -d > "$test_folder/repeated"
 check all-given "no question has two such lines" equals "" "$(cat "$test_folder/repeated")"

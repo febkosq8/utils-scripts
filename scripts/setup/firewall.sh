@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.9.0'
+version='1.10.0'
 title='Firewall setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on UFW. It blocks incoming traffic, except SSH and the ports you open, on the chosen network interfaces.'
@@ -450,6 +450,29 @@ check_turn_on() {
     [ "$answer" -eq 1 ] || stop_here
 }
 
+# Sets $needless to why Tailscale devices need no allow rule, or empties it when they do. $rule_user then says what needs the rule.
+# NetfilterMode is 2 when Tailscale's own firewall rules are on, 1 when they are there but not in use (nodivert), and 0 when they are off.
+forward_needless() {
+    needless='' rule_user=
+    case $tailscale_prefs in
+        *'"NetfilterMode":2'*) needless="Tailscale's own firewall rules are on, and let its traffic through." ;;
+        *'"NetfilterMode":'[01]*)
+            shared_ranges=$(printf '%s\n' "$tailscale_prefs" | sed -n 's/.*"AdvertiseRoutes":\[\([^]]*\)\].*/\1/p' | tr -d '"' | tr , '\n')
+            # An exit node shares these two.
+            shared_networks=$(printf '%s\n' "$shared_ranges" | grep -vx -e '0\.0\.0\.0/0' -e '::/0') || :
+            if [ -z "$shared_ranges" ]; then
+                needless="this device shares no network and is no exit node."
+            elif [ -z "$shared_networks" ]; then
+                rule_user="the exit node needs it"
+            elif [ "$shared_networks" = "$shared_ranges" ]; then
+                rule_user="sharing networks needs it"
+            else
+                rule_user="sharing networks and the exit node need it"
+            fi ;;
+        *) needless="the Tailscale settings cannot be read. To add the rule, use --firewall-forward-tailscale." ;;
+    esac
+}
+
 # Asks for all that no option gave, and then plans the rules, as the last questions are about those.
 questions() {
     if [ -z "$interfaces_given" ]; then
@@ -492,14 +515,21 @@ questions() {
         # Tailscale traffic can only be passed on when there is a main network.
         if [ "$has_tailscale" -eq 1 ] && [ "$forward_now$default_interface" != n ]; then
             [ "$forward_now" = n ] || forward_old=1
-            ask_yes "Let your Tailscale devices reach the main network through this device? Shared networks and an exit node work without it, unless you turned off Tailscale's own firewall rules" "$forward_now"
-            [ -z "$back" ] || return 0
-            forward=$answer
+            forward_needless
+            if [ -n "$needless" ]; then
+                log "Not asked about an allow rule for Tailscale devices: $needless"
+                # A rule that is there stays.
+                forward=${forward_old:-0}
+            else
+                ask_yes "Add an allow rule to let Tailscale devices through the firewall? Tailscale's own rules are off, so $rule_user" "$forward_now"
+                [ -z "$back" ] || return 0
+                forward=$answer
+            fi
         else
             debug "Not asked about Tailscale devices and the main network, as that needs both Tailscale and a default route."
         fi
     else
-        from_flag "Let Tailscale devices reach the main network" --firewall-forward-tailscale yes
+        from_flag "Allow rule that lets Tailscale devices through the firewall" --firewall-forward-tailscale yes
     fi
     debug "Interfaces: $(quoted "${interfaces# }"). Open ports: ${open_ports:-$none_text}. Forward Tailscale: $forward."
 
@@ -648,6 +678,11 @@ $(printf 'tailscale0\tNot connected\t-')"
             *':some '*) log "Your own rule lets only some addresses in over SSH. A ticked interface lets everyone on it try." ;;
         esac
         suggest_interfaces
+    fi
+    tailscale_prefs=
+    if [ "$has_tailscale" -eq 1 ] && [ -z "$forward" ]; then
+        show_read tailscale debug prefs
+        tailscale_prefs=$(tailscale debug prefs 2>/dev/null | tr -d ' \t\n') || tailscale_prefs=
     fi
     back_run questions 'interfaces open_ports forward'
 
