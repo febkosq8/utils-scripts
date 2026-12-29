@@ -180,6 +180,25 @@ use_system() {
     fake "$2" "echo \"$2 \$*\" >> \"\$TEST_FOLDER/calls\""
 }
 
+# Usage: fake_installed COMMAND PACKAGE... These packages are installed, and COMMAND is there until the package manager removes something.
+# Call it after use_system for another system than Ubuntu.
+fake_installed() {
+    local command_name=$1 manager_name
+    shift
+    printf '%s\n' "$@" > "$test_folder/flag.packages"
+    [ "$command_path" = "$test_folder/bin:$STORE/tools" ] || own_fakes
+    fake "$command_name" "echo \"$command_name \$*\" >> \"\$TEST_FOLDER/calls\""
+    fake dpkg-query 'grep -qxF -e "${@: -1}" "$TEST_FOLDER/flag.packages" && echo "ii "'
+    fake rpm 'grep -qxF -e "$2" "$TEST_FOLDER/flag.packages"'
+    for manager_name in apt-get dnf pacman; do
+        [ -f "$test_folder/bin/$manager_name" ] || continue
+        fake "$manager_name" "
+            [ \"\$1\" != -Q ] || exec grep -qxF -e \"\$2\" \"\$TEST_FOLDER/flag.packages\"
+            echo \"$manager_name \$*\" >> \"\$TEST_FOLDER/calls\"
+            rm -f \"\$TEST_FOLDER/bin/$command_name\""
+    done
+}
+
 # Writes to root-writes what root does itself, without runuser, to a file in the home folder of me or new. install also goes to calls.
 watch_root() {
     rm -f "$test_folder/root-writes"

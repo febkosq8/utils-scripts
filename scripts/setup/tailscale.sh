@@ -1,15 +1,15 @@
 #!/bin/sh
 # Installs Tailscale, signs in and turns on automatic updates. It can also share networks or act as an exit node.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/tailscale.sh | sudo sh -s -- [--tailscale-routes <networkRange>,<networkRange>] [--tailscale-exit-node] [--tailscale-accept-routes] [--tailscale-sign-in-later] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/tailscale.sh | sudo sh -s -- [--tailscale-routes <networkRange>,<networkRange>] [--tailscale-exit-node] [--tailscale-accept-routes] [--tailscale-sign-in-later] [--uninstall] [--delete-data] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.9.0'
+version='1.10.0'
 title='Tailscale setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Tailscale, signs in and turns on automatic updates. It can also share networks or act as an exit node.'
-usage='tailscale.sh [--tailscale-routes <networkRange>,<networkRange>] [--tailscale-exit-node] [--tailscale-accept-routes] [--tailscale-sign-in-later] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
+usage='tailscale.sh [--tailscale-routes <networkRange>,<networkRange>] [--tailscale-exit-node] [--tailscale-accept-routes] [--tailscale-sign-in-later] [--uninstall] [--delete-data] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 # The name in the log lines and of the state file.
 state_script='tailscale'
@@ -99,6 +99,12 @@ apply() {
     fi
 }
 
+# Prints the ports of SSH. sshd needs its folder for that, and with a start on demand it is missing until the first login.
+ssh_ports_now() {
+    mkdir -p /run/sshd
+    sshd -T 2>/dev/null | awk 'tolower($1) == "port" { print $2 }'
+}
+
 # Succeeds when UFW is on and no rule lets SSH in over tailscale0. As in UFW, a rule that closes SSH everywhere ends the search.
 ssh_is_closed() {
     show_read ufw status
@@ -106,7 +112,7 @@ ssh_is_closed() {
         *'Status: active'*) ;;
         *) debug "UFW is not on, so it does not stop SSH over Tailscale."; return 1 ;;
     esac
-    ssh_ports=$(sshd -T 2>/dev/null | awk 'tolower($1) == "port" { print $2 }')
+    ssh_ports=$(ssh_ports_now)
     show_read ufw show added
     # The ports are numbers, one on each line, so splitting them is safe.
     # shellcheck disable=SC2086
@@ -115,6 +121,52 @@ ssh_is_closed() {
         $1 == "allow in on tailscale0" || ($3 == "tailscale0" && $4 != "-") || ($3 == "-" && $4 == "all") { print $2; exit }')
     debug "UFW is on. Rule that lets SSH in over Tailscale: $(quoted "$ssh_rule")."
     [ -z "$ssh_rule" ]
+}
+
+# Succeeds when UFW is on and lets SSH in over Tailscale at most: over tailscale0, or from the addresses of Tailscale. Tailscale can let it
+# in even without a rule, as its own rules come before those of UFW. Without it, nobody could log in over SSH then.
+ssh_only_over_tailscale() {
+    show_read ufw status
+    case $(LC_ALL=C ufw status 2>/dev/null) in *'Status: active'*) ;; *) return 1 ;; esac
+    command -v sshd >/dev/null 2>&1 || return 1
+    ssh_ports=$(ssh_ports_now)
+    [ -n "$ssh_ports" ] || fail "Could not read the SSH port, so it is not sure that you can still log in without Tailscale. Nothing was removed."
+    show_read ufw show added
+    # The ports are numbers, one on each line, so splitting them is safe.
+    # shellcheck disable=SC2086
+    LC_ALL=C ufw show added | ufw_rows $ssh_ports | awk -F '\t' '
+        $4 == "closed" { exit }
+        $3 == "tailscale0" || $2 ~ / from (100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|fd7a:115c:a1e0:)/ { next }
+        $4 != "-" { elsewhere = 1 }
+        END { exit elsewhere }'
+}
+
+# Removes Tailscale, its package source and our forwarding file. When the sign-in stays, a later install is the same device again.
+uninstall() {
+    ! ssh_only_over_tailscale ||
+        fail "The firewall lets SSH in over Tailscale only, or not at all, so you could not log in anymore. Run firewall.sh first and allow SSH on another interface. Nothing was removed."
+    if [ -n "$delete_data" ]; then
+        from_flag "Keep the sign-in of Tailscale" --delete-data no
+    elif [ -n "${FEBKOSQ8_SETUP_STEPS:-}" ]; then
+        # setup-machine.sh has asked it already, and gives the option after a no.
+        delete_data=0
+    else
+        ask_delete_data tailscale "$HOME"
+    fi
+    stop_service tailscaled.service
+    remove_packages tailscale tailscale-archive-keyring
+    check_gone tailscale Tailscale
+    run rm -f /etc/apt/sources.list.d/tailscale.list /usr/share/keyrings/tailscale-archive-keyring.gpg /etc/yum.repos.d/tailscale.repo
+    if is_managed /etc/sysctl.d/99-tailscale.conf; then
+        run rm -f /etc/sysctl.d/99-tailscale.conf
+        log "Network forwarding stays on until the next restart, as another program such as Docker can need it."
+    fi
+    if [ "$delete_data" -eq 1 ]; then
+        delete_data_folder /var/lib/tailscale
+    elif [ -d /var/lib/tailscale ]; then
+        log "The sign-in is still in '/var/lib/tailscale'. A new Tailscale finds it there."
+    fi
+    warn "This device is still in your Tailscale account. To remove it there too, open: https://login.tailscale.com/admin/machines"
 }
 
 # Asks for all that no option gave, with $rows. The networks go into $networks.
@@ -143,6 +195,8 @@ main() {
     load_shared common.sh questions.sh
     state_start "$@"
     defaults=0
+    uninstall=0
+    delete_data=
     later=0
     later_settings=
     routes=
@@ -154,6 +208,8 @@ main() {
             --tailscale-exit-node) exit_node=1; shift ;;
             --tailscale-accept-routes) accept_routes=1; shift ;;
             --tailscale-sign-in-later) later=1; shift ;;
+            --uninstall) uninstall=1; shift ;;
+            --delete-data) delete_data=1; shift ;;
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
@@ -161,9 +217,11 @@ main() {
             *) fail "Unknown option: '$1'. Usage: $usage" ;;
         esac
     done
+    [ -z "$delete_data" ] || [ "$uninstall" -eq 1 ] || fail "--delete-data needs --uninstall."
 
     machine_start
     machine_root
+    [ "$uninstall" -eq 0 ] || { machine_end; uninstall; return 0; }
     machine_check "can Tailscale make its network device"
     if ! systemd-detect-virt --container --quiet; then
         machine_passed "this is not a container, so it needs no /dev/net/tun from a host."

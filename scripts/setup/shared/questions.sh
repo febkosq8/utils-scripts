@@ -2,7 +2,7 @@
 # Questions, lists to choose from, the status line, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.15.3
+# Version: 1.16.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
@@ -1469,6 +1469,43 @@ find_desktops() {
         fi
         ! command -v "$(desktop_session "$desktop_name")" >/dev/null 2>&1 || desktops_found="$desktops_found${desktops_found:+$back_nl}$desktop_name"
     done
+}
+
+# Usage: data_folders STEP HOME. Prints the folders with data that the program of STEP leaves here, one per line. HOME is the home folder of
+# the user who has the program.
+data_folders() {
+    data_home=$2
+    case $1 in
+        docker) set -- /var/lib/docker ;;
+        tailscale) set -- /var/lib/tailscale ;;
+        cloudflared)
+            set -- /etc/cloudflared "$(home_of root)/.cloudflared"
+            [ -z "${SUDO_USER:-}" ] || [ "$SUDO_USER" = root ] || set -- "$@" "$(home_of "$SUDO_USER")/.cloudflared" ;;
+        node) set -- "$data_home/.local/share/pnpm" ;;
+        vscode-tunnel) set -- "$data_home/.vscode/cli" ;;
+        *) return 0 ;;
+    esac
+    for data_folder in "$@"; do
+        [ ! -e "$data_folder" ] || printf '%s\n' "$data_folder"
+    done
+}
+
+# Usage: ask_delete_data STEP HOME. Asks if the data of the program of STEP stays when that is uninstalled, and sets $delete_data to 1 when it
+# must go, or to 0. Without data here there is no question.
+ask_delete_data() {
+    delete_data=0
+    data_here=$(data_folders "$1" "$2" | paste -sd ' ' -)
+    debug "Data of '$1' on this machine: $(quoted "$data_here")."
+    [ -n "$data_here" ] || return 0
+    case $1 in
+        docker) data_text="the images, containers and volumes of Docker and its containerd? A no deletes them for good, and a volume can hold a database" ;;
+        tailscale) data_text="the sign-in of Tailscale on this device? A no deletes it, and a later install must sign in again" ;;
+        cloudflared) data_text="the sign-in and the tunnel settings of cloudflared? A no deletes them for good" ;;
+        node) data_text="the packages of pnpm in '$data_here'? A no deletes them, and pnpm too if it is in there" ;;
+        vscode-tunnel) data_text="the settings of VS Code Tunnel in '$data_here'? A no deletes them" ;;
+    esac
+    ask_yes "Keep $data_text" y
+    delete_data=$((1 - answer))
 }
 
 # Lists the network interfaces and their addresses, without the ones of containers and virtual machines.

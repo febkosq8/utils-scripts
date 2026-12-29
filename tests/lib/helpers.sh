@@ -38,9 +38,9 @@ edit_in_place() {
     if [ "$is_bsd" = 1 ]; then "$real_sed" -i '' "$@"; else "$real_sed" -i "$@"; fi
 }
 
-# Usage: make_older FILE COPY. Gives FILE an old time of the last sync, and saves it as COPY, for only_time_moved.
+# Usage: make_older FILE COPY. Gives FILE an old version and an old time of the last sync, and saves it as COPY, for only_time_moved.
 make_older() {
-    edit_in_place 's/ Last sync: .*/ Last sync: 01-Jan-2026 00:00:00 UTC/' "$1"
+    edit_in_place -e 's/\( Managed by fus: .* @ v\).*/\10.0.1/' -e 's/ Last sync: .*/ Last sync: 01-Jan-2026 00:00:00 UTC/' "$1"
     cp "$1" "$2"
 }
 

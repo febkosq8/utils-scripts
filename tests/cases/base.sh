@@ -142,11 +142,13 @@ check_container_options() {
             case $option in
                 --add-user-public-ssh-keys) ;;  # A new container has no user with keys.
                 --node-skip-global-packages) ;;  # A new container has no global packages.
-                --git-gpg-signing-key) ;;  # A new container has no GPG key. --git-add-private-gpg-key brings one.
+                --git-gpg-signing-key|--git-delete-gpg-key) ;;  # A new container has no GPG key. --git-add-private-gpg-key brings one.
                 --ssh-reset-config) ;;  # A new container has the default SSH settings file.
                 --full-name) ;;  # It takes the Git name.
                 --only-public-ssh-keys) ;;  # The list of keys to tick does it.
                 --default-zsh) ;;  # --zsh does it.
+                --bash-clear-old-settings|--zsh-clear-old-settings) ;;  # A new container has no settings of your own.
+                --uninstall|--delete-data) ;;  # A new container has nothing to uninstall.
                 --tailscale-sign-in-later) ;;  # The to-do script does the sign-in.
                 --vscode-tunnel-sign-in-later) ;;  # The to-do script does the sign-in.
                 *) missing_options="$missing_options $option" ;;
@@ -188,10 +190,11 @@ febkosq8_source=https://github.com/febkosq8/utils-scripts/releases/latest/downlo
 github_source=https://github.com/octocat.keys
 web_source=https://keys.example/k
 
-# Usage: key_block SOURCE LINE [SOURCE LINE]... The block of these scripts in authorized_keys, with these keys in it.
+# Usage: key_block SOURCE LINE [SOURCE LINE]... The block of these scripts in authorized_keys, with these keys in it. For a block of
+# add-keys.sh, put keys_writer=add-keys.sh in front.
 key_block() {
     echo "# fus: SSH keys - start"
-    echo "# Managed by fus: https://github.com/febkosq8/utils-scripts"
+    echo "# Managed by fus: https://github.com/febkosq8/utils-scripts @ v$(version_of "${keys_writer:-create-user.sh}")"
     echo "# Manual changes between the start and end line will be lost at the next sync run."
     echo "# Last sync: $script_time"
     while [ $# -gt 0 ]; do
@@ -1009,10 +1012,11 @@ check first "your own line below the block stays" file_has "$bashrc" "^mine2$"
 check first "the old text of the block is gone" not file_has "$bashrc" "^old$"
 check first "the block has our marks, once" has_marks "$bashrc" ".bashrc settings"
 check first "the marks of an earlier version are gone" not file_has "$bashrc" "<--Febkosq8"
+check first "the version of the script is behind the link" file_has "$bashrc" "/utils-scripts @ v$(version_of shell-profile.sh)$"
 make_older "$bashrc" "$test_folder/bashrc-before"
 run_script again shell-profile.sh
 check again "a second run: exit code 0" has_exit_code 0
-check again "a second run changes only the time of the last sync" only_time_moved "$bashrc" "$test_folder/bashrc-before"
+check again "a second run changes only the version and the time of the last sync" only_time_moved "$bashrc" "$test_folder/bashrc-before"
 check again "a second run saves no copy" not shows " saved as "
 
 reset_system
@@ -1684,6 +1688,100 @@ check again "a rerun: it says that zsh is the default shell" shows "zsh is your 
 check again "a rerun: the default shell is not changed again" not called_like "usermod -s"
 
 #@ shell-profile
+reset_system
+give_plugin_packages zsh-autosuggestions zsh-syntax-highlighting
+zshrc="$test_folder/root/home/me/.zshrc"
+printf '%s\n' '# my own settings' 'alias mine=ls' '. "$NVM_DIR/nvm.sh"' > "$zshrc"
+cp "$zshrc" "$test_folder/zshrc-before"
+
+test_case "shell profile: your own lines in .zshrc stay by default"
+run_script no-questions shell-profile.sh --zsh --defaults
+check no-questions "--defaults keeps them" file_has "$zshrc" "^alias mine=ls$"
+cp "$test_folder/zshrc-before" "$zshrc"
+# Enter keeps them, and the second one is for the default shell.
+answer_script kept shell-profile.sh '|' --zsh
+check kept "exit code 0" has_exit_code 0
+check kept "the question has the count, without comments" shows "Keep your own '2' lines in .*(Y/n): "
+check kept "they are still there" file_has "$zshrc" "^alias mine=ls$"
+answer_script not-again shell-profile.sh '' --zsh
+check not-again "with our block there, it does not ask again" not shows "Keep your own"
+
+test_case "shell profile: a no clears .zshrc and saves a copy"
+rm "$zshrc".*.bak
+cp "$test_folder/zshrc-before" "$zshrc"
+answer_script cleared shell-profile.sh 'n|' --zsh
+check cleared "exit code 0" has_exit_code 0
+check cleared "your lines are gone" not file_has "$zshrc" "alias mine\|my own settings"
+check cleared "our settings are there" has_marks "$zshrc" ".zshrc settings"
+check cleared "nvm still loads, from the node block" has_marks "$zshrc" "node settings"
+check cleared "the copy is the old file" cmp "$test_folder/zshrc-before" "$zshrc".*_UTC.bak
+
+default_bashrc="$test_folder/root/etc/skel/.bashrc"
+mkdir -p "${default_bashrc%/*}"
+printf '%s\n' '# from the system' 'alias system=ls' > "$default_bashrc"
+
+test_case "shell profile: the default .bashrc of the system is not your own"
+rm "$zshrc"
+cp "$default_bashrc" "$bashrc"
+# The answers are for zsh and nothing else.
+answer_script only-default shell-profile.sh 'n'
+check only-default "exit code 0" has_exit_code 0
+check only-default "there is no question about it" not shows "Keep your own"
+
+test_case "shell profile: your own lines in .bashrc stay after an Enter, and go after a no"
+cp "$default_bashrc" "$test_folder/bashrc-before"
+printf '%s\n' 'alias mine=ls' '. "$NVM_DIR/nvm.sh"' >> "$test_folder/bashrc-before"
+cp "$test_folder/bashrc-before" "$bashrc"
+answer_script bash-kept shell-profile.sh '|n'
+check bash-kept "exit code 0" has_exit_code 0
+check bash-kept "the question counts only your own lines" shows "Keep your own '2' lines in '.*\.bashrc'.*(Y/n): "
+check bash-kept "they are still there" file_has "$bashrc" "^alias mine=ls$"
+cp "$test_folder/bashrc-before" "$bashrc"
+answer_script bash-cleared shell-profile.sh 'n|n'
+check bash-cleared "exit code 0" has_exit_code 0
+check bash-cleared "your lines are gone" not file_has "$bashrc" "alias mine"
+check bash-cleared "the lines of the system are there" file_has "$bashrc" "^alias system=ls$"
+check bash-cleared "our settings are there" has_marks "$bashrc" ".bashrc settings"
+check bash-cleared "nvm still loads, from the node block" has_marks "$bashrc" "node settings"
+check bash-cleared "the copy is the old file" cmp "$test_folder/bashrc-before" "$bashrc".*_UTC.bak
+rm "$bashrc".*_UTC.bak
+cp "$test_folder/bashrc-before" "$bashrc"
+run_script bash-option shell-profile.sh --defaults --bash-clear-old-settings
+check bash-option "the option clears it too" not file_has "$bashrc" "alias mine"
+
+#@ shell-profile
+reset_system
+give_plugin_packages zsh-autosuggestions zsh-syntax-highlighting
+zshrc="$test_folder/root/home/me/.zshrc"
+echo '. "$NVM_DIR/nvm.sh"' > "$zshrc"
+run_script before shell-profile.sh --zsh --defaults --zsh-clear-old-settings
+test_case "shell profile: a no to zsh can take our settings out of .zshrc"
+plugins_folder="$test_folder/root/home/me/.local/share/febkosq8-utils-scripts/zsh-plugins"
+mkdir -p "$plugins_folder"
+cp "$zshrc" "$test_folder/zshrc-before"
+answer_script zsh-stays shell-profile.sh 'n|'
+check zsh-stays "Enter leaves them" cmp "$test_folder/zshrc-before" "$zshrc"
+answer_script zsh-goes shell-profile.sh 'n|y'
+check zsh-goes "exit code 0" has_exit_code 0
+check zsh-goes "the default is no" shows "Take our settings out of '.*\.zshrc'? (y/N): "
+check zsh-goes "our settings are gone" not file_has "$zshrc" ".zshrc settings"
+check zsh-goes "the node block stays" has_marks "$zshrc" "node settings"
+check zsh-goes "the plugins from GitHub are gone" not test -e "$plugins_folder"
+cp "$test_folder/zshrc-before" "$zshrc"
+
+test_case "shell profile --uninstall"
+echo 'alias later=ls' >> "$zshrc"
+echo mine > "$bashrc"
+run_script installed shell-profile.sh --defaults
+run_script removed shell-profile.sh --uninstall
+check installed "our settings were in .bashrc" shows "Updated '.*\.bashrc'"
+check removed "exit code 0" has_exit_code 0
+check removed ".bashrc has only your own line" equals mine "$(cat "$bashrc")"
+check removed ".zshrc has no settings of ours" not file_has "$zshrc" ".zshrc settings"
+check removed "the node block is not part of it" has_marks "$zshrc" "node settings"
+check removed "your own line in .zshrc stays" file_has "$zshrc" "^alias later=ls$"
+
+#@ shell-profile
 # A block made by hand, with lines that ours does not have.
 reset_system
 give_plugin_packages zsh-autosuggestions zsh-syntax-highlighting
@@ -2040,10 +2138,11 @@ expected_keys="$public_key
 $(key_block "$febkosq8_source" "$(listed_key 1)" "$febkosq8_source" "$(listed_key 2)" \
     "$github_source" "$(listed_key 3)" "User ubuntu" "$(listed_key 4)")"
 
-# Usage: check_same_file RUN.
+# Usage: check_same_file RUN. Each script writes its own version.
 check_same_file() {
     check "$1" "exit code 0" has_exit_code 0
-    check "$1" "the file is as expected" equals "$expected_keys" "$(cat "$authorized_keys")"
+    check "$1" "the file is as expected" \
+        equals "$(without_version <(echo "$expected_keys"))" "$(without_version "$authorized_keys")"
 }
 
 test_case "create-user, then add-keys, twice: the same file"
@@ -2110,7 +2209,8 @@ cp "$test_folder/old-file" "$authorized_keys"
 run_script add-keys add-keys.sh
 check add-keys "exit code 0" has_exit_code 0
 check add-keys "each key once with its source, and your own lines outside" \
-    equals "$(expected_file "$web_source" "$(plain_key key-3)" "$web_source" "$(plain_key key-4)")" "$(cat "$authorized_keys")"
+    equals "$(keys_writer=add-keys.sh expected_file "$web_source" "$(plain_key key-3)" "$web_source" "$(plain_key key-4)")" \
+    "$(cat "$authorized_keys")"
 
 test_case "the blocks of older versions become one: create-user"
 listed_key 4 > "$test_folder/root/home/ubuntu/.ssh/authorized_keys"
@@ -2209,7 +2309,8 @@ check limit-create-user "create-user.sh: exit code 0" has_exit_code 0
 check none "create-user.sh: the key file is unchanged" cmp "$test_folder/keys-before" "$authorized_keys"
 run_script limit-add-keys add-keys.sh
 check limit-add-keys "add-keys.sh: exit code 0" has_exit_code 0
-check none "add-keys.sh: the key file is unchanged" cmp "$test_folder/keys-before" "$authorized_keys"
+check none "add-keys.sh: only the version in the key file is new" \
+    equals "$(without_version "$test_folder/keys-before")" "$(without_version "$authorized_keys")"
 
 reset_system
 test_case "a copied line with other limits is left out"
@@ -2231,7 +2332,8 @@ printf '%s\r\n' "# <-- BEGIN 1 keys from x -->" "$(plain_key key-1)" "# <-- END 
 list_keys keys 1
 run_script windows-block add-keys.sh
 check windows-block "exit code 0" has_exit_code 0
-check windows-block "one new block" equals "$(key_block "$febkosq8_source" "$(listed_key 1)")" "$(cat "$authorized_keys")"
+check windows-block "one new block" \
+    equals "$(keys_writer=add-keys.sh key_block "$febkosq8_source" "$(listed_key 1)")" "$(cat "$authorized_keys")"
 
 #@ create-user
 # This key can log in as root here.

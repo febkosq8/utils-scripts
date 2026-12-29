@@ -22,6 +22,7 @@
         "It works on apt, dnf and pacman systems. On a new machine most steps start without a tick, so tick the ones you want.",
         "If you are connected over SSH, run it in tmux or on the console.",
         "A step that fails does not stop the others.",
+        "If you untick a step that is set up, it asks if it must be uninstalled, and then if its data stays. Without a yes it stays.",
         "The step remote-desktop needs a desktop that xRDP can open: xfce, kde, or GNOME up to version 48.",
         "It does not run on a Proxmox host. Run it inside each container or VM."
       ],
@@ -54,6 +55,50 @@
             "auto-updates"
           ],
           "warning": "harden-ssh turns root login and password login off, unless you say yes to them."
+        },
+        {
+          "flag": "--uninstall",
+          "type": "choice",
+          "valueName": "<stepName>",
+          "group": "Setup",
+          "description": "Uninstalls what this step set up, without the table. Repeat it for more. It runs after the steps of --steps.",
+          "default": "none. In the table, each step that you untick is asked about",
+          "repeatable": true,
+          "choices": [
+            "latest-git",
+            "tailscale",
+            "fail2ban",
+            "shell-profile",
+            "node",
+            "docker",
+            "cloudflared",
+            "login-messages",
+            "vscode-tunnel",
+            "remote-desktop",
+            "quiet-messages",
+            "auto-updates"
+          ],
+          "warning": "Programs that use it stop, such as all containers with docker. node also deletes your global npm packages. Without auto-updates, security updates can stop installing by themselves."
+        },
+        {
+          "flag": "--delete-data",
+          "type": "choice",
+          "valueName": "<stepName>",
+          "group": "Setup",
+          "description": "Also deletes the data of this step, such as the volumes of docker or the sign-in of tailscale. It must be in --uninstall too. Repeat it for more.",
+          "default": "none. The data stays, or the script asks",
+          "repeatable": true,
+          "choices": [
+            "tailscale",
+            "node",
+            "docker",
+            "cloudflared",
+            "vscode-tunnel"
+          ],
+          "requires": [
+            "--uninstall"
+          ],
+          "warning": "This cannot be undone. A volume can hold a database."
         },
         {
           "flag": "--user",
@@ -437,6 +482,13 @@
       ],
       "options": [
         {
+          "flag": "--uninstall",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Removes the package source of the newest Git instead. Git itself stays, in the version it has.",
+          "default": false
+        },
+        {
           "flag": "--verbose",
           "type": "boolean",
           "group": "Run",
@@ -567,6 +619,15 @@
           ]
         },
         {
+          "flag": "--git-delete-gpg-key",
+          "type": "string",
+          "valueName": "<gpgKeyId>",
+          "group": "Setup",
+          "description": "Deletes this GPG key, also its private part, from your keyring. If Git signs with it, signing stops.",
+          "default": "none",
+          "warning": "Without a copy, the key is gone for good."
+        },
+        {
           "flag": "--git-use-github-ssh",
           "type": "boolean",
           "group": "Setup",
@@ -674,6 +735,25 @@
           "group": "Run",
           "description": "Does not wait for the sign-in. Shows the command that signs in later and then applies your settings.",
           "default": false
+        },
+        {
+          "flag": "--uninstall",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Removes Tailscale instead. The sign-in stays on this machine, unless you say no when the script asks. It stops when the firewall allows SSH over Tailscale only.",
+          "default": false,
+          "warning": "If you are connected over Tailscale, this ends your connection."
+        },
+        {
+          "flag": "--delete-data",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also deletes the sign-in of Tailscale on this machine.",
+          "default": false,
+          "requires": [
+            "--uninstall"
+          ],
+          "warning": "A later install must sign in again."
         },
         {
           "flag": "--defaults",
@@ -1036,6 +1116,14 @@
           ]
         },
         {
+          "flag": "--uninstall",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Removes Fail2Ban and the settings of this script instead. Your own settings files stay.",
+          "default": false,
+          "warning": "Failed logins are then not banned anymore."
+        },
+        {
           "flag": "--defaults",
           "type": "boolean",
           "group": "Run",
@@ -1110,6 +1198,30 @@
           ]
         },
         {
+          "flag": "--bash-clear-old-settings",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "Clears your own lines in ~/.bashrc. The old file is first saved next to it. Without this option they stay, or the script asks the first time.",
+          "default": false
+        },
+        {
+          "flag": "--zsh-clear-old-settings",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "Clears your own lines in ~/.zshrc. The old file is first saved next to it. Without this option they stay, or the script asks the first time.",
+          "default": false,
+          "requires": [
+            "--zsh"
+          ]
+        },
+        {
+          "flag": "--uninstall",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Takes the settings of this script out of ~/.bashrc and ~/.zshrc instead. Your own lines, zsh and your default shell stay.",
+          "default": false
+        },
+        {
           "flag": "--defaults",
           "type": "boolean",
           "group": "Run",
@@ -1166,9 +1278,28 @@
           "type": "string",
           "valueName": "<userName>",
           "group": "Setup",
-          "description": "Lets this user run Docker without sudo.",
+          "description": "Lets this user run Docker without sudo. It never takes that from another user.",
           "default": "none",
           "warning": "This gives them the same power as root."
+        },
+        {
+          "flag": "--uninstall",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Removes Docker instead. Images, containers and volumes stay, unless you say no when the script asks.",
+          "default": false,
+          "warning": "All containers stop."
+        },
+        {
+          "flag": "--delete-data",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also deletes the images, containers and volumes of Docker and its containerd.",
+          "default": false,
+          "requires": [
+            "--uninstall"
+          ],
+          "warning": "This cannot be undone. A volume can hold a database."
         },
         {
           "flag": "--defaults",
@@ -1226,7 +1357,8 @@
         "Run it after Shell Profile if you use zsh.",
         "If Node.js needs the system package libatomic and it is missing, the script installs it with sudo.",
         "If Node.js is here from another source, such as apt, the script names it and asks before it installs a second one. With --defaults it only warns. pnpm from its own installer stays as it is.",
-        "On an update, your global npm packages come along in their newest versions. Only those whose files match the npm registry do. Linked packages and those from git or a file are named, so you can add them again yourself."
+        "On an update, your global npm packages come along in their newest versions. Only those whose files match the npm registry do. Linked packages and those from git or a file are named, so you can add them again yourself.",
+        "If pnpm came from npm, or PM2 starts at boot, the script asks if it must be updated. After a no, it asks if it must be uninstalled."
       ],
       "options": [
         {
@@ -1264,6 +1396,25 @@
           "group": "Setup",
           "description": "Also installs PM2 and starts it at boot. Run pm2 save after you start your apps.",
           "default": false
+        },
+        {
+          "flag": "--uninstall",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Removes nvm instead, with all its Node.js versions, PM2, and their lines in ~/.bashrc and ~/.zshrc. A Node.js from another source stays.",
+          "default": false,
+          "warning": "This deletes your global npm packages and stops the apps in PM2."
+        },
+        {
+          "flag": "--delete-data",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also deletes ~/.local/share/pnpm, with the packages of pnpm, and pnpm too if it is in there.",
+          "default": false,
+          "requires": [
+            "--uninstall"
+          ],
+          "warning": "This cannot be undone."
         },
         {
           "flag": "--defaults",
@@ -1315,10 +1466,33 @@
       "runAs": "root",
       "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/cloudflared.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/cloudflared.sh | sudo sh -s -- {args}",
-      "notes": [
-        "This script takes no options."
-      ],
       "options": [
+        {
+          "flag": "--uninstall",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Removes cloudflared instead. The files in ~/.cloudflared and /etc/cloudflared stay, unless you say no when the script asks. A tunnel with a token needs that token again.",
+          "default": false,
+          "warning": "The tunnels of this machine stop."
+        },
+        {
+          "flag": "--delete-data",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also deletes the sign-in and the tunnel settings of cloudflared.",
+          "default": false,
+          "requires": [
+            "--uninstall"
+          ],
+          "warning": "This cannot be undone."
+        },
+        {
+          "flag": "--defaults",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Skips the question of --uninstall, so the data stays unless you add --delete-data.",
+          "default": false
+        },
         {
           "flag": "--verbose",
           "type": "boolean",
@@ -1362,10 +1536,14 @@
       "runAs": "root",
       "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/login-messages.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/login-messages.sh | sudo sh -s -- {args}",
-      "notes": [
-        "This script takes no options."
-      ],
       "options": [
+        {
+          "flag": "--uninstall",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Removes the banner and the login summary instead. A copy of the banner and an /etc/ssh/sshrc of your own stay.",
+          "default": false
+        },
         {
           "flag": "--verbose",
           "type": "boolean",
@@ -1422,6 +1600,32 @@
           "type": "boolean",
           "group": "Run",
           "description": "Only installs the program. Shows the commands that sign in and start the tunnel later.",
+          "default": false
+        },
+        {
+          "flag": "--uninstall",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Removes the tunnel instead: its service, its sign-in and the program.",
+          "default": false,
+          "warning": "If you are connected through the tunnel, this ends your connection."
+        },
+        {
+          "flag": "--delete-data",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Also deletes the settings of the tunnel in ~/.vscode/cli.",
+          "default": false,
+          "requires": [
+            "--uninstall"
+          ],
+          "warning": "This cannot be undone."
+        },
+        {
+          "flag": "--defaults",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Skips the questions. Without --uninstall it only installs the program, and shows the commands for the sign-in.",
           "default": false
         },
         {
@@ -1482,7 +1686,9 @@
           "valueName": "<userName>",
           "group": "Setup",
           "description": "The user who opens the desktop.",
-          "required": true
+          "requiredWithout": [
+            "--uninstall"
+          ]
         },
         {
           "flag": "--remote-desktop-session",
@@ -1490,7 +1696,9 @@
           "valueName": "<desktopName>",
           "group": "Setup",
           "description": "xfce, gnome or kde.",
-          "required": true,
+          "requiredWithout": [
+            "--uninstall"
+          ],
           "choices": [
             "xfce",
             "gnome",
@@ -1503,9 +1711,19 @@
           "valueName": "<interfaceName>",
           "group": "Setup",
           "description": "The only network interface that may connect. tailscale0 is the safest choice.",
-          "required": true,
+          "requiredWithout": [
+            "--uninstall"
+          ],
           "example": "tailscale0",
           "warning": "Everyone on that network sees the login screen."
+        },
+        {
+          "flag": "--uninstall",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Removes xRDP, its firewall rule and the .xsession files of this script instead. The desktop itself stays.",
+          "default": false,
+          "warning": "Open remote sessions end."
         },
         {
           "flag": "--defaults",
@@ -1562,6 +1780,13 @@
         "Only Ubuntu shows package news. The other systems have none to hide."
       ],
       "options": [
+        {
+          "flag": "--uninstall",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Shows the welcome text and the package news again instead.",
+          "default": false
+        },
         {
           "flag": "--verbose",
           "type": "boolean",
@@ -1668,6 +1893,14 @@
             "--auto-updates-reboot-at",
             "--auto-updates-reboot-after"
           ]
+        },
+        {
+          "flag": "--uninstall",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Removes the settings and update times of this script instead. The package that installs the updates stays.",
+          "default": false,
+          "warning": "Security updates then do not install by themselves anymore, unless the system has its own settings for that."
         },
         {
           "flag": "--defaults",

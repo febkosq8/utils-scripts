@@ -1,15 +1,17 @@
 #!/bin/sh
 # Installs the newest Git from a source that the system trusts, such as the Git team's own one for Ubuntu.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/latest-git.sh | sudo sh -s -- [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/latest-git.sh | sudo sh -s -- [--uninstall] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.0'
+version='1.7.0'
 title='Latest Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs the newest Git from a source that the system trusts, such as the Git team'\''s own one for Ubuntu.'
-usage='latest-git.sh [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
+usage='latest-git.sh [--uninstall] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
+
+backports_file=/etc/apt/sources.list.d/debian-backports.sources
 
 # The name in the log lines and of the state file.
 state_script='latest-git'
@@ -83,7 +85,6 @@ os_is() {
 # Takes Git from Debian's own backports when they have it. They are always newer than the normal packages.
 git_debian() {
     backports=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release | tr -d '"')-backports
-    backports_file=/etc/apt/sources.list.d/debian-backports.sources
     backports_added=0
     # A file of an earlier run is written again, and stays when Git is not in there, as other packages can come from it.
     backports_ours=0
@@ -121,11 +122,27 @@ EOF
     run apt-get -o DPkg::Lock::Timeout=120 install -y git </dev/null
 }
 
+# Removes the package source that this script added. Git stays, in the version it has now.
+uninstall() {
+    if is_managed "$backports_file"; then
+        run rm -f "$backports_file"
+    elif grep -rqs 'git-core/ppa' /etc/apt/sources.list /etc/apt/sources.list.d; then
+        run add-apt-repository -y -n --remove ppa:git-core/ppa </dev/null
+    else
+        log "There is no package source of this script here, so nothing was removed. Git stays."
+        return 0
+    fi
+    update_packages
+    success "The package source for the newest Git is removed. Git itself stays, in the version it has now."
+}
+
 main() {
     load_shared common.sh
     state_start "$@"
+    uninstall=0
     while [ $# -gt 0 ]; do
         case $1 in
+            --uninstall) uninstall=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
             --no-state-file) shift ;;
@@ -137,6 +154,7 @@ main() {
     machine_root
     machine_packages "this script supports apt, dnf and pacman. None of them was found." apt-get dnf pacman
     machine_end
+    [ "$uninstall" -eq 0 ] || { uninstall; return 0; }
 
     debug "Git before this: $(quoted "$(git --version 2>/dev/null)"). System ID: $(quoted "$(sed -n 's/^ID=//p' /etc/os-release | tr -d '"')")."
     if command -v apt-get >/dev/null 2>&1; then

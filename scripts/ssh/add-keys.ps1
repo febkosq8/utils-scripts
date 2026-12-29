@@ -6,6 +6,7 @@ param()
 
 $ErrorActionPreference = 'Stop'
 
+$scriptVersion = '1.0.0'
 $keysUrl = 'https://github.com/febkosq8/utils-scripts/releases/latest/download/ssh-keys.pub'
 $sshDirectory = Join-Path $HOME '.ssh'
 $authorizedKeysPath = Join-Path $sshDirectory 'authorized_keys'
@@ -199,7 +200,7 @@ try {
     $finalLines.AddRange($aboveLines)
     if ($blockLines.Count -gt 0) {
         $finalLines.Add('# fus: SSH keys - start')
-        $finalLines.Add('# Managed by fus: https://github.com/febkosq8/utils-scripts')
+        $finalLines.Add("# Managed by fus: https://github.com/febkosq8/utils-scripts @ v$scriptVersion")
         $finalLines.Add('# Manual changes between the start and end line will be lost at the next sync run.')
         # The month in English, whatever the language of the system.
         $now = [System.DateTime]::UtcNow.ToString('dd-MMM-yyyy HH:mm:ss', [System.Globalization.CultureInfo]::InvariantCulture)

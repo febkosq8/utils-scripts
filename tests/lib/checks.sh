@@ -145,9 +145,16 @@ file_has() {
     grep -q -e "$2" "$1"
 }
 
-# Usage: only_time_moved FILE OLD. OLD is the copy that make_older left, so FILE has the time of now and is the same in all else.
+# Usage: without_version FILE. Prints FILE with <version> for the version in each line of ours that has one.
+without_version() {
+    sed -E 's/( Managed by fus: .* @ v)[0-9]+\.[0-9]+\.[0-9]+$/\1<version>/' "$1"
+}
+
+# Usage: only_time_moved FILE OLD. OLD is the copy that make_older left, so FILE has the version and the time of now, and is the same in
+# all else.
 only_time_moved() {
-    ! cmp -s "$1" "$2" && equals "$(sed "s/ Last sync: .*/ Last sync: $script_time/" "$2")" "$(cat "$1")"
+    not file_has "$1" " @ v0\.0\.1$" &&
+        equals "$(without_version "$2" | sed "s/ Last sync: .*/ Last sync: $script_time/")" "$(without_version "$1")"
 }
 
 # Usage: has_header FILE NAME [COMMENT]. FILE has the lines of fus_header for NAME, each once. COMMENT is # by default.
@@ -163,9 +170,9 @@ has_marks() {
 # Usage: has_top_lines FILE FIRST WHERE COMMENT.
 has_top_lines() {
     equals "$4 fus: $2
-$4 Managed by fus: https://github.com/febkosq8/utils-scripts
+$4 Managed by fus: https://github.com/febkosq8/utils-scripts @ v<version>
 $4 Manual changes $3 will be lost at the next sync run.
-$4 Last sync: $script_time" "$(grep -A 3 -xF -e "$4 fus: $2" "$1")"
+$4 Last sync: $script_time" "$(without_version "$1" | grep -A 3 -xF -e "$4 fus: $2")"
 }
 
 # Usage: equals WANTED GOT. Both can be several lines. A failure shows the lines that differ.

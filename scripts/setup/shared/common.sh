@@ -2,7 +2,7 @@
 # Log lines, errors, run time and the state file. Also two helpers that keep files and firewall rules clean.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.14.4
+# Version: 1.15.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Lines look like [25-Dec-2026 17:05:04 UTC] [LEVEL] [script] message, with [core] for the shared parts. The loader block in
@@ -282,7 +282,7 @@ fus_end() {
 }
 
 fus_tag() {
-    printf '%s\n' "${2:-#} $fus_mark$1" "${2:-#} Managed by fus: $repo"
+    printf '%s\n' "${2:-#} $fus_mark$1" "${2:-#} Managed by fus: $repo @ v$version"
 }
 
 # Usage: fus_lost WHERE COMMENT.
@@ -290,20 +290,22 @@ fus_lost() {
     printf '%s\n' "$2 Manual changes $1 will be lost at the next sync run." "$2 Last sync: $(utc_time)"
 }
 
-# Prints what it reads, with the time of now in each header or block that starts with #. Our files on GitHub have no such time yet.
+# Prints what it reads, with the version of this script and the time of now in each header or block that starts with #. Our files on
+# GitHub have none of the two yet.
 fus_stamp() {
-    LC_ALL=C awk -v now="# Last sync: $(utc_time)" '
+    LC_ALL=C awk -v now="# Last sync: $(utc_time)" -v version=" @ v$version" '
         after && /^# Last sync: / { after = 0; next }
+        /^# Managed by fus: / { sub(/ @ v[0-9.]+$/, ""); $0 = $0 version }
         { print; after = 0 }
         /^# Manual changes .* will be lost at the next sync run\.$/ { print now; after = 1 }'
 }
 
-# Prints what it reads, without the time of the last sync.
+# Prints what it reads, without the time of the last sync and the version of the script.
 fus_text() {
-    LC_ALL=C sed -e '/^# Last sync: /d' -e '/^\/\/ Last sync: /d'
+    LC_ALL=C sed -e '/^# Last sync: /d' -e '/^\/\/ Last sync: /d' -e 's/^\([#/]* Managed by fus: .*\) @ v[0-9.]*$/\1/'
 }
 
-# Usage: fus_same OLD NEW. Succeeds when only the time of the last sync differs between two files. Without OLD it fails.
+# Usage: fus_same OLD NEW. Succeeds when only the time of the last sync or the version differs between two files. Without OLD it fails.
 fus_same() {
     [ -f "$1" ] && [ "$(fus_text <"$1")" = "$(fus_text <"$2")" ]
 }
@@ -787,6 +789,66 @@ install_packages() {
     fi
 }
 
+# Usage: stop_service SERVICE. Stops it and keeps it from starting at boot, when this system has it.
+stop_service() {
+    if systemctl cat "$1" >/dev/null 2>&1; then
+        run systemctl disable --now "$1" || warn "Could not stop the service '$1'."
+    else
+        debug "There is no service '$1' to stop."
+    fi
+}
+
+# Usage: remove_packages PACKAGE... Removes those of them that are installed. Their data stays, and with apt their settings too.
+remove_packages() {
+    packages_here=
+    for package_name in "$@"; do
+        if command -v apt-get >/dev/null 2>&1; then
+            # The second letter is the state, and i is installed. Settings alone have a c there.
+            # shellcheck disable=SC2016 # dpkg-query fills this in.
+            case $(dpkg-query -W -f '${db:Status-Abbrev}' "$package_name" 2>/dev/null) in ?i*) ;; *) continue ;; esac
+        elif command -v dnf >/dev/null 2>&1; then
+            rpm -q "$package_name" >/dev/null 2>&1 || continue
+        else
+            pacman -Q "$package_name" >/dev/null 2>&1 || continue
+        fi
+        packages_here="$packages_here${packages_here:+ }$package_name"
+    done
+    debug "Installed, of '$*': $(quoted "$packages_here")."
+    [ -n "$packages_here" ] || return 0
+    # The names are plain words, so splitting them is safe.
+    # shellcheck disable=SC2086
+    set -- $packages_here
+    if command -v apt-get >/dev/null 2>&1; then
+        run_as_root env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 remove -y "$@" </dev/null
+    elif command -v dnf >/dev/null 2>&1; then
+        # By default dnf also removes what came along with them, such as a firewall that is in use by now.
+        run_as_root dnf --setopt=clean_requirements_on_remove=False remove -y "$@" </dev/null
+    else
+        run_as_root pacman -R --noconfirm "$@" </dev/null
+    fi || fail "Could not remove these packages: $packages_here"
+}
+
+# Usage: check_gone COMMAND NAME. Stops the script when COMMAND is still there after its packages were removed, such as one from snap.
+check_gone() {
+    # The shell remembers where a command was.
+    hash -r
+    ! command -v "$1" >/dev/null 2>&1 ||
+        fail "'$2' is still here, as '$(command -v "$1")'. It did not come from a package that this script knows, so remove it by hand."
+    success "'$2' is not installed anymore."
+}
+
+# Usage: delete_data_folder FOLDER [USER]. Deletes the data of a program, when it is there. A folder of the user can be mounted in there, and
+# that must stay, so then all of it stays. With USER, that user deletes it, as root never deletes in the home folder of another user.
+delete_data_folder() {
+    if [ -L "$1" ] || grep -qsF -e " $1 " -e " $1/" /proc/self/mounts; then
+        warn "'$1' stays, as it is a link or has something mounted in it. Look at it, and delete it yourself."
+    elif [ -e "$1" ]; then
+        run ${2:+runuser -u "$2" --} rm -rf "$1" || warn "Could not delete all of '$1'."
+    else
+        debug "There is no '$1' to delete."
+    fi
+}
+
 # Usage: user_write USER FILE MODE. Puts what it reads in place of FILE, in the home folder of USER. It runs as USER, never as
 # root, so a link planted there leads nowhere the user cannot write. The old FILE stays until the new one is complete.
 user_write() {
@@ -818,31 +880,72 @@ block_marks() {
     printf '%s\n' "# $fus_mark$1 settings - start" "# <--Febkosq8 $1 - start-->"
 }
 
-# The files that update_block saved a copy of in this run, one per line.
+# The files that block_save saved a copy of in this run, one per line.
 block_saved=
+
+# Usage: block_save FILE. Saves a dated copy of FILE next to it, once per run. Its name is then in $block_backup.
+block_save() {
+    ! printf '%s\n' "$block_saved" | grep -Fxq -e "$1" || return 0
+    block_backup="$1.$(state_stamp).bak"
+    run cp -p "$1" "$block_backup" || fail "Could not save '$1' as '$block_backup', so it was not changed."
+    log "Old '$1' saved as '$block_backup'."
+    block_saved="$block_saved
+$1"
+}
+
+# Usage: block_read FILE NAME. Puts the text of FILE in $work_dir/marked, with the marks of now around the block NAME. These are then also
+# in $begin and $end. Stops the script when they do not match up, as removing the old block could then remove your own settings.
+block_read() {
+    begin="# $fus_mark$2 settings - start"
+    end="# $fus_mark$2 settings - end"
+    # Earlier versions had other marks. From here on, a block with those is the same as one with the new marks.
+    awk -v begin="$begin" -v end="$end" -v old="# <--Febkosq8 $2 - " '
+        $0 == old "start-->" { $0 = begin }
+        $0 == old "end-->" { $0 = end }
+        { print }
+    ' "$1" > "$work_dir/marked"
+    awk -v begin="$begin" -v end="$end" '
+        $0 == begin { if (inside) exit bad = 1; inside = 1 }
+        $0 == end { if (!inside) exit bad = 1; inside = 0 }
+        END { exit bad || inside }
+    ' "$work_dir/marked" || fail "The start and end lines of the '$2' block in '$1' do not match up. Fix them by hand first."
+}
+
+# Usage: block_write FILE. Puts the text of $work_dir/new in FILE. Its owner, permissions and any link stay the same.
+block_write() {
+    show_write "$1"
+    cat "$work_dir/new" > "$1"
+    success "Updated '$1'."
+}
+
+# Usage: remove_block FILE NAME. Takes the marked block, and the empty line that update_block put above it, out of FILE. FILE is saved first.
+remove_block() {
+    if ! grep -Fxqs -e "$(block_marks "$2")" "$1"; then
+        debug "'$1' has no '$2' block."
+        return 0
+    fi
+    block_read "$1" "$2"
+    awk -v begin="$begin" -v end="$end" '
+        $0 == begin { inside = 1; empty = 0 }
+        !inside && empty { print ""; empty = 0 }
+        !inside && $0 == "" { empty = 1; next }
+        !inside { print }
+        $0 == end { inside = 0 }
+        END { if (empty) print "" }
+    ' "$work_dir/marked" > "$work_dir/new"
+    block_save "$1"
+    block_write "$1"
+}
 
 # Usage: update_block FILE SETTINGS NAME. Replaces the marked block in FILE, or adds it at the end. When it replaces other text, FILE is
 # saved first, once per run, as someone could have changed the block by hand. The name of that copy is then in $block_backup.
 # The marks are the ones of fus_start and fus_end, with "NAME settings".
 update_block() {
-    begin="# $fus_mark$3 settings - start"
-    end="# $fus_mark$3 settings - end"
-    [ "$(head -n 1 "$2")" = "$begin" ] && [ "$(tail -n 1 "$2")" = "$end" ] || fail "The settings for '$3' are incomplete."
+    [ "$(head -n 1 "$2")" = "# $fus_mark$3 settings - start" ] && [ "$(tail -n 1 "$2")" = "# $fus_mark$3 settings - end" ] ||
+        fail "The settings for '$3' are incomplete."
     [ -e "$1" ] || debug "'$1' does not exist yet, so it is made."
     touch "$1"
-    # Earlier versions had other marks. From here on, a block with those is the same as one with the new marks.
-    awk -v begin="$begin" -v end="$end" -v old="# <--Febkosq8 $3 - " '
-        $0 == old "start-->" { $0 = begin }
-        $0 == old "end-->" { $0 = end }
-        { print }
-    ' "$1" > "$work_dir/marked"
-
-    # Without a matching end line, removing the old block could remove your own settings.
-    awk -v begin="$begin" -v end="$end" '
-        $0 == begin { if (inside) exit bad = 1; inside = 1 }
-        $0 == end { if (!inside) exit bad = 1; inside = 0 }
-        END { exit bad || inside }
-    ' "$work_dir/marked" || fail "The start and end lines of the '$3' block in '$1' do not match up. Fix them by hand first."
+    block_read "$1" "$3"
 
     # The block stays where it is, so running this again changes nothing else in the file.
     awk -v begin="$begin" -v end="$end" -v block="$2" '
@@ -853,23 +956,14 @@ update_block() {
         END { if (!added) { if (last != "") print ""; add() } }
     ' "$work_dir/marked" > "$work_dir/new"
     if fus_same "$1" "$work_dir/new"; then
-        debug "The '$3' block in '$1' is right already, so only the time of the last sync changes."
+        debug "The '$3' block in '$1' is right already, so only its version and the time of the last sync change."
     elif grep -Fxq -e "$begin" "$work_dir/marked"; then
         debug "The '$3' block in '$1' is replaced, in the same place."
-        if ! printf '%s\n' "$block_saved" | grep -Fxq -e "$1"; then
-            block_backup="$1.$(state_stamp).bak"
-            run cp -p "$1" "$block_backup" || fail "Could not save '$1' as '$block_backup', so it was not changed."
-            log "Old '$1' saved as '$block_backup'."
-            block_saved="$block_saved
-$1"
-        fi
+        block_save "$1"
     else
         debug "'$1' has no '$3' block yet, so it goes at the end."
     fi
-    show_write "$1"
-    # Write into the file, so its owner, permissions and any link stay the same.
-    cat "$work_dir/new" > "$1"
-    success "Updated '$1'."
+    block_write "$1"
 }
 
 # Usage: ufw_rows [PORT...]. Reads the output of "ufw show added", and prints a row with tabs for each rule:

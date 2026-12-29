@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.25.0'
+version='1.25.1'
 title='Proxmox container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Runs on the Proxmox host, as root. Makes a new Linux container there and sets it up, or updates an existing one.'
@@ -1750,7 +1750,7 @@ user_step() {
         temp_sudo_added=1
         # shellcheck disable=SC2016 # The container's shell expands these.
         run_in_container sh -c 'printf "# fus: temporary sudo rule for %s\n# Managed by fus: %s\n%s ALL=(ALL:ALL) NOPASSWD: ALL\n" "$1" "$3" "$1" > "$2" && chmod 440 "$2"' \
-            sh "$user" "$temp_sudo" "$repo" ||
+            sh "$user" "$temp_sudo" "$repo @ v$version" ||
             fail "Could not let '$user' use sudo for '$step_shown'."
     fi
     show_step "$user" "$script" "$@"

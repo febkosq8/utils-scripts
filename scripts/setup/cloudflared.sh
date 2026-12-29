@@ -1,15 +1,15 @@
 #!/bin/sh
 # Installs cloudflared, the Cloudflare Tunnel program. It does not create or start a tunnel.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/cloudflared.sh | sudo sh -s -- [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/cloudflared.sh | sudo sh -s -- [--uninstall] [--delete-data] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.0'
+version='1.6.0'
 title='Cloudflare Tunnel setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs cloudflared, the Cloudflare Tunnel program. It does not create or start a tunnel.'
-usage='cloudflared.sh [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
+usage='cloudflared.sh [--uninstall] [--delete-data] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 # The name in the log lines and of the state file.
 state_script='cloudflared'
@@ -75,22 +75,63 @@ load_shared() {
 }
 # <--Febkosq8 loader - end-->
 
+# Deletes the sign-in and the settings of the tunnels.
+delete_cloudflared_data() {
+    delete_data_folder /etc/cloudflared
+    delete_data_folder "$(home_of root)/.cloudflared"
+    [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] || return 0
+    delete_data_folder "$(home_of "$SUDO_USER")/.cloudflared" "$SUDO_USER"
+}
+
+# Removes cloudflared and its package source, and its data when that must go too.
+uninstall() {
+    if [ -n "$delete_data" ]; then
+        from_flag "Keep the sign-in and the tunnel settings of cloudflared" --delete-data no
+    elif [ -n "${FEBKOSQ8_SETUP_STEPS:-}" ]; then
+        # setup-machine.sh has asked it already, and gives the option after a no.
+        delete_data=0
+    else
+        ask_delete_data cloudflared "$HOME"
+    fi
+    # The user can have made this service with "cloudflared service install".
+    if systemctl cat cloudflared.service >/dev/null 2>&1; then
+        run cloudflared service uninstall </dev/null || stop_service cloudflared.service
+    fi
+    remove_packages cloudflared
+    check_gone cloudflared cloudflared
+    run rm -f /etc/apt/sources.list.d/cloudflared.list /usr/share/keyrings/cloudflare-main.gpg /etc/yum.repos.d/cloudflared.repo
+    data_left=$(data_folders cloudflared "$HOME" | paste -sd ' ' -)
+    if [ "$delete_data" -eq 1 ]; then
+        delete_cloudflared_data
+    elif [ -n "$data_left" ]; then
+        log "The sign-in and the tunnel settings are still here: '$data_left'."
+    fi
+}
+
 main() {
-    load_shared common.sh
+    load_shared common.sh questions.sh
     state_start "$@"
+    defaults=0
+    uninstall=0
+    delete_data=
     while [ $# -gt 0 ]; do
         case $1 in
+            --uninstall) uninstall=1; shift ;;
+            --delete-data) delete_data=1; shift ;;
+            --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
             --no-state-file) shift ;;
             *) fail "Unknown option: '$1'. Usage: $usage" ;;
         esac
     done
+    [ -z "$delete_data" ] || [ "$uninstall" -eq 1 ] || fail "--delete-data needs --uninstall."
 
     machine_start
     machine_root
     machine_packages "this script supports apt, dnf and pacman. None of them was found." apt-get dnf pacman
     machine_end
+    [ "$uninstall" -eq 0 ] || { uninstall; return 0; }
 
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0

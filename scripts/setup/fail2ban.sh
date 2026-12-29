@@ -1,15 +1,15 @@
 #!/bin/sh
 # Installs Fail2Ban and bans addresses with too many failed SSH logins. By default for one hour, after three in ten minutes.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/fail2ban.sh | sudo sh -s -- [--fail2ban-never-ban <addressOrRange>] [--fail2ban-ban-after-failed-logins <failedLoginCount>] [--fail2ban-ban-duration <banDuration>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/fail2ban.sh | sudo sh -s -- [--fail2ban-never-ban <addressOrRange>] [--fail2ban-ban-after-failed-logins <failedLoginCount>] [--fail2ban-ban-duration <banDuration>] [--uninstall] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.9.0'
+version='1.10.0'
 title='Fail2ban setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Fail2Ban and bans addresses with too many failed SSH logins. By default for one hour, after three in ten minutes.'
-usage='fail2ban.sh [--fail2ban-never-ban <addressOrRange>] [--fail2ban-ban-after-failed-logins <failedLoginCount>] [--fail2ban-ban-duration <banDuration>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
+usage='fail2ban.sh [--fail2ban-never-ban <addressOrRange>] [--fail2ban-ban-after-failed-logins <failedLoginCount>] [--fail2ban-ban-duration <banDuration>] [--uninstall] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 config_file=/etc/fail2ban/jail.d/zz-sshd.local
 
@@ -161,10 +161,20 @@ questions() {
     fi
 }
 
+# Removes Fail2Ban and our settings for it. Your own settings files stay.
+uninstall() {
+    stop_service fail2ban.service
+    # The first one only brings the others along on Fedora and RHEL-like systems.
+    remove_packages fail2ban fail2ban-server
+    check_gone fail2ban-client Fail2Ban
+    run rm -f "$config_file"
+}
+
 main() {
     load_shared common.sh questions.sh
     state_start "$@"
     defaults=0
+    uninstall=0
     failed_logins=
     duration=
     # This computer, and the address range Tailscale uses.
@@ -175,6 +185,7 @@ main() {
             --fail2ban-never-ban) [ $# -ge 2 ] || fail "--fail2ban-never-ban needs a value."; extra="$extra $2"; shift 2 ;;
             --fail2ban-ban-after-failed-logins) [ $# -ge 2 ] || fail "--fail2ban-ban-after-failed-logins needs a value."; failed_logins=$2; shift 2 ;;
             --fail2ban-ban-duration) [ $# -ge 2 ] || fail "--fail2ban-ban-duration needs a value."; duration=$2; shift 2 ;;
+            --uninstall) uninstall=1; shift ;;
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
@@ -185,6 +196,7 @@ main() {
 
     machine_start
     machine_root
+    [ "$uninstall" -eq 0 ] || { machine_end; uninstall; return 0; }
     [ "$machine_ok" -eq 0 ] || machine_sshd
     machine_packages "this script supports apt, dnf and pacman. None of them was found." apt-get dnf pacman
     machine_end

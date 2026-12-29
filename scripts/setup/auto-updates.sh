@@ -1,15 +1,15 @@
 #!/bin/sh
 # Turns on daily automatic updates at 03:00, server time. The system restarts 20 minutes after the update, only when an update needs it.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/auto-updates.sh | sudo sh -s -- [--auto-updates-reboot-at <hour>:<minute> | --auto-updates-reboot-after <minuteCount> | --auto-updates-no-reboot] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/auto-updates.sh | sudo sh -s -- [--auto-updates-reboot-at <hour>:<minute> | --auto-updates-reboot-after <minuteCount> | --auto-updates-no-reboot] [--uninstall] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.10.0'
+version='1.11.0'
 title='Automatic updates setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on daily automatic updates at 03:00, server time. The system restarts 20 minutes after the update, only when an update needs it.'
-usage='auto-updates.sh [--auto-updates-reboot-at <hour>:<minute> | --auto-updates-reboot-after <minuteCount> | --auto-updates-no-reboot] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
+usage='auto-updates.sh [--auto-updates-reboot-at <hour>:<minute> | --auto-updates-reboot-after <minuteCount> | --auto-updates-no-reboot] [--uninstall] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 # The name in the log lines and of the state file.
 state_script='auto-updates'
@@ -440,10 +440,57 @@ questions() {
     fi
 }
 
+# Usage: remove_ours FILE. Removes FILE when this script wrote it.
+remove_ours() {
+    if is_managed "$1"; then run rm -f "$1"; else debug "'$1' is missing or not from this script."; fi
+}
+
+# Turns off what this script turned on, and removes its files. The package stays.
+uninstall() {
+    off_text="Updates do not install by themselves anymore, also not the security updates. Install them yourself from now on."
+    if command -v apt-get >/dev/null 2>&1; then
+        remove_ours /etc/apt/apt.conf.d/52auto-updates
+        # The system has these timers itself, so they stay on, with their own times.
+        for timer in apt-daily.timer apt-daily-upgrade.timer; do remove_ours "/etc/systemd/system/$timer.d/override.conf"; done
+        start_timers apt-daily.timer apt-daily-upgrade.timer
+        # The user can have removed the package already.
+        run systemctl try-restart unattended-upgrades || :
+        show_read apt-config dump
+        ! apt-config dump 2>/dev/null | grep -q '^APT::Periodic::Unattended-Upgrade "[1-9]' ||
+            off_text="The settings of this script are removed. The system's own settings still install updates by themselves, mostly only the security updates."
+    elif command -v dnf >/dev/null 2>&1; then
+        for timer in dnf-automatic.timer dnf5-automatic.timer; do
+            is_managed "/etc/systemd/system/$timer.d/override.conf" || continue
+            stop_service "$timer"
+            remove_ours "/etc/systemd/system/$timer.d/override.conf"
+        done
+        run systemctl daemon-reload
+        dnf_start="# ${fus_mark}automatic updates - start" dnf_end=$(fus_end 'automatic updates')
+        if grep -Fxqs -e "$dnf_start" "$dnf_file" && grep -Fxq -e "$dnf_end" "$dnf_file"; then
+            run sed -i "/^$dnf_start\$/,/^$dnf_end\$/d" "$dnf_file"
+            log "Our part of '$dnf_file' is removed. The rest of it stays."
+        elif is_managed "$dnf_file"; then
+            # An earlier version did not mark where its part ends.
+            backup="$dnf_file.$(state_stamp).bak"
+            run mv "$dnf_file" "$backup"
+            log "'$dnf_file' is saved as '$backup'."
+        fi
+    else
+        ! is_managed /etc/systemd/system/auto-updates.timer || stop_service auto-updates.timer
+        remove_ours /etc/systemd/system/auto-updates.timer
+        remove_ours "$arch_service"
+        run systemctl daemon-reload
+    fi
+    warn "$off_text"
+}
+
 main() {
     load_shared common.sh questions.sh
     state_start "$@"
     defaults=0
+    uninstall=0
+    dnf_file=/etc/dnf/automatic.conf
+    arch_service=/etc/systemd/system/auto-updates.service
     reboot=
     reboot_at=
     reboot_after=
@@ -454,6 +501,7 @@ main() {
             --auto-updates-reboot-at) [ $# -ge 2 ] || fail "--auto-updates-reboot-at needs a value."; reboot_at=$2; shift 2 ;;
             --auto-updates-reboot-after) [ $# -ge 2 ] || fail "--auto-updates-reboot-after needs a value."; reboot_after=$2; shift 2 ;;
             --auto-updates-no-reboot) reboot=false; shift ;;
+            --uninstall) uninstall=1; shift ;;
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
@@ -466,6 +514,7 @@ main() {
     machine_root
     machine_packages "this script supports apt, dnf and pacman. None of them was found." apt-get dnf pacman
     machine_end
+    [ "$uninstall" -eq 0 ] || { uninstall; return 0; }
 
     case "${reboot_at:+x}${reboot_after:+x}${reboot:+x}" in
         xx*) fail "--auto-updates-reboot-at, --auto-updates-reboot-after and --auto-updates-no-reboot cannot be used together. Use only one of them." ;;
@@ -474,8 +523,6 @@ main() {
     check_given check_minutes "$reboot_after"
 
     # What is set on this machine now, also by hand. These are the defaults of the questions.
-    dnf_file=/etc/dnf/automatic.conf
-    arch_service=/etc/systemd/system/auto-updates.service
     restart_now='' time_now='' command_now='' security_only=0 dnf_sections='' dnf_reboot=when-needed reboot_command=''
     if command -v apt-get >/dev/null 2>&1; then
         settings_apt

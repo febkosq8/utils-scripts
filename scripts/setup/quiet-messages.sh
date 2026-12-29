@@ -1,15 +1,15 @@
 #!/bin/sh
 # Hides the welcome text of the system at login, and the package news of Ubuntu.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/quiet-messages.sh | sudo sh -s -- [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/quiet-messages.sh | sudo sh -s -- [--uninstall] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.3'
+version='1.6.0'
 title='Quiet login messages setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Hides the welcome text of the system at login, and the package news of Ubuntu.'
-usage='quiet-messages.sh [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
+usage='quiet-messages.sh [--uninstall] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 # The name in the log lines and of the state file.
 state_script='quiet-messages'
@@ -75,11 +75,33 @@ load_shared() {
 }
 # <--Febkosq8 loader - end-->
 
+# Shows the welcome text and the package news again. It takes the # off a line only when the rest is a whole setting, as this script leaves
+# it. A comment about the setting stays.
+uninstall() {
+    turned_on=0
+    for pam_file in /etc/pam.d/sshd /etc/pam.d/system-login; do
+        if ! grep -Eqs '^#-?session[[:space:]].*pam_motd\.so' "$pam_file"; then
+            debug "'$pam_file' has no welcome text that is turned off."
+            continue
+        fi
+        run sed -i '/^#-\{0,1\}session[[:space:]].*pam_motd\.so/s/^#//' "$pam_file"
+        turned_on=1
+        success "Welcome text turned on again in '$pam_file'."
+    done
+    [ "$turned_on" -eq 1 ] || log "No welcome text is turned off here."
+    if command -v pro >/dev/null 2>&1; then
+        run pro config set apt_news=true
+        success "Apt news turned on again, as Ubuntu has it by default."
+    fi
+}
+
 main() {
     load_shared common.sh
     state_start "$@"
+    uninstall=0
     while [ $# -gt 0 ]; do
         case $1 in
+            --uninstall) uninstall=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
             --no-state-file) shift ;;
@@ -91,6 +113,7 @@ main() {
     machine_root
     machine_packages "this script supports apt, dnf and pacman. None of them was found." apt-get dnf pacman
     machine_end
+    [ "$uninstall" -eq 0 ] || { uninstall; return 0; }
 
     # Most systems show the text from the sshd file. Arch does it from system-login, which logins at the machine itself use too.
     turned_off=0

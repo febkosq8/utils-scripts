@@ -2,15 +2,15 @@
 # Sets up a VS Code Tunnel for the current user, so this computer opens in VS Code or a browser from anywhere. It installs only
 # Microsoft's small tunnel program, not the editor.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/vscode-tunnel.sh | sh -s -- [--vscode-tunnel-sign-in-later] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/vscode-tunnel.sh | sh -s -- [--vscode-tunnel-sign-in-later] [--uninstall] [--delete-data] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='2.1.0'
+version='2.2.0'
 title='VS Code Tunnel setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Sets up a VS Code Tunnel for the current user, so this computer opens in VS Code or a browser from anywhere.'
-usage='vscode-tunnel.sh [--vscode-tunnel-sign-in-later] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
+usage='vscode-tunnel.sh [--vscode-tunnel-sign-in-later] [--uninstall] [--delete-data] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 # The program itself makes the service, with this name.
 service=code-tunnel.service
@@ -136,13 +136,50 @@ on_tty() {
     on_terminal "$@"
 }
 
+# Stops the tunnel, signs out, and removes the service and the program. Other services of the user can still start with this computer.
+uninstall() {
+    if [ -n "$delete_data" ]; then
+        from_flag "Keep the settings of VS Code Tunnel" --delete-data no
+    elif [ -n "${FEBKOSQ8_SETUP_STEPS:-}" ]; then
+        # setup-machine.sh has asked it already, and gives the option after a no.
+        delete_data=0
+    else
+        ask_delete_data vscode-tunnel "$HOME"
+    fi
+    service_file=$HOME/.config/systemd/user/$service
+    if [ -e "$service_file" ]; then
+        run systemctl --user disable --now "$service" || warn "Could not stop the tunnel. It ends when this computer restarts."
+        run rm -f "$service_file"
+        run systemctl --user daemon-reload || debug "systemd reads its files again at the next login."
+    else
+        debug "There is no '$service_file'."
+    fi
+    if [ -e "$code_path" ]; then
+        run "$code_path" tunnel user logout </dev/null || warn "Could not sign out. The sign-in can still be in '$HOME/.vscode/cli'."
+        run rm -f "$code_path"
+    else
+        debug "There is no '$code_path'."
+    fi
+    success "The tunnel of '$user' is removed."
+    if [ "$delete_data" -eq 1 ]; then
+        delete_data_folder "$HOME/.vscode/cli"
+    elif [ -d "$HOME/.vscode/cli" ]; then
+        log "Its settings are still in '$HOME/.vscode/cli'."
+    fi
+}
+
 main() {
     load_shared common.sh questions.sh
     state_start "$@"
     defaults=0
+    uninstall=0
+    delete_data=
     later=0
     while [ $# -gt 0 ]; do
         case $1 in
+            --uninstall) uninstall=1; shift ;;
+            --delete-data) delete_data=1; shift ;;
+            --defaults) defaults=1; shift ;;
             --vscode-tunnel-sign-in-later) later=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
@@ -150,6 +187,7 @@ main() {
             *) fail "Unknown option: '$1'. Usage: $usage" ;;
         esac
     done
+    [ -z "$delete_data" ] || [ "$uninstall" -eq 1 ] || fail "--delete-data needs --uninstall."
 
     machine_start
     machine_no_sudo "sets up the tunnel for your own user"
@@ -175,6 +213,7 @@ main() {
     export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
     # A keyring is locked after a restart until someone logs in, and the service could not read the sign-in.
     export VSCODE_CLI_USE_FILE_KEYCHAIN=1
+    [ "$uninstall" -eq 0 ] || { uninstall; return 0; }
     # Microsoft allows up to 20 characters. proxmox-container.sh makes the same name.
     tunnel_name=$(uname -n | cut -d . -f 1 | cut -c 1-20 | tr '[:upper:]' '[:lower:]')
     # The program keeps the tunnel of now in this file, as {"name":"...","id":"...","cluster":"..."}. Another name would rename it.

@@ -41,17 +41,17 @@ fake_quick_steps
 export SUDO_USER=me
 
 test_case "saved ticks: written, offered and used"
-# Clears all ticks, and then ticks the first row.
-answer_script first-run setup-machine.sh 'c ||'
+# Clears all ticks, and then ticks the first row. The fakes have three programs, and Enter keeps each of them.
+answer_script first-run setup-machine.sh 'c |||||'
 cp "$answers_file" "$test_folder/first-answers"
 first_mode=$(file_mode "$answers_file")
-answer_script used setup-machine.sh '|||'
+answer_script used setup-machine.sh '|||||'
 check first-run "exit code 0" has_exit_code 0
 check first-run "no question about answers without a file" not offers_answers
 check first-run "only the ticked step runs" only_base_system_ran
 check first-run "the file starts with our header and the full time in UTC" \
     equals "# fus: answers of the last run of setup-machine
-# Managed by fus: https://github.com/febkosq8/utils-scripts
+# Managed by fus: https://github.com/febkosq8/utils-scripts @ v$(version_of setup-machine.sh)
 $script_time" "$(head -3 "$test_folder/first-answers")"
 check first-run "besides that it has only the ticks" \
     grep -Eqx "steps${tab_character}base-system\|base-system create-user .*" <(tail -n +4 "$test_folder/first-answers")
@@ -80,7 +80,7 @@ export SUDO_USER=me
 
 test_case "saved ticks: a step that is not there anymore"
 save_ticks 'base-system old-step' 'base-system docker old-step'
-answer_script old-step setup-machine.sh '||n'
+answer_script old-step setup-machine.sh '||n|n'
 check old-step "one line names it" shows_times 1 "INFO.*no such step anymore: 'old-step'\.$"
 check old-step "it is not one of the steps" shows "INFO.*Steps: base-system "
 check old-step "a step that had no tick has none now" not shows "INFO.*Steps: .*docker"
@@ -92,7 +92,7 @@ export SUDO_USER=me
 
 test_case "saved ticks: remote-desktop stays out without a desktop"
 save_ticks 'base-system remote-desktop' 'base-system docker remote-desktop'
-answer_script no-desktop setup-machine.sh '||n'
+answer_script no-desktop setup-machine.sh '||n|n'
 check no-desktop "the other ticks are offered" offers_answers
 check no-desktop "the row is off limits" shows '\[-\] remote-desktop '
 check no-desktop "it is not one of the steps" not shows "INFO.*Steps: .*remote-desktop"

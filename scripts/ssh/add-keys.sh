@@ -4,6 +4,8 @@
 # create-user.sh writes the same block. A change to its format goes in create-user.sh, add-keys.sh and add-keys.ps1 at once.
 set -eu
 
+version='1.0.0'
+
 # Prints the time in UTC, such as 25-Dec-2026 17:05:04 UTC.
 utc_time() {
     LC_ALL=C date -u '+%d-%b-%Y %H:%M:%S UTC'
@@ -89,7 +91,7 @@ fi
 old_file=$authorized_keys
 [ -f "$old_file" ] || old_file=/dev/null
 awk_code=0
-LC_ALL=C awk -v repository="$keys_url" -v report="$report_file" -v now="$(utc_time)" '
+LC_ALL=C awk -v repository="$keys_url" -v report="$report_file" -v now="$(utc_time)" -v version="$version" '
     # Returns 1 when the line has a key, and sets key, note, has_options and options.
     function parse(line,    words) {
         gsub(/\r/, "", line)
@@ -218,7 +220,7 @@ LC_ALL=C awk -v repository="$keys_url" -v report="$report_file" -v now="$(utc_ti
         printf "%s", above
         if (block != "") {
             print "# fus: SSH keys - start"
-            print "# Managed by fus: https://github.com/febkosq8/utils-scripts"
+            print "# Managed by fus: https://github.com/febkosq8/utils-scripts @ v" version
             print "# Manual changes between the start and end line will be lost at the next sync run."
             print "# Last sync: " now
             printf "%s", block

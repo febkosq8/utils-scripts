@@ -2,15 +2,15 @@
 # Installs nvm and Node.js for the current user, and pnpm or PM2 when asked. A marked block in .bashrc and .zshrc loads them.
 # On an update, the global npm packages come along in their newest versions.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/node.sh | sh -s -- [--node-version <nodeVersion>] [--node-skip-global-packages] [--pnpm] [--pm2] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/node.sh | sh -s -- [--node-version <nodeVersion>] [--node-skip-global-packages] [--pnpm] [--pm2] [--uninstall] [--delete-data] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.9.0'
+version='1.10.0'
 title='Node.js setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs nvm and Node.js for the current user, and pnpm or PM2 when asked. A marked block in .bashrc and .zshrc loads them.'
-usage='node.sh [--node-version <nodeVersion>] [--node-skip-global-packages] [--pnpm] [--pm2] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
+usage='node.sh [--node-version <nodeVersion>] [--node-skip-global-packages] [--pnpm] [--pm2] [--uninstall] [--delete-data] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 nvm_version=v0.42.0
 
@@ -243,10 +243,10 @@ update_npm() {
     fi
 }
 
-# Installs the packages in $packages in the new Node.js version. pnpm and PM2 have their own step when they were asked for.
+# Installs the packages in $packages in the new Node.js version, without pnpm and PM2 when those had a question or a step of their own.
 bring_packages() {
     while IFS=$tab read -r name found_version; do
-        case $name:$pnpm:$pm2 in pnpm:1:*|pm2:*:1) debug "'$name' was installed in a step of its own already."; continue ;; esac
+        case $name:$pm2:$pm2_asked in pnpm:*|pm2:1:*|pm2:*:1) debug "'$name' had a question or a step of its own already."; continue ;; esac
         log "Installing the newest '$name'. It was version '$found_version'."
         if run_in_path "$node_bin" npm install -g "$name@latest" 2>"$work_dir/npm-messages"; then
             cat "$work_dir/npm-messages"
@@ -342,15 +342,6 @@ questions() {
     ! systemctl is-enabled --quiet "pm2-$(id -un)" 2>/dev/null || pm2_boot=1
     if [ "$pm2_boot" -eq 1 ]; then debug "PM2 starts at boot already."; else debug "PM2 does not start at boot now."; fi
     pnpm_given=$pnpm pm2_given=$pm2
-    # A package that comes along needs no question of its own. pnpm always takes its own step, as that allows its install script.
-    if [ "$bring" -eq 1 ] && [ -z "$pnpm" ] && brings pnpm; then
-        pnpm=1
-        log "pnpm is one of your global packages, so it is updated too."
-    fi
-    if can_ask && [ "$bring" -eq 1 ] && [ -z "$pm2" ] && [ "$pm2_boot" -eq 1 ] && brings pm2; then
-        pm2=1
-        log "PM2 is one of your global packages and starts at boot, so it is updated too."
-    fi
     pnpm_own=
     for pnpm_file in "$pnpm_home/bin/pnpm" "$pnpm_home/pnpm"; do
         [ ! -e "$pnpm_file" ] || pnpm_own=$pnpm_file
@@ -358,26 +349,135 @@ questions() {
     if [ -n "$pnpm_own" ]; then
         log "pnpm from its own installer is here: '$pnpm_own'. It stays as it is. To update it, run: pnpm self-update"
         # A second one from npm only comes when it is asked for with an option, or is there already.
-        pnpm=${pnpm:-0}
+        brings pnpm || pnpm=${pnpm:-0}
     fi
+    # For one that is here already, the default is the answer about all packages. After a no it can go. pnpm always takes its own step,
+    # as that allows its install script.
+    update_default=n
+    [ "$bring" -eq 0 ] || update_default=y
     if [ -n "$pnpm_given" ]; then
         from_flag "Install pnpm" --pnpm yes
+    elif [ -z "$pnpm" ] && brings pnpm; then
+        ask_yes "Update pnpm too? It is one of your global packages" "$update_default"
+        [ -z "$back" ] || return 0
+        pnpm=$answer
+        if can_ask && [ "$pnpm" -eq 0 ]; then
+            ask_yes "Uninstall the pnpm that npm installed?" n
+            [ -z "$back" ] || return 0
+            pnpm_remove=$answer
+        fi
     elif [ -z "$pnpm" ]; then
         ask_yes "Also install pnpm? It installs Node.js packages, faster than npm" n
+        [ -z "$back" ] || return 0
         pnpm=$answer
     fi
     if [ -n "$pm2_given" ]; then
         from_flag "Install PM2 and start it at boot" --pm2 yes
-    elif [ -z "$pm2" ]; then
-        ask_yes "Also install PM2 and start it at boot? It keeps Node.js apps running" n
-        pm2=$answer
+        return 0
     fi
+    if can_ask && [ "$pm2_boot" -eq 1 ] && brings pm2; then
+        pm2_asked=1
+        ask_yes "Update PM2 too? It is one of your global packages, and starts at boot" "$update_default"
+    else
+        ask_yes "Also install PM2 and start it at boot? It keeps Node.js apps running" n
+    fi
+    [ -z "$back" ] || return 0
+    pm2=$answer
+    if can_ask && [ "$pm2_boot" -eq 1 ] && [ "$pm2" -eq 0 ]; then
+        ask_yes "Uninstall PM2? It starts at boot now, and all its apps stop" n
+        [ -z "$back" ] || return 0
+        pm2_remove=$answer
+    fi
+}
+
+# Usage: remove_pm2_boot FOLDER. Takes PM2 out of the start at boot, and stops it with all its apps. FOLDER has the pm2 command.
+remove_pm2_boot() {
+    pm2_service=pm2-$(id -un).service
+    pm2_file=/etc/systemd/system/$pm2_service
+    if [ -e "$pm2_file" ]; then
+        sudo true || fail "PM2 starts at boot, and removing that needs sudo. Run this as a user who can use sudo. Nothing was removed."
+        run sudo systemctl disable --now "$pm2_service" </dev/null || warn "Could not stop the service '$pm2_service'."
+        run sudo rm -f "$pm2_file" </dev/null
+        run sudo systemctl daemon-reload </dev/null || debug "systemd reads its files again at the next start."
+    else
+        debug "PM2 does not start at boot, as there is no '$pm2_file'."
+    fi
+    # Without the service it can still run in the background.
+    if [ -S "$HOME/.pm2/rpc.sock" ] && [ -x "$1/pm2" ]; then
+        run_in_path "$1" pm2 kill || warn "Could not stop PM2. Its apps end when this computer restarts."
+    fi
+}
+
+# Usage: remove_package NAME. Uninstalls a global package of the Node.js version in $old_bin.
+remove_package() {
+    if [ ! -x "$old_bin/npm" ]; then
+        debug "There is no npm in '$old_bin', so '$1' is not there either."
+    elif run_in_path "$old_bin" npm uninstall -g "$1"; then
+        success "'$1' is uninstalled."
+    else
+        warn "Could not uninstall '$1'. Do it yourself: npm uninstall -g $1"
+    fi
+}
+
+# Removes PM2 and pnpm when the user said so.
+remove_unwanted() {
+    [ $((pnpm_remove + pm2_remove)) -gt 0 ] || return 0
+    old_bin=$(with_nvm nvm which default 2>/dev/null) || old_bin=
+    old_bin=${old_bin%/*}
+    if [ "$pm2_remove" -eq 1 ]; then
+        remove_pm2_boot "$old_bin"
+        pm2_boot=0
+        remove_package pm2
+    fi
+    [ "$pnpm_remove" -eq 0 ] || remove_package pnpm
+}
+
+# Usage: remove_nvm_lines FILE. Takes the lines that the installer of nvm itself writes out of FILE, which is saved first. Only whole
+# lines that start at the left count, as one inside an "if" can be all that is in there.
+remove_nvm_lines() {
+    [ -f "$1" ] || return 0
+    awk '
+        /^export NVM_DIR=/ { next }
+        /^(\[ -s "\$NVM_DIR\/(nvm\.sh|bash_completion)" \] && )?(\\?\.|source) "\$NVM_DIR\/(nvm\.sh|bash_completion)"[ \t]*(#.*)?$/ { next }
+        { print }
+    ' "$1" >"$work_dir/new"
+    if cmp -s "$1" "$work_dir/new"; then
+        debug "'$1' has no lines of the installer of nvm."
+    else
+        block_save "$1"
+        block_write "$1"
+    fi
+    ! grep -Eq '^[^#]*nvm\.sh' "$1" || warn "'$1' still has a line of your own that loads nvm. Remove it yourself."
+}
+
+# Removes nvm with all its Node.js versions and their global packages, PM2 at boot, and the lines in the shell files that load them.
+uninstall() {
+    node_bin=$(with_nvm nvm which default 2>/dev/null) || node_bin=
+    node_bin=${node_bin%/*}
+    remove_pm2_boot "$node_bin"
+    # .profile and .bash_profile never get our block, but the installer of nvm can choose them.
+    for shell_file in .bashrc .zshrc .profile .bash_profile; do
+        remove_block "$HOME/$shell_file" node
+        case $other_node in
+            'nvm in'*) debug "The other lines about nvm in '$HOME/$shell_file' stay, as they can be for the one that stays." ;;
+            *) remove_nvm_lines "$HOME/$shell_file" ;;
+        esac
+    done
+    run rm -rf "$NVM_DIR"
+    success "nvm, its Node.js versions and their global packages are removed."
+    [ -z "$other_node" ] || log "There is also a Node.js that is not from '$NVM_DIR': $other_node. It stays as it is."
+    # The question names this folder, so one that PNPM_HOME points to stays.
+    [ "$delete_data" -eq 0 ] || delete_data_folder "$HOME/.local/share/pnpm"
+    [ ! -e "$pnpm_home" ] || log "The packages of pnpm are still in '$pnpm_home'. If you do not need them, delete that folder yourself."
+    warn_session "Open a new terminal, as this one still knows the old Node.js."
 }
 
 main() {
     load_shared common.sh questions.sh
     state_start "$@"
     defaults=0
+    uninstall=0
+    delete_data=
     node_version=
     node_bin=
     pnpm=
@@ -388,6 +488,10 @@ main() {
     left_out=
     pm2_boot=0
     pm2_brought=0
+    # Whether PM2 had a question about its update, and which of the two must go.
+    pm2_asked=0
+    pm2_remove=0
+    pnpm_remove=0
     pnpm_home=${PNPM_HOME:-$HOME/.local/share/pnpm}
     tab=$(printf '\t')
     while [ $# -gt 0 ]; do
@@ -396,6 +500,8 @@ main() {
             --node-skip-global-packages) bring=0; shift ;;
             --pnpm) pnpm=1; shift ;;
             --pm2) pm2=1; shift ;;
+            --uninstall) uninstall=1; shift ;;
+            --delete-data) delete_data=1; shift ;;
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
@@ -403,6 +509,7 @@ main() {
             *) fail "Unknown option: '$1'. Usage: $usage" ;;
         esac
     done
+    [ -z "$delete_data" ] || [ "$uninstall" -eq 1 ] || fail "--delete-data needs --uninstall."
 
     machine_start
     machine_no_sudo "installs for your own user"
@@ -415,11 +522,25 @@ main() {
     export NVM_DIR="$HOME/.nvm"
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
-    back_run questions 'node_version bring packages left_out pnpm pm2'
+    if [ "$uninstall" -eq 1 ]; then
+        if [ -n "$delete_data" ]; then
+            from_flag "Keep the packages of pnpm" --delete-data no
+        elif [ -n "${FEBKOSQ8_SETUP_STEPS:-}" ]; then
+            # setup-machine.sh has asked it already, and gives the option after a no.
+            delete_data=0
+        else
+            ask_delete_data node "$HOME"
+        fi
+        uninstall
+        return 0
+    fi
+    back_run questions 'node_version bring packages left_out pnpm pm2 pm2_asked pm2_remove pnpm_remove'
     debug "Node.js version: $node_version. pnpm: $pnpm. PM2: $pm2. Bring global packages: $bring."
+    debug "Uninstall pnpm: $pnpm_remove. Uninstall PM2: $pm2_remove."
 
     # PM2 needs sudo at the very end, so its password is asked for now, with the other questions.
     [ "$pm2" -eq 0 ] || sudo true || fail "PM2 needs sudo to start at boot. Run this as a user who can use sudo, or leave PM2 out."
+    remove_unwanted
 
     nvm_now=
     [ ! -s "$NVM_DIR/nvm.sh" ] || nvm_now=$(with_nvm nvm --version 2>/dev/null) || :

@@ -273,11 +273,91 @@ fake_users me ubuntu
 fake_all_steps
 arrow_down=$'\e[B'
 test_case "setup-machine: the questions choose the user and the steps, and lead back to the table"
-# The second user. Then only base-system, back to the table, and latest-git with it.
-answer_script asked setup-machine.sh "2|c |\$|$arrow_down$arrow_down |"
+# The second user. Then only base-system, back to the table, and latest-git with it. The three programs that lost their tick stay.
+answer_script asked setup-machine.sh "2|c |\$|$arrow_down$arrow_down ||||"
 check asked "exit code 0" has_exit_code 0
 check asked "the ticked steps run" equals 'base-system latest-git' "$(steps_run asked)"
 check asked "the steps get no --defaults" equals '' "$(options_of asked base-system)"
+
+#@ setup-machine
+# The fakes have Fail2Ban, Docker and cloudflared.
+reset_system
+fake_users me
+fake_all_steps
+fake_step cloudflared 'exit 3'
+test_case "setup-machine: a program that lost its tick is uninstalled after a yes"
+answer_script unticked setup-machine.sh 'c |n|y|y|y' --no-state-file
+check unticked "exit code 1, as one failed" has_exit_code 1
+check unticked "the default is no" shows "'docker' is set up here but not ticked. Uninstall it? .*(y/N): "
+check unticked "the ticked step runs first, and the one with a no does not run" \
+    equals 'base-system docker cloudflared' "$(steps_run unticked)"
+check unticked "a ticked step is not uninstalled" equals '--no-state-file' "$(options_of unticked base-system)"
+check unticked "the script of the program removes it" equals '--uninstall --no-state-file' "$(options_of unticked docker)"
+check unticked "the table says what was done" shows '^uninstall docker  *Done '
+check unticked "the command for the rest uninstalls too" shows 'sh -s -- --uninstall cloudflared --user me --no-state-file$'
+
+#@ setup-machine
+reset_system
+fake_users me
+fake_all_steps
+fake_step docker 'exit 4'
+mkdir -p "$test_folder/root/var/lib/docker"
+test_case "setup-machine: the data of Docker has its own question, right after the yes"
+# Fail2Ban stays and Docker goes. Then comes its data, before the question about cloudflared.
+answer_script data-kept setup-machine.sh 'c|n|y||n|y' --no-state-file
+check data-kept "the default is to keep it" shows "Keep the images, containers and volumes of Docker and its containerd?.*(Y/n): "
+check data-kept "Enter keeps it" equals '--uninstall --no-state-file' "$(options_of data-kept docker)"
+answer_script data-deleted setup-machine.sh 'c|n|y|n|n|y' --no-state-file
+check data-deleted "after a no the script of Docker deletes it" \
+    equals '--uninstall --delete-data --no-state-file' "$(options_of data-deleted docker)"
+check data-deleted "the command for the rest deletes it too" \
+    shows 'sh -s -- --uninstall docker --delete-data docker --user me --no-state-file$'
+
+test_case "setup-machine: --delete-data"
+run_script data-option setup-machine.sh --defaults --no-state-file --uninstall docker,node --delete-data node
+check data-option "the step in it gets the option" \
+    equals '--defaults --uninstall --delete-data --no-state-file' "$(options_of data-option node)"
+check data-option "the other one does not" equals '--defaults --uninstall --no-state-file' "$(options_of data-option docker)"
+run_script data-alone setup-machine.sh --defaults --uninstall node --delete-data docker
+check data-alone "exit code 1" has_exit_code 1
+check data-alone "an error when Docker is not uninstalled" shows "ERROR.*'docker' is in --delete-data, so it must be in --uninstall too"
+run_script no-data setup-machine.sh --defaults --uninstall fail2ban --delete-data fail2ban
+check no-data "an error for a step without data" shows "ERROR.*The step 'fail2ban' has no data to delete"
+
+#@ setup-machine
+reset_system
+fake_users me
+fake_all_steps
+echo 'Banner /etc/issue.net' >> "$test_folder/root/etc/ssh/sshd_config"
+fake apt-config "echo 'APT::Periodic::Unattended-Upgrade \"1\";'"
+echo '#session optional pam_motd.so' > "$test_folder/root/etc/pam.d/sshd"
+test_case "setup-machine: settings that our script did not make are not offered to uninstall"
+# No to Fail2Ban, Docker and cloudflared. Then only quiet-messages comes, as that leaves no mark.
+answer_script not-ours setup-machine.sh 'c|n|n|n|y|y' --no-state-file
+check not-ours "exit code 0" has_exit_code 0
+check not-ours "only quiet-messages is uninstalled" equals 'quiet-messages' "$(steps_run not-ours)"
+check not-ours "no question about the banner or the updates" not shows "'\(login-messages\|auto-updates\)' is set up here but"
+
+#@ setup-machine
+reset_system
+fake_users me
+fake_all_steps
+test_case "setup-machine: nothing ticked and nothing uninstalled"
+answer_script nothing setup-machine.sh 'c|n|n|n' --no-state-file
+check nothing "exit code 0" has_exit_code 0
+check nothing "it says that there is nothing to do" shows 'INFO.*there is nothing to do'
+check nothing "no step runs" equals '' "$(steps_run nothing)"
+
+test_case "setup-machine: --uninstall"
+run_script given setup-machine.sh --defaults --no-state-file --uninstall docker,node
+check given "exit code 0" has_exit_code 0
+check given "only these run, in our order" equals 'node docker' "$(steps_run given)"
+check given "the one of the user runs as the user" called "node got: no caller no nvm $home_folder"
+check given "it gets the option" equals '--defaults --uninstall --no-state-file' "$(options_of given node)"
+run_script cannot setup-machine.sh --defaults --uninstall harden-ssh
+check cannot "an error for a step that cannot be uninstalled" shows "ERROR.*The step 'harden-ssh' cannot be uninstalled"
+run_script both setup-machine.sh --defaults --steps node --uninstall node
+check both "an error for a step in both options" shows "ERROR.*'node' is in --steps and in --uninstall"
 
 #@ setup-machine
 # An arrow up from the first row goes to the last one, so the third is on remote-desktop. GNOME 49 is no desktop that xRDP can open.
@@ -294,8 +374,8 @@ answer_script no-desktop setup-machine.sh "a$to_remote_desktop |y"
 check no-desktop "exit code 0" has_exit_code 0
 check no-desktop "the row is off limits and says why" shows '^  > \[-\] remote-desktop  *Set up, not by our script  *Needs a desktop$'
 check no-desktop "Select all and Space leave it out" equals "$without_remote_desktop" "$(steps_run no-desktop)"
-TERM=dumb answer_script numbers setup-machine.sh $'none|15||\x03' --no-state-file
-check numbers "its number does nothing, so nothing is ticked" shows 'ERROR.*Tick at least one step'
+TERM=dumb answer_script numbers setup-machine.sh 'none|15||n|n|n' --no-state-file
+check numbers "its number does nothing, so nothing is ticked" shows 'INFO.*No step is ticked'
 run_script no-questions setup-machine.sh --defaults
 check no-questions "--defaults leaves it out" not called_like '^remote-desktop options'
 run_script given setup-machine.sh --defaults --steps docker,remote-desktop
@@ -306,7 +386,7 @@ check given "--steps: no step runs" equals '' "$(steps_run given)"
 
 test_case "setup-machine: remote-desktop can be ticked with a desktop"
 fake xfce4-session ':'
-answer_script with-desktop setup-machine.sh "c$to_remote_desktop |y" --no-state-file
+answer_script with-desktop setup-machine.sh "c$to_remote_desktop |n|n|n|y" --no-state-file
 check with-desktop "exit code 0" has_exit_code 0
 check with-desktop "it runs" equals remote-desktop "$(steps_run with-desktop)"
 

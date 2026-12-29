@@ -48,7 +48,7 @@ check first-run "exit code 0" has_exit_code 0
 check first-run "root and password login were on" called_like "harden-ssh.sh .*--ssh-allow-root-login --ssh-allow-password-login"
 check first-run "the first lines are our header and the full time in UTC" \
     equals "# fus: answers of the last run of proxmox-container
-# Managed by fus: https://github.com/febkosq8/utils-scripts
+# Managed by fus: https://github.com/febkosq8/utils-scripts @ v$(version_of proxmox-container.sh)
 $script_time" "$(head -3 "$test_folder/first-answers")"
 check first-run "exactly these answers are in it" equals "disk 20
 memory 1024

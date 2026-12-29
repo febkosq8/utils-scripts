@@ -9,7 +9,7 @@ They work on systems that use systemd and `apt`, `dnf` or `pacman`, such as Debi
 > [!TIP]
 > You can run a script again. It updates its own settings and leaves the rest alone.
 
-A file that a script manages as a whole starts with a line such as `# fus: SSH server settings`. fus is short for febkosq8-utils-scripts. Put your own lines in another file, as the next run replaces all of it. In a file that is also yours, such as `.bashrc`, our part is between a line that ends in `- start` and one that ends in `- end`. Put your own lines outside of those two. The line `# Last sync:` has the time of the last run that wrote it.
+A file that a script manages as a whole starts with a line such as `# fus: SSH server settings`. fus is short for febkosq8-utils-scripts. Put your own lines in another file, as the next run replaces all of it. In a file that is also yours, such as `.bashrc`, our part is between a line that ends in `- start` and one that ends in `- end`. Put your own lines outside of those two. The line `# Managed by fus:` ends with the version of the script that wrote it, such as `@ v1.9.0`. The line `# Last sync:` has the time of the last run that wrote it.
 
 ## Options
 
@@ -122,6 +122,11 @@ curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/se
 curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/setup-machine.sh | sudo sh -s -- --defaults
 ```
 
+```sh
+# Uninstall Node.js and Docker
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/setup-machine.sh | sudo sh -s -- --uninstall node,docker
+```
+
 Sets up a machine with the newest version of these scripts. The machine can be new, or set up already, also by hand or with an older version. It works on `apt`, `dnf` and `pacman` systems. It looks at what is set up, shows all steps in a table, and runs the script of each ticked step in the order above. Each script asks its own questions. If a step fails, the others still run. At the end a table shows how each step went, with a command that runs only the ones that are not done. Below it, it says once if you should test SSH from a new terminal, or log in again.
 
 > [!CAUTION]
@@ -130,6 +135,8 @@ Sets up a machine with the newest version of these scripts. The machine can be n
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `--steps <stepName>,<stepName>` | Runs only these steps, without the table. A step has the name of its script without `.sh`. You can repeat it. | The steps that start ticked |
+| `--uninstall <stepName>,<stepName>` | Uninstalls what these steps set up, without the table. It runs after the steps of `--steps`. You can repeat it. | `<none>` |
+| `--delete-data <stepName>,<stepName>` | Also deletes the data of these steps, for good. It works for `tailscale`, `node`, `docker`, `cloudflared` and `vscode-tunnel`, and each one must be in `--uninstall` too. You can repeat it. | `<none>` |
 | `--user <userName>` | The user for the steps that do not run as root. | The user who called `sudo`, or the only normal user |
 
 The steps `git`, `shell-profile`, `node` and `vscode-tunnel` run as your user, the others as root. It does not run on a Proxmox host. Run it inside each container or VM.
@@ -154,6 +161,25 @@ What is set up starts ticked, and `base-system` always does. So on a new machine
 | `vscode-tunnel` | When there is no normal user |
 
 You cannot tick `remote-desktop` on a machine without a desktop that xRDP can open. Its box is `[-]` then, and `--steps remote-desktop` stops with an error. See [Remote Desktop](#remote-desktop) for the desktops that work.
+
+When one of these is set up but not ticked, the script asks if it must be uninstalled. Without a yes it stays, and `--defaults` never uninstalls anything by itself. When a step has data here, a second question asks if that stays. In the table below, *Asked* marks it. Login messages and automatic updates are only offered when our script set them up. The script of each one does the same with `--uninstall`, and also deletes the data with `--delete-data`:
+
+| Step | What goes | What stays |
+| --- | --- | --- |
+| `latest-git` | The package source of the newest Git | Git, in the version it has |
+| `tailscale` | Tailscale and its network forwarding file. Not when the firewall allows SSH over Tailscale only, or not at all | *Asked:* the sign-in on this machine |
+| `fail2ban` | Fail2Ban and our settings | Your own settings files |
+| `shell-profile` | Our settings in `.bashrc` and `.zshrc`, and the zsh plugins from GitHub | Your own lines, zsh and your default shell |
+| `node` | nvm, all its Node.js versions and global packages, PM2 at boot, and the lines in `.bashrc` and `.zshrc` that load them | A Node.js from another source. *Asked:* the packages in the folder of pnpm |
+| `docker` | Docker and its package source. All containers stop | *Asked:* images, containers and volumes |
+| `cloudflared` | cloudflared, its service with the token in it, and its package source | *Asked:* the sign-in and the tunnel settings, in `~/.cloudflared` and `/etc/cloudflared` |
+| `login-messages` | The banner and the login summary | A copy of the banner, and an `/etc/ssh/sshrc` of your own |
+| `vscode-tunnel` | The tunnel service, its sign-in and the program | *Asked:* the settings in `~/.vscode/cli` |
+| `remote-desktop` | xRDP, its firewall rule and our `.xsession` files | The desktop, and a copy of each `.xsession` |
+| `quiet-messages` | The `#` in front of the lines that show the welcome text. The package news of Ubuntu is on again | Everything else in these files |
+| `auto-updates` | Our settings and update times. Security updates then do not install by themselves anymore, unless the system has its own settings for that | The package that installs the updates |
+
+The steps `base-system`, `create-user`, `git`, `harden-ssh` and `firewall` have no uninstall, as removing them could lock you out or open the machine. Without a tick, they stay as they are.
 
 With `--defaults`, Tailscale and VS Code Tunnel do not wait for a sign-in. With `--state-dir`, only the steps that run as root write their state file there.
 
@@ -291,6 +317,10 @@ Installs the newest Git from a source that your system trusts:
 | Rocky Linux and other RHEL-like systems | The system's own packages, which can be behind the newest release |
 | Arch | The system's own packages. This updates the whole system, because Arch does not support updating one package alone |
 
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--uninstall` | Removes that package source instead. See [Machine Setup](#machine-setup) for what stays. | Off |
+
 ## Git
 
 **Interactive mode** - asks for the settings.
@@ -325,6 +355,7 @@ Installs Git if it is missing, and sets your name and email.
 | `--git-email <gitEmail>` | The email on your commits. | The GitHub account's with `--github-user`, or else your current Git email, or else the GPG key's. Required without any |
 | `--git-gpg-signing-key <gpgKeyId>` | Signs every commit with this GPG key, which is in your keyring already. | `<none>` |
 | `--git-add-private-gpg-key <pathToPrivateGpgKey>` | Imports the private GPG key in this file into your keyring, and signs every commit with it. Installs GnuPG if it is missing. Cannot be used with `--git-gpg-signing-key`. | `<none>` |
+| `--git-delete-gpg-key <gpgKeyId>` | Deletes this GPG key, also its private part, from your keyring. Without a copy it is gone for good. If Git signs with it, signing stops. | `<none>` |
 | `--git-use-github-ssh` | Uses SSH for every GitHub address, even ones that start with `https://`. | Off |
 
 > [!IMPORTANT]
@@ -343,7 +374,7 @@ To make a file with your GPG key, run this where the key is now, and delete the 
 
 A key with a password keeps it. The script never asks for that password, but gpg does when you commit. Over SSH that needs `GPG_TTY`, which the [Shell profile](#shell-profile) settings set.
 
-A signing key or GitHub over SSH from an earlier run stays on when you leave the option out. To stop signing, choose `<none>` when the script asks for the key. A key that has expired, is revoked or is not made for signing is refused.
+A signing key or GitHub over SSH from an earlier run stays on when you leave the option out. To stop signing, choose `<none>` when the script asks for the key. It then also asks for each key in the list if it must be deleted. Without a yes it stays. To stop SSH for GitHub addresses, say no when the script asks to keep it. A key that has expired, is revoked or is not made for signing is refused.
 
 Settings of your own stay: `pull.rebase`, `gpg.program` and other short forms for GitHub addresses. A signing key that cannot sign stays too, with a warning, unless you choose another one.
 
@@ -375,6 +406,8 @@ Installs Tailscale, prints a sign-in link and turns on automatic updates. On a d
 | `--tailscale-exit-node` | Lets your other devices send all their internet traffic through this one. | Off |
 | `--tailscale-accept-routes` | Uses networks that other devices share. | Off |
 | `--tailscale-sign-in-later` | Does not wait for the sign-in. Shows the command that signs in later and then applies your settings. | Off |
+| `--uninstall` | Removes Tailscale instead, and asks if the sign-in stays. See [Machine Setup](#machine-setup) for what stays. | Off |
+| `--delete-data` | With `--uninstall`: also deletes the sign-in, so a later install must sign in again. | Off |
 
 Shared networks and exit nodes also need your approval in the [Tailscale admin console](https://login.tailscale.com/admin/machines).
 
@@ -529,6 +562,7 @@ Bans an address after too many failed SSH logins. By default that is one hour, a
 | `--fail2ban-never-ban <addressOrRange>` | Never ban this address or range, such as `192.168.1.0/24`. Repeat it for more. This computer and Tailscale devices are never banned. | What is set now, else `<none>` |
 | `--fail2ban-ban-after-failed-logins <failedLoginCount>` | Ban after this many failed logins. | What you set before, else `3` |
 | `--fail2ban-ban-duration <banDuration>` | How long a ban lasts, such as `30m`, `1h` or `7d`. | What you set before, else `1h` |
+| `--uninstall` | Removes Fail2Ban instead. See [Machine Setup](#machine-setup) for what stays. | Off |
 
 The settings start with what Fail2Ban uses now, also from your own `jail.local`, and `--defaults` keeps them. A value that the script does not take, such as a ban without an end or a host name, stays as it is.
 
@@ -561,8 +595,13 @@ Adds the [Bash settings](./bashrc.bash) to `~/.bashrc`: longer history, Vim as t
 | --- | --- | --- |
 | `--zsh` | Also installs zsh and adds the [zsh settings](./zshrc.zsh) to `~/.zshrc`. | Off |
 | `--default-zsh` | Does the same, and makes zsh your default shell. | Off |
+| `--bash-clear-old-settings` | Clears your own lines in `~/.bashrc`. | Off |
+| `--zsh-clear-old-settings` | Sets up zsh too, and clears your own lines in `~/.zshrc`. | Off |
+| `--uninstall` | Takes our settings out of both files instead. See [Machine Setup](#machine-setup) for what stays. | Off |
 
-Running the script again updates the settings for zsh too, if they are there. If your old block loaded nvm or pnpm, the block of the Node.js script is added, so they keep working. When a block changes, your old file is first saved next to it, with the time in its name.
+The first time that our settings go into a `~/.bashrc` or `~/.zshrc` with lines of your own, the script asks if those stay. A no clears them, and the old file is saved next to it, with the time in its name. Lines from the default file of your system, in `/etc/skel`, do not count as your own, and a clear puts that file back. If your own lines loaded nvm or pnpm, the block of the Node.js script takes their place. With `--defaults` they stay.
+
+Running the script again updates the settings for zsh too, if they are there. If you say no to zsh then, it asks if they must leave `~/.zshrc`. If your old block loaded nvm or pnpm, the block of the Node.js script is added, so they keep working. When a block changes, your old file is first saved next to it, with the time in its name.
 
 zsh gets two plugins, for suggestions and colors: [zsh-autosuggestions](https://github.com/zsh-users/zsh-autosuggestions) and [zsh-syntax-highlighting](https://github.com/zsh-users/zsh-syntax-highlighting). They come from the packages of your system. RHEL-like systems have them only in EPEL for version 9, and not at all for version 10.
 
@@ -588,11 +627,13 @@ curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/do
 curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/docker.sh | sudo sh -s -- --user <userName>
 ```
 
-Installs and starts Docker.
+Installs and starts Docker. The script lists the users of this machine, and the ones who can run Docker without `sudo` are ticked. When you untick one, it asks if that must be taken away. `--user` and `--defaults` never take it from anyone.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `--user <userName>` | Lets this user run Docker without `sudo`. | `<none>` |
+| `--uninstall` | Removes Docker instead, and asks if its data stays. See [Machine Setup](#machine-setup) for what stays. | Off |
+| `--delete-data` | With `--uninstall`: also deletes all images, containers and volumes of Docker and its containerd, for good. A volume can hold a database. A folder that is a link or has something mounted in it stays, with a warning. | Off |
 
 > [!WARNING]
 > Running Docker without `sudo` gives this user the same power as root.
@@ -626,6 +667,8 @@ If Node.js is here from another source, such as apt, the script names it and ask
 
 Each Node.js version has its own global npm packages. So the script shows the ones you have now, and installs their newest versions in the new Node.js version. Global packages of pnpm are updated too. Old Node.js versions stay. If PM2 starts at boot, it is set to use the new version, and the script shows how to move your running apps.
 
+If pnpm came from npm, or PM2 starts at boot, the script asks if it must be updated. After a no, it asks if it must be uninstalled. Without a yes it stays.
+
 > [!WARNING]
 > Only pnpm and packages whose files match the npm registry come along. Linked packages and those from git or a file are named, so you can add them again yourself.
 
@@ -635,6 +678,8 @@ Each Node.js version has its own global npm packages. So the script shows the on
 | `--node-skip-global-packages` | Does not bring your global packages along or update them. | Off |
 | `--pnpm` | Also installs pnpm. | Off |
 | `--pm2` | Also installs PM2 and starts it at boot. Run `pm2 save` after you start your apps. | Off |
+| `--uninstall` | Removes nvm and all its Node.js versions instead, and asks if the packages of pnpm stay. See [Machine Setup](#machine-setup) for what stays. | Off |
+| `--delete-data` | With `--uninstall`: also deletes `~/.local/share/pnpm`, with the packages of pnpm, and pnpm too if it is in there. A folder that is a link or has something mounted in it stays, with a warning. | Off |
 
 ## Cloudflared
 
@@ -653,6 +698,11 @@ curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/cl
 
 Installs the program only. To sign in and make a tunnel, run `cloudflared tunnel login`.
 
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--uninstall` | Removes cloudflared instead, and asks if its data stays. See [Machine Setup](#machine-setup) for what stays. | Off |
+| `--delete-data` | With `--uninstall`: also deletes the sign-in and the tunnel settings, for good: `/etc/cloudflared`, and `~/.cloudflared` of root and of you. | Off |
+
 ## Login Messages
 
 **Run** - asks nothing.
@@ -669,6 +719,10 @@ curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/lo
 ```
 
 Shows a [warning banner](./login-banner.txt) before login, and a [summary](./login-summary.sh) of the system and its recent alerts after login. The script keeps a dated copy of a banner or an `/etc/ssh/sshrc` that it replaces. If a user may not read a log, the summary says so for that log.
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--uninstall` | Removes the banner and the summary instead. See [Machine Setup](#machine-setup) for what stays. | Off |
 
 ## VS Code Tunnel
 
@@ -697,6 +751,8 @@ You sign in with GitHub or Microsoft, and answer Microsoft's licence question yo
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `--vscode-tunnel-sign-in-later` | Only installs the program. Shows the commands that sign in and start the tunnel later. | Off |
+| `--uninstall` | Removes the tunnel instead, and asks if its settings stay. See [Machine Setup](#machine-setup) for what stays. | Off |
+| `--delete-data` | With `--uninstall`: also deletes the settings in `~/.vscode/cli`. | Off |
 
 > [!WARNING]
 > Whoever gets into your GitHub or Microsoft account can open this computer as your user through the tunnel.
@@ -730,6 +786,7 @@ It does not work on Arch, which has xRDP only in the AUR. Arch does not check th
 | `--user <userName>` | The user who opens the desktop. | `<none>`, required |
 | `--remote-desktop-session <desktopName>` | `xfce`, `gnome` or `kde`. | The desktop in `.xsession`, else required |
 | `--remote-desktop-interface <interfaceName>` | The only network interface that may connect. | The interface where port 3389 is open now, else required |
+| `--uninstall` | Removes xRDP instead, and needs no other option. See [Machine Setup](#machine-setup) for what stays. | Off |
 
 > [!WARNING]
 > Everyone on the network you pick sees the login screen, so `tailscale0` is the safest choice.
@@ -752,6 +809,10 @@ curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/qu
 ```
 
 Hides the welcome text of the system at SSH login, such as `Welcome to Ubuntu`. On Arch this also hides it when you log in at the machine itself. On Ubuntu it also hides the Ubuntu Pro news that `apt` shows. The other systems have no such news.
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--uninstall` | Shows the welcome text and the news again instead. | Off |
 
 ## Automatic Updates
 
@@ -792,8 +853,9 @@ What is set on the system already stays, also when you set it by hand: the updat
 | `--auto-updates-reboot-after <minuteCount>` | Restarts the system this many minutes after the update has finished, from 1 to 1440, only when an update needs it. | What is set now, else `20` |
 | `--auto-updates-reboot-at <hour>:<minute>` | Restarts the system at this time instead, such as `03:45`, only when an update needs it. | What is set now, else not used |
 | `--auto-updates-no-reboot` | Never restarts the system by itself. | What is set now, else off |
+| `--uninstall` | Removes our settings instead. Security updates can then stop installing by themselves. See [Machine Setup](#machine-setup) for what stays. | Off |
 
-Use only one of these three options.
+Use only one of the first three options.
 
 > [!WARNING]
 > Unless you set something else, the system restarts by itself 20 minutes after the update has finished, only when an update needs it. All apps then stop for a short time. To stop a planned restart, run `sudo shutdown -c`.

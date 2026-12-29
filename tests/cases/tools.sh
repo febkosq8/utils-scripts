@@ -380,16 +380,19 @@ check npm-fails "your own line stays" file_has "$home_folder/.bashrc" "^mine$"
 reset_system
 fake_node_packages
 test_case "node: global packages can stay behind"
-answer_script answer-no node.sh 'n||' --node-version 24
+# The other answers: no pnpm, no update of PM2, and it is not uninstalled.
+answer_script answer-no node.sh 'n|||' --node-version 24
 check answer-no "the answer no: exit code 0" has_exit_code 0
 check answer-no "the table has a header" shows "^  Package  *Version now"
 check answer-no "the table has a row for a package" shows "^  @me/tool  *1\.0\.0"
 check answer-no "the question has the count" shows "Bring your '4' global packages along, in their newest versions? (Y/n): "
 check answer-no "npm installs nothing" not called_like "npm install"
 check answer-no "pnpm is not called" not called_like pnpm
+check answer-no "PM2 stays by default" shows "Uninstall PM2?.*(y/N): "
+check answer-no "nothing is uninstalled" not called_like "npm uninstall"
 
 test_case "ask: node, going back changes an answer"
-answer_script back node.sh 'n|y|$|n|' --node-version 24
+answer_script back node.sh 'n|y|$|n||' --node-version 24
 check back "exit code 0" has_exit_code 0
 check back "pnpm is not called" not called_like pnpm
 
@@ -404,11 +407,28 @@ fake_node_packages
 mkdir -p "$home_folder/.nvm/alias"
 echo 22 > "$home_folder/.nvm/alias/default"
 test_case "ask: node, a rerun and answers that are known"
-answer_script rerun node.sh '||'
+answer_script rerun node.sh '|||'
 check rerun "exit code 0" has_exit_code 0
 check rerun "Enter keeps the Node.js version of the earlier run" called "nvm install 22"
-check rerun "PM2 comes along, so it is told and not asked" shows "PM2 is one of your global packages"
+check rerun "PM2 comes along by default" shows "Update PM2 too?.*(Y/n): "
 check rerun "PM2 is installed once" equals 1 "$(count_calls rerun "npm install -g pm2@latest")"
+
+#@ node
+reset_system
+fake_node_packages
+echo "$installed/pnpm:pnpm@1.0.0" >> "$test_folder/list"
+fake id 'case "$*" in -u) echo 1000 ;; -un) echo me ;; esac'
+pm2_service_file=$test_folder/root/etc/systemd/system/pm2-me.service
+touch "$pm2_service_file"
+test_case "ask: node, pnpm and PM2 are uninstalled after a yes"
+# The answers: the packages come along, but not pnpm and PM2, and both go.
+answer_script removed node.sh '|n|y|n|y' --node-version 24
+check removed "exit code 0" has_exit_code 0
+check removed "pnpm goes" called "npm uninstall -g pnpm"
+check removed "PM2 goes" called "npm uninstall -g pm2"
+check removed "PM2 does not start at boot anymore" called "sudo systemctl disable --now pm2-me.service"
+check removed "they do not come back" not called_like "npm install.*pnpm\|npm install.*pm2\|pm2 startup"
+check removed "another package still comes along" called "npm install -g good@latest"
 
 #@ node
 reset_system
@@ -549,10 +569,17 @@ check with-user "the name is told" shows "INFO.* Name for your commits: 'The Oct
 check with-user "the email is told" shows "INFO.* Email for your commits: 'octocat@example.com', from --github-user\. Not asked\."
 check with-user "the name and the email are not asked" not shows "==> .*for your commits"
 
-answer_script rerun git.sh '||'
+answer_script rerun git.sh '|||'
 check rerun "the rerun: exit code 0" has_exit_code 0
 check rerun "the name of the first run is the default" shows "for your commits \[The Octocat\]: "
-check rerun "SSH for GitHub is told" shows "SSH for every GitHub address already"
+check rerun "SSH for GitHub stays by default" shows "Keep using SSH for every GitHub address?.*(Y/n): "
+
+test_case "git: a no stops SSH for GitHub addresses"
+HOME=$home_folder git config --global --add url.git@github.com:.insteadOf gh:
+answer_script no-ssh git.sh '|||n'
+check no-ssh "exit code 0" has_exit_code 0
+check no-ssh "only your own short form stays" equals gh: \
+    "$(HOME=$home_folder git config --global --get-all url.git@github.com:.insteadOf)"
 
 #@ docker
 reset_system
@@ -562,12 +589,20 @@ fake getent '
         passwd) for user in root me ubuntu; do echo "$user:x:1000:1000::/home/$user:/bin/sh"; done ;;
         *) echo "$2:x:1:1::$TEST_FOLDER/root/home/$2:/bin/sh" ;;
     esac'
-test_case "ask: docker, every user has it already"
-answer_script all-members docker.sh ''
-check all-members "exit code 0" has_exit_code 0
-check all-members "one line says that nobody is left, and who has it" \
-    shows_times 1 "no other user to give Docker without sudo\. Users who have it already: root,me,ubuntu$"
-check all-members "nothing says that no user may" not shows "Docker without sudo: <none>"
+fake gpasswd 'echo "gpasswd $*" >> "$TEST_FOLDER/calls"'
+test_case "ask: docker, a user who has it already"
+answer_script kept docker.sh ''
+check kept "Enter: exit code 0" has_exit_code 0
+check kept "Enter changes nobody" not called_like "usermod\|gpasswd"
+# The second row is me. Space takes the tick away.
+answer_script not-sure docker.sh "$arrow_down |"
+check not-sure "it asks first" shows "User 'me' can run Docker without sudo now. Take that away?.*(y/N): "
+check not-sure "Enter takes it from nobody" not called_like gpasswd
+answer_script removed docker.sh "$arrow_down |y"
+check removed "after a yes: exit code 0" has_exit_code 0
+check removed "after a yes, only this user leaves the group" equals "gpasswd -d me docker" "$(grep gpasswd "$runs/removed/calls")"
+run_script defaults docker.sh --defaults
+check defaults "--defaults changes nobody" not called_like "usermod\|gpasswd"
 
 #@ git gpg
 # The answers: no GitHub profile, the key from a file, a public key, a private key, the name, another email, two emails of which the
@@ -589,13 +624,13 @@ check typed "the output says nothing about a password" not shows "has a password
 check typed "gpg can never ask" not imports_without_batch
 check typed "no line of the key is shown" not shows SECRETPART
 
-# The answers: the key, the name and the email. SSH for GitHub is on already.
+# The answers: the key, the name, the email and SSH for GitHub, which is on already.
 test_case "ask: git, when Git signs already"
-answer_script kept git.sh "||" --no-state-file
+answer_script kept git.sh "|||" --no-state-file
 check kept "exit code 0" has_exit_code 0
 check kept "Enter keeps the key" equals AAAA000000000002 "$(git_setting user.signingkey)"
 check kept "Enter keeps signing on" equals true "$(git_setting commit.gpgsign)"
-answer_script back git.sh '|C D|$|E F|' --no-state-file
+answer_script back git.sh '|C D|$|E F||' --no-state-file
 check back "going back: exit code 0" has_exit_code 0
 check back "going back: the new name counts" equals "E F" "$(git_setting user.name)"
 HOME=$home_folder git config --global user.signingkey gone@example.com
@@ -605,15 +640,18 @@ check defaults "a warning says that it cannot sign" shows "WARN.*that cannot wor
 check defaults "the key stays, as no option or answer changes it" equals gone@example.com "$(git_setting user.signingkey)"
 check defaults "signing stays on" equals true "$(git_setting commit.gpgsign)"
 HOME=$home_folder git config --global user.signingkey AAAA000000000002
-answer_script stopped git.sh "$arrow_up||" --no-state-file
+# The second answer is for the key, which stays by default.
+answer_script stopped git.sh "$arrow_up||||" --no-state-file
 check stopped "<none>: exit code 0" has_exit_code 0
 check stopped "<none> turns signing off" equals false "$(git_setting commit.gpgsign)"
 check stopped "the output says so" shows "Git no longer signs your commits"
+check stopped "it asks if the key must go" shows "Also delete GPG key 'AAAA000000000002' of 'Plain User.*(y/N): "
+check stopped "Enter keeps the key" not called_like "--delete-secret"
 
 test_case "ask: git, the GitHub user in the Git settings is the default"
 HOME=$home_folder git config --global --unset user.name
 HOME=$home_folder git config --global github.user octocat
-answer_script github-user git.sh "n||A B|" --no-state-file
+answer_script github-user git.sh "n|||A B||" --no-state-file
 check github-user "exit code 0" has_exit_code 0
 check github-user "the output has the GitHub user" shows "Found GitHub user 'octocat' in your Git settings"
 check github-user "the import is the default" shows "Import from your GitHub profile? (Y/n)"
@@ -622,22 +660,43 @@ HOME=$home_folder git config --global --unset user.name
 cp "$test_folder/hostkey" "$home_folder/.ssh/id_ed25519"
 fake timeout 'shift; exec "$@"'
 fake ssh 'echo "Hi octocat! No shell access." >&2; exit 1'
-answer_script from-ssh-key git.sh "n||A B|" --no-state-file
+answer_script from-ssh-key git.sh "n|||A B||" --no-state-file
 check from-ssh-key "without it, the account of an SSH key: exit code 0" has_exit_code 0
 check from-ssh-key "without it, the account of an SSH key is the default" shows "Found GitHub user 'octocat', as GitHub knows an SSH key"
 
-# The answers: the key, the name and the email.
+# The answers: the key, the name, the email and SSH for GitHub.
 test_case "ask: git, when Git signs with an SSH key already"
 signing_key_file=$home_folder/signing.pub
 HOME=$home_folder git config --global gpg.format ssh
 HOME=$home_folder git config --global user.signingkey "$signing_key_file"
 HOME=$home_folder git config --global commit.gpgsign true
-answer_script ssh-kept git.sh "||" --no-state-file
+answer_script ssh-kept git.sh "|||" --no-state-file
 check ssh-kept "exit code 0" has_exit_code 0
 check ssh-kept "Keep is the default" shows "Keep (default)  *The 'ssh' key that Git signs with now"
 check ssh-kept "Enter keeps the format" equals ssh "$(git_setting gpg.format)"
 check ssh-kept "Enter keeps the key" equals "$signing_key_file" "$(git_setting user.signingkey)"
 check ssh-kept "Enter keeps signing on" equals true "$(git_setting commit.gpgsign)"
+
+test_case "git: a GPG key that is not used anymore is deleted after a yes"
+HOME=$home_folder git config --global gpg.format openpgp
+HOME=$home_folder git config --global user.signingkey plain@example.com
+answer_script deleted git.sh "$arrow_up|y|||" --no-state-file
+check deleted "exit code 0" has_exit_code 0
+check deleted "the key goes, by its fingerprint" \
+    called "gpg --batch --yes --delete-secret-and-public-key FFFFFFFFFFFFFFFFFFFFFFFFAAAA000000000002"
+check deleted "Git does not name it anymore" equals "" "$(git_setting user.signingkey)"
+check deleted "signing is off" equals false "$(git_setting commit.gpgsign)"
+
+test_case "git: --git-delete-gpg-key"
+run_script imported git.sh --defaults --no-state-file --git-add-private-gpg-key "$test_folder/gpg-plain"
+run_script also-signs git.sh --defaults --no-state-file --git-delete-gpg-key AAAA000000000002 --git-gpg-signing-key AAAA000000000002
+check also-signs "not the key that signs too" shows "ERROR.*is the one to delete and the one that signs"
+run_script with-option git.sh --defaults --no-state-file --git-delete-gpg-key AAAA000000000002
+check with-option "exit code 0" has_exit_code 0
+check with-option "the key goes" called_like "--delete-secret-and-public-key"
+check with-option "signing is off" equals false "$(git_setting commit.gpgsign)"
+run_script gone git.sh --defaults --no-state-file --git-delete-gpg-key AAAA000000000002
+check gone "an error when it is not there" shows "ERROR.*There is no private GPG key 'AAAA000000000002'"
 
 test_case "--no-state-file with questions"
 check typed "no state folder of root" not test -e "$state_folder"
@@ -645,23 +704,22 @@ check typed "no state folder of the user" not test -e "$test_folder/xdg"
 
 #@ docker
 reset_system
-test_case "ask: one entry from a list, and from a table"
+test_case "ask: docker, users from a list"
 answer_script enter docker.sh ''
 check enter "Enter: exit code 0" has_exit_code 0
-check enter "Enter takes the default" shows "INFO.*User who may run Docker without sudo: <none>"
-check enter "the default has its mark behind the first column" shows "> <none> (default)  *<none>  *<none>"
 check enter "nobody gets into the docker group" not called_like usermod
 
-answer_script arrows docker.sh $'\e[B\e[B'
-check arrows "two arrows down: exit code 0" has_exit_code 0
-check arrows "they choose the third entry" called "usermod -aG docker me"
-check arrows "the log line has the choice" shows "INFO.*User who may run Docker without sudo: me"
+answer_script arrows docker.sh "$arrow_down "
+check arrows "an arrow down and Space: exit code 0" has_exit_code 0
+check arrows "they tick the second entry" called "usermod -aG docker me"
 check arrows "the terminal has its old settings" shows "^TTY SAME"
 
-TERM=dumb answer_script number docker.sh '9|3'
+TERM=dumb answer_script number docker.sh '9|2|'
 check number "a simple terminal: exit code 0" has_exit_code 0
-check number "it asks for the number, and 9 is an error" shows "ERROR.*from 1 to '4', not '9'"
-check number "3 chooses the third entry" called "usermod -aG docker me"
+check number "9 is an error" shows "ERROR.*9"
+check number "2 ticks the second entry" called "usermod -aG docker me"
+
+test_case "ask: one entry from a list, and from a table"
 
 # A table has a header, and rows with a text of their own. No full run is needed for it. choose_rows alone is a list that is wide
 # enough, or not, for the mark of the default.

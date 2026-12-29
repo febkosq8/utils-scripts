@@ -65,8 +65,8 @@ pnpm_program=$home_folder/.local/share/pnpm/pnpm
 mkdir -p "${pnpm_program%/*}"
 echo own > "$pnpm_program"
 test_case "node: pnpm from its own installer"
-# The only question left before PM2 is the one for the version.
-answer_script own-pnpm node.sh '|'
+# The answers: the version, no PM2, and it is not uninstalled. Nothing asks about pnpm.
+answer_script own-pnpm node.sh '||'
 check own-pnpm "exit code 0" has_exit_code 0
 check own-pnpm "it is named" shows "INFO.*its own installer is here: '$pnpm_program'"
 check own-pnpm "npm installs no second one" not called_like "npm install.*pnpm"

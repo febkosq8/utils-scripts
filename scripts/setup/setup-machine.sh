@@ -1,21 +1,26 @@
 #!/bin/sh
 # Sets up this machine, new or set up already: finds what is set up here, and runs the newest version of each setup script that you tick.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/setup-machine.sh | sudo sh -s -- [--steps <stepName>,<stepName>] [--user <userName>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/setup-machine.sh | sudo sh -s -- [--steps <stepName>,<stepName>] [--uninstall <stepName>,<stepName>] [--delete-data <stepName>,<stepName>] [--user <userName>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.4.1'
+version='1.5.0'
 title='Machine setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Sets up this machine, new or set up already: finds what is set up here, and runs the newest version of each setup script that you tick.'
-usage='setup-machine.sh [--steps <stepName>,<stepName>] [--user <userName>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
+usage='setup-machine.sh [--steps <stepName>,<stepName>] [--uninstall <stepName>,<stepName>] [--delete-data <stepName>,<stepName>] [--user <userName>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 base_url='https://github.com/febkosq8/utils-scripts/releases/latest/download'
 
 # Each step is the script with that name. They run in this order: SSH before the firewall and Fail2Ban, as those read its port. A new
 # setup script goes in here and in look_around, and in user_steps when it must run without root.
 all_steps='base-system create-user latest-git git tailscale harden-ssh firewall fail2ban shell-profile node docker cloudflared login-messages vscode-tunnel remote-desktop quiet-messages auto-updates'
 user_steps='git shell-profile node vscode-tunnel'
+# The steps whose script has --uninstall. Without the other ones, the user could be locked out or the machine would be open. Each one here
+# needs a text in uninstall_text.
+uninstall_steps='latest-git tailscale fail2ban shell-profile node docker cloudflared login-messages vscode-tunnel remote-desktop quiet-messages auto-updates'
+# Those of them whose script also has --delete-data. Each one needs its folders and its question in questions.sh.
+data_steps='tailscale node docker cloudflared vscode-tunnel'
 
 # What the table says about a step. The third is for a script that leaves no mark, so nobody can tell who set it up.
 by_us='Set up by our script'
@@ -89,20 +94,42 @@ load_shared() {
 }
 # <--Febkosq8 loader - end-->
 
-check_steps() {
+# Usage: check_names NAMES ALLOWED PROBLEM. NAMES has commas and ALLOWED has spaces between them. PROBLEM is for printf.
+check_names() {
     set -f
     # The extra comma keeps an empty last entry, so that it is refused too.
     given_names="$1,"
     IFS=,
     for given_name in $given_names; do
-        case " $all_steps " in *" $given_name "*) continue ;; esac
-        printf "There is no step '%s'. Use one or more of these, separated by commas: %s\n" "$given_name" "$(printf '%s\n' "$all_steps" | sed 's/ /, /g')"
+        case " $2 " in *" $given_name "*) continue ;; esac
+        # shellcheck disable=SC2059 # It is one of the texts below.
+        printf "$3 Use one or more of these, separated by commas: %s\n" "$given_name" "$(printf '%s\n' "$2" | sed 's/ /, /g')"
         return 0
     done
 }
 
+check_steps() {
+    check_names "$1" "$all_steps" "There is no step '%s'."
+}
+
+check_uninstall() {
+    check_names "$1" "$uninstall_steps" "The step '%s' cannot be uninstalled."
+}
+
+check_data() {
+    check_names "$1" "$data_steps" "The step '%s' has no data to delete."
+}
+
+# Usage: steps_in_order NAMES. Prints the steps of NAMES, which has commas, each once and in the order of $all_steps.
+steps_in_order() {
+    for step in $all_steps; do
+        case ",$1," in *",$step,"*) printf '%s\n' "$step" ;; esac
+    done | paste -sd ' ' -
+}
+
+# Without any tick, the run can still uninstall something.
 check_picked() {
-    [ -n "$1" ] || echo "Tick at least one step. To stop without a change, press Ctrl-C."
+    [ -n "$1" ] || [ -n "$(steps_to_offer "$1")" ] || echo "Tick at least one step. To stop without a change, press Ctrl-C."
 }
 
 check_user() {
@@ -370,6 +397,60 @@ offer_ticks() {
     [ -z "$save_from" ] || [ -z "$steps_gone" ] || log "Left out, as there is no such step anymore: '$steps_gone'."
 }
 
+# Usage: steps_to_offer PICKED. Prints the steps that are set up here and can be uninstalled, but are not in PICKED. A step that look_around
+# did not tick itself is left out, such as a Node.js from elsewhere, as our script cannot remove that. So are settings that it did not make.
+steps_to_offer() {
+    for step in $uninstall_steps; do
+        case " $ticked " in *" $step "*) ;; *) continue ;; esac
+        case $step:$back_nl$rows in
+            login-messages:*"$back_nl$step$back_tab$not_by_us"*|auto-updates:*"$back_nl$step$back_tab$not_by_us"*) continue ;;
+        esac
+        case " $1 " in *" $step "*) ;; *) printf '%s\n' "$step" ;; esac
+    done
+}
+
+# Usage: uninstall_text STEP. Prints what goes away and what stays.
+uninstall_text() {
+    case $1 in
+        latest-git) echo "Its package source goes. Git itself stays, but gets only the updates of the system" ;;
+        tailscale) echo "Connections over Tailscale end, also this one if it is one" ;;
+        fail2ban) echo "Failed logins are then not banned anymore" ;;
+        shell-profile) echo "Our settings leave .bashrc and .zshrc. Your own lines and zsh stay" ;;
+        node) echo "This removes nvm, all its Node.js versions and global packages, PM2, and their lines in .bashrc and .zshrc" ;;
+        docker) echo "All containers stop" ;;
+        cloudflared) echo "Its tunnels stop, also one that you log in over. A tunnel with a token needs that token again" ;;
+        login-messages) echo "The banner before an SSH login and the summary after it go" ;;
+        vscode-tunnel) echo "The tunnel stops, and its sign-in is removed" ;;
+        remote-desktop) echo "Open remote sessions end. The desktop itself stays" ;;
+        quiet-messages) echo "The welcome text of the system and the package news of Ubuntu show again" ;;
+        auto-updates) echo "Security updates then do not install by themselves anymore, unless the system has its own settings for it" ;;
+    esac
+}
+
+# Usage: ask_step_data STEP. Asks if the data of STEP stays, when it has some and no option told it. A STEP whose data must go is added to
+# $data_gone.
+ask_step_data() {
+    case " $data_gone " in *" $1 "*) from_flag "Keep the data of '$1'" --delete-data no; return 0 ;; esac
+    ask_delete_data "$1" "$user_home"
+    [ -z "$back" ] || return 0
+    [ "$delete_data" -eq 0 ] || data_gone="$data_gone${data_gone:+ }$1"
+}
+
+# Asks for each step that lost its tick if it must be uninstalled, and sets $removed.
+pick_removed() {
+    for step in $(steps_to_offer "$picked"); do
+        ask_yes "'$step' is set up here but not ticked. Uninstall it? $(uninstall_text "$step")" n
+        [ -z "$back" ] || return 0
+        if [ "$answer" -eq 0 ]; then
+            debug "'$step' stays as it is."
+            continue
+        fi
+        removed="$removed${removed:+ }$step"
+        ask_step_data "$step"
+        [ -z "$back" ] || return 0
+    done
+}
+
 # Asks for the steps, and sets $picked.
 pick_steps() {
     log "Looking at what is set up on $this_machine."
@@ -377,6 +458,7 @@ pick_steps() {
     offer_ticks
     [ -z "$back" ] || return 0
     log "A ticked step runs the newest version of its script. '$by_someone' without more words means that nobody can tell who did it."
+    [ -z "$(steps_to_offer '')" ] || log "If you untick a step that is set up here, you are asked if it must be uninstalled, and then if its data stays."
     table_rows 'Step|Current state|Note' "${rows%"$back_nl"}"
     save_as=steps
     tick "Steps to run" "$ticked" "$table_body" check_picked "$table_head"
@@ -386,24 +468,40 @@ pick_steps() {
 
 # All questions. With $ the user goes back from the last one to the table.
 questions() {
-    if [ -n "$picked" ]; then
-        from_flag "Steps" --steps "$picked"
-        for step in $picked; do
+    if [ -n "$picked$removed" ]; then
+        [ -z "$picked" ] || from_flag "Steps" --steps "$picked"
+        [ -z "$removed" ] || from_flag "Uninstall" --uninstall "$removed"
+        for step in $picked $removed; do
             is_user_step "$step" || continue
             pick_user
             [ -z "$back" ] || return 0
             break
+        done
+        for step in $removed; do
+            ask_step_data "$step"
+            [ -z "$back" ] || return 0
         done
     else
         pick_user
         [ -z "$back" ] || return 0
         pick_steps
         [ -z "$back" ] || return 0
+        ! can_ask || pick_removed
+        [ -z "$back" ] || return 0
+        if [ -z "$picked$removed" ]; then
+            log "No step is ticked and nothing is to be uninstalled, so there is nothing to do."
+            exit 0
+        fi
     fi
+    # What is uninstalled goes last, so that a step such as firewall can first open another way in.
+    jobs=$picked
+    for step in $removed; do jobs="$jobs${jobs:+ }uninstall:$step"; done
     # shellcheck disable=SC2086 # One word for each step.
-    set -- $picked
+    set -- $jobs
     step_count=$#
-    log "Steps: $picked"
+    [ -z "$picked" ] || log "Steps: $picked"
+    [ -z "$removed" ] || warn "To uninstall: $removed"
+    [ -z "$data_gone" ] || warn "Their data is deleted too: $data_gone"
     case " $picked " in
         *' harden-ssh '*) warn "The step 'harden-ssh' turns root login and password login off, unless you say yes to them. So first make sure that you can log in with an SSH key." ;;
     esac
@@ -426,16 +524,27 @@ download_step() {
     log "Downloaded '$step.sh' version '$(sed -n "s/^version='\(.*\)'$/\1/p" "$step_file" | head -n 1)'."
 }
 
+# Sets $step to the name of the step in $job, and $step_label to what the user sees for it.
+read_job() {
+    step=${job#uninstall:} step_label=$job
+    [ "$step" = "$job" ] || step_label="uninstall $step"
+}
+
 # Runs the script of $step. Its exit code goes into $step_code.
 run_step() {
     set --
     # Some scripts ask nothing, so they do not know this option.
     [ "$defaults" -eq 0 ] || ! grep -q '^usage=.*\[--defaults\]' "$step_file" || set -- --defaults
-    # A sign-in needs a person, so a run that asks nothing leaves it out.
-    can_ask || case $step in
-        tailscale) set -- "$@" --tailscale-sign-in-later ;;
-        vscode-tunnel) set -- "$@" --vscode-tunnel-sign-in-later ;;
-    esac
+    if [ "$step" != "$job" ]; then
+        set -- "$@" --uninstall
+        case " $data_gone " in *" $step "*) set -- "$@" --delete-data ;; esac
+    elif ! can_ask; then
+        # A sign-in needs a person, so a run that asks nothing leaves it out.
+        case $step in
+            tailscale) set -- "$@" --tailscale-sign-in-later ;;
+            vscode-tunnel) set -- "$@" --vscode-tunnel-sign-in-later ;;
+        esac
+    fi
     [ "$verbose" -eq 0 ] || set -- "$@" --verbose
     [ "$state_off" -eq 0 ] || set -- "$@" --no-state-file
     # FEBKOSQ8_SETUP_STEPS is for warn_session of common.sh, for tick_start of questions.sh and for tailscale.sh.
@@ -443,12 +552,12 @@ run_step() {
         say RUN "As user '$user': $(command_text sh "$step.sh" "$@")"
         # The user must be able to read it.
         chmod 644 "$step_file"
-        set -- as_user env "FEBKOSQ8_SETUP_STEPS=$picked" sh "$step_file" "$@"
+        set -- as_user env "FEBKOSQ8_SETUP_STEPS=$jobs" sh "$step_file" "$@"
     else
         # Not for a step of the user, as that folder can belong to root.
         [ -z "$state_given_dir" ] || set -- "$@" --state-dir "$state_given_dir"
         say RUN "$(command_text sh "$step.sh" "$@")"
-        set -- env "FEBKOSQ8_SETUP_STEPS=$picked" sh "$step_file" "$@"
+        set -- env "FEBKOSQ8_SETUP_STEPS=$jobs" sh "$step_file" "$@"
     fi
     step_code=0
     if ( : </dev/tty ) 2>/dev/null; then
@@ -459,7 +568,17 @@ run_step() {
     fi
 }
 
-# Runs every step in $picked, also after one that failed.
+# Keeps $job for the command that runs what is not done.
+keep_left() {
+    if [ "$step" = "$job" ]; then
+        steps_left="$steps_left${steps_left:+,}$step"
+    else
+        removed_left="$removed_left${removed_left:+,}$step"
+        case " $data_gone " in *" $step "*) data_left="$data_left${data_left:+,}$step" ;; esac
+    fi
+}
+
+# Runs everything in $jobs, also after one that failed.
 run_steps() {
     # Only root can change this folder. The scripts in it are public.
     work_dir=$(mktemp -d)
@@ -470,15 +589,18 @@ run_steps() {
     # Some steps run commands as a user, who may not be able to read the folder that this was started in.
     cd /
     status_repair=1
-    for step in $picked; do
+    for job in $jobs; do
+        read_job
         step_at=$((steps_ended + 1))
-        state_where="step $step_at of $step_count ($step)"
+        state_where="step $step_at of $step_count ($step_label)"
         step_t0=$(date +%s)
         step_file=$work_dir/$step.sh
-        step_name "$step"
+        step_name "$step_label"
+        # That also sets $step.
+        read_job
         status_start "Step $step_at of $step_count: $step_shown" "$step_t0"
         gap
-        printf '%s=== Step %s of %s: %s ===%s\n' "$color_bold" "$step_at" "$step_count" "$step" "$color_off"
+        printf '%s=== Step %s of %s: %s ===%s\n' "$color_bold" "$step_at" "$step_count" "$step_label" "$color_off"
         line_before='' file_gap=''
         step_result=Failed
         if ! download_step; then
@@ -491,8 +613,8 @@ run_steps() {
             [ "$step_code" -ne 0 ] || step_result=Done step_note=
         fi
         rm -f "$step_file"
-        results="$results$step$back_tab$step_result$back_tab$(took "$step_t0")$back_tab$step_note$back_nl"
-        if [ "$step_result" = Done ]; then steps_done="$steps_done $step"; else steps_left="$steps_left${steps_left:+,}$step"; fi
+        results="$results$step_label$back_tab$step_result$back_tab$(took "$step_t0")$back_tab$step_note$back_nl"
+        if [ "$step_result" = Done ]; then steps_done="$steps_done $step"; else keep_left; fi
         steps_ended=$step_at
     done
     state_where=
@@ -531,13 +653,14 @@ show_results() {
     # A Ctrl-C during a step comes while the terminal belongs to that step.
     [ -z "$state_file" ] || [ "$state_copying" -eq 1 ] || state_resume
     step_at=0
-    for step in $picked; do
+    for job in $jobs; do
+        read_job
         step_at=$((step_at + 1))
         [ "$step_at" -gt "$steps_ended" ] || continue
         step_result='Not run'
         [ "$step_at" -ne $((steps_ended + 1)) ] || step_result=Stopped
-        results="$results$step$back_tab$step_result$back_nl"
-        steps_left="$steps_left${steps_left:+,}$step"
+        results="$results$step_label$back_tab$step_result$back_nl"
+        keep_left
     done
     table_rows 'Step|Result|Time|Note' "${results%"$back_nl"}"
     gap
@@ -545,9 +668,12 @@ show_results() {
     line_before='' file_gap=''
     gap
     warn_at_end
-    [ -n "$steps_left" ] || return 0
+    [ -n "$steps_left$removed_left" ] || return 0
 
-    set -- --steps "$steps_left"
+    set --
+    [ -z "$steps_left" ] || set -- --steps "$steps_left"
+    [ -z "$removed_left" ] || set -- "$@" --uninstall "$removed_left"
+    [ -z "$data_left" ] || set -- "$@" --delete-data "$data_left"
     [ -z "$user" ] || set -- "$@" --user "$user"
     [ "$defaults" -eq 0 ] || set -- "$@" --defaults
     [ "$verbose" -eq 0 ] || set -- "$@" --verbose
@@ -556,7 +682,10 @@ show_results() {
     block_start "$color_yellow" "Some steps are not done. To run only those, use this on $this_machine"
     block_command "curl -fsSL $base_url/setup-machine.sh | ${SUDO_USER:+sudo }$(command_text sh -s -- "$@")"
     printf 'It will run these steps, and no others:\n'
-    printf '%s\n' "$steps_left" | tr , '\n' | awk '{ print NR ". " $0 }'
+    {
+        printf '%s\n' "$steps_left" | tr , '\n'
+        printf '%s\n' "$removed_left" | tr , '\n' | sed 's/./uninstall &/'
+    } | awk 'NF { print ++count ". " $0 }'
     block_end
 }
 
@@ -565,14 +694,16 @@ main() {
     state_start "$@"
     state_left='Nothing was changed.'
     defaults=0
-    steps_given=
-    picked=
+    steps_given='' uninstall_given='' data_given=''
+    picked='' removed='' jobs='' data_gone=''
     user='' user_home='' user_shell=''
     step_count=0 steps_ended=0
-    results='' steps_left='' steps_done=''
+    results='' steps_left='' removed_left='' data_left='' steps_done=''
     while [ $# -gt 0 ]; do
         case $1 in
             --steps) [ $# -ge 2 ] || fail "--steps needs a value."; steps_given=$steps_given,$2; shift 2 ;;
+            --uninstall) [ $# -ge 2 ] || fail "--uninstall needs a value."; uninstall_given=$uninstall_given,$2; shift 2 ;;
+            --delete-data) [ $# -ge 2 ] || fail "--delete-data needs a value."; data_given=$data_given,$2; shift 2 ;;
             --user) [ $# -ge 2 ] || fail "--user needs a value."; [ -n "$2" ] || fail "--user needs a user name."; user=$2; shift 2 ;;
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
@@ -595,24 +726,36 @@ main() {
 
     if [ -n "$steps_given" ]; then
         check check_steps "${steps_given#,}"
-        for step in $all_steps; do
-            case "$steps_given," in *",$step,"*) picked="$picked${picked:+ }$step" ;; esac
-        done
+        picked=$(steps_in_order "$steps_given")
         case " $picked " in
             *' remote-desktop '*)
                 find_desktops
                 [ -n "$desktops_found" ] || fail "The step 'remote-desktop' cannot run here: $no_desktop" ;;
         esac
     fi
+    if [ -n "$uninstall_given" ]; then
+        check check_uninstall "${uninstall_given#,}"
+        removed=$(steps_in_order "$uninstall_given")
+        for step in $removed; do
+            case " $picked " in *" $step "*) fail "The step '$step' is in --steps and in --uninstall. Use only one of them." ;; esac
+        done
+    fi
+    if [ -n "$data_given" ]; then
+        check check_data "${data_given#,}"
+        data_gone=$(steps_in_order "$data_given")
+        for step in $data_gone; do
+            case " $removed " in *" $step "*) ;; *) fail "The step '$step' is in --delete-data, so it must be in --uninstall too." ;; esac
+        done
+    fi
     check_given check_user "$user"
 
     state_hook=status_stop
     status_start Questions "$(date +%s)"
-    # Only the ticks are saved, and with --steps there are none.
-    [ -n "$picked" ] || save_read
-    back_run questions 'user user_home user_shell picked'
+    # Only the ticks are saved, and with --steps or --uninstall there are none.
+    [ -n "$picked$removed" ] || save_read
+    back_run questions 'user user_home user_shell picked removed data_gone'
     run_steps
-    [ -z "$steps_left" ] || exit 1
+    [ -z "$steps_left$removed_left" ] || exit 1
 }
 
 main "$@"

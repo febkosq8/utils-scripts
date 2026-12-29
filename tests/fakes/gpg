@@ -33,6 +33,14 @@ case " $* " in
             echo "sec $key_id ${lock#?} $name"
         done < "$gpg_home/ring"
         ;;
+    *" --delete-secret-and-public-key "*)
+        # Like the real one, it takes only the full fingerprint.
+        key_id=${last_argument#FFFFFFFFFFFFFFFFFFFFFFFF}
+        [ "$key_id" != "$last_argument" ] || exit 2
+        grep -v " $key_id " "$gpg_home/ring" > "$gpg_home/ring.new"
+        mv "$gpg_home/ring.new" "$gpg_home/ring"
+        rm "$key_folder/G$key_id.key"
+        ;;
     *" --list-"*)
         # The exit code is 2 when no key matches, as the real one has it.
         exit_code=2

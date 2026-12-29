@@ -1,15 +1,15 @@
 #!/bin/sh
 # Installs Git if it is missing and sets the current user's name, email and preferences.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/git.sh | sh -s -- [--github-user <githubNameOrUrl>] [--git-name <gitName>] [--git-email <gitEmail>] [--git-gpg-signing-key <gpgKeyId>|--git-add-private-gpg-key <pathToPrivateGpgKey>] [--git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/git.sh | sh -s -- [--github-user <githubNameOrUrl>] [--git-name <gitName>] [--git-email <gitEmail>] [--git-gpg-signing-key <gpgKeyId>|--git-add-private-gpg-key <pathToPrivateGpgKey>] [--git-delete-gpg-key <gpgKeyId>] [--git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.13.0'
+version='1.14.0'
 title='Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Git if it is missing and sets the current user'\''s name, email and preferences.'
-usage='git.sh [--github-user <githubNameOrUrl>] [--git-name <gitName>] [--git-email <gitEmail>] [--git-gpg-signing-key <gpgKeyId>|--git-add-private-gpg-key <pathToPrivateGpgKey>] [--git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
+usage='git.sh [--github-user <githubNameOrUrl>] [--git-name <gitName>] [--git-email <gitEmail>] [--git-gpg-signing-key <gpgKeyId>|--git-add-private-gpg-key <pathToPrivateGpgKey>] [--git-delete-gpg-key <gpgKeyId>] [--git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 # The name in the log lines and of the state file.
 state_script='git'
@@ -123,11 +123,48 @@ check_signing_key() {
     fi
 }
 
+check_delete_key() {
+    case $(signing_rows "$1" | wc -l | tr -d ' ') in
+        0) printf "There is no private GPG key '%s' on this system.\n" "$1" ;;
+        1) ;;
+        *) printf "More than one GPG key fits '%s'. Give the ID of one key.\n" "$1" ;;
+    esac
+}
+
+# Usage: is_deleted KEY_ID. Succeeds when this run deletes the key.
+is_deleted() {
+    [ -n "$1" ] || return 1
+    case " $delete_keys " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+}
+
+# Usage: ask_delete_keys KEY_ID... Asks for each key if it must go, and adds it to $delete_keys.
+ask_delete_keys() {
+    for key_id in "$@"; do
+        key_name=$(printf '%s\n' "$keys_all" | awk -F '\t' -v id="$key_id" '$1 == id && !found++ { print $6 }')
+        ask_yes "Also delete GPG key '$key_id' of '$key_name' from this machine? Without a copy it is gone for good. Old commits stay signed" n
+        [ -z "$back" ] || return 0
+        [ "$answer" -eq 0 ] || delete_keys="$delete_keys${delete_keys:+ }$key_id"
+    done
+}
+
+# Usage: delete_key KEY_ID. Deletes both parts of the key from the keyring. When Git still names it as the signing key, that goes too.
+delete_key() {
+    key_set=$(git config --global user.signingkey 2>/dev/null) || key_set=
+    key_used=
+    [ -z "$key_set" ] || key_used=$(signing_row "$key_set" | cut -f 1)
+    # Without questions, gpg only takes the full fingerprint.
+    fingerprint=$(gpg --batch --list-secret-keys --with-colons -- "$1" 2>/dev/null </dev/null | awk -F: '$1 == "fpr" && !found++ { print $10 }')
+    [ -n "$fingerprint" ] && run gpg --batch --yes --delete-secret-and-public-key "$fingerprint" </dev/null ||
+        fail "Could not delete GPG key '$1'."
+    [ "$key_used" != "$1" ] || run git config --global --unset-all user.signingkey
+    success "GPG key '$1' is deleted from this machine."
+}
+
 # Asks which GPG key signs, or keeps what is set when this run asks nothing. Sets $signing_key, or $gpg_file for a new key. $signing is
 # keep when the settings of Git must stay as they are, and off when Git must stop signing.
 ask_signing_key() {
     signs_now=$(git config --global --bool commit.gpgsign 2>/dev/null) || :
-    key_set='' key_now=none key_rows=''
+    key_set='' key_now=none key_rows='' keys_listed=''
     if [ "$signs_now" = true ]; then
         sign_format=$(git config --global gpg.format 2>/dev/null) || sign_format=openpgp
         key_set=$(git config --global user.signingkey 2>/dev/null) || :
@@ -138,6 +175,8 @@ ask_signing_key() {
             key_now=Keep
             key_rows="
 Keep	The '$sign_format' key that Git signs with now"
+        elif is_deleted "$(signing_row "$key_used" | cut -f 1)"; then
+            debug "Git signs with a key that this run deletes, so it stops signing unless another key is chosen."
         else
             find_problem check_signing_key "$key_used"
             if [ -z "$problem" ]; then
@@ -159,7 +198,10 @@ Keep	The key that Git signs with now: '$key_used'"
         problem=$(signing_problem "$key_row")
         if [ -n "$problem" ]; then
             debug "Not in the list: $problem"
+        elif is_deleted "${key_row%%"$back_tab"*}"; then
+            debug "Not in the list, as this run deletes it: '${key_row%%"$back_tab"*}'."
         else
+            keys_listed="$keys_listed ${key_row%%"$back_tab"*}"
             key_rows="$key_rows
 $(printf '%s\n' "$key_row" | cut -f 1,6)"
         fi
@@ -188,7 +230,11 @@ File	Import a private key from a file"
             can_ask || [ -z "$key_set" ] || signing=keep ;;
         *) signing_key=$answer ;;
     esac
-    [ "$signs_now" != true ] || [ -n "$signing$signing_key$gpg_file" ] || signing=off
+    [ -z "$back" ] && [ -z "$signing$signing_key$gpg_file" ] || return 0
+    [ "$signs_now" != true ] || signing=off
+    # The IDs are plain words, so splitting them is safe.
+    # shellcheck disable=SC2086
+    ! can_ask || ask_delete_keys $keys_listed
 }
 
 # Usage: has_github_rule ADDRESS. Whether Git turns addresses that start with ADDRESS into SSH ones for GitHub.
@@ -220,6 +266,7 @@ questions() {
         [ -z "$back" ] || return 0
     fi
     from_github=$profile_name
+    [ -z "$delete_keys" ] || from_flag "GPG key to delete" --git-delete-gpg-key "$delete_keys"
     # The key comes before the name and email, as it can have both.
     if [ -n "$gpg_file" ]; then
         [ ! -f "$gpg_file" ] || install_gpg
@@ -274,12 +321,13 @@ EOF
     if [ -n "$github_ssh" ]; then
         from_flag "Use SSH for every GitHub address" --git-use-github-ssh yes
     elif has_github_rule https://github.com/; then
-        github_ssh=1
-        log "Git uses SSH for every GitHub address already."
+        ask_yes "Keep using SSH for every GitHub address? Git uses your SSH key for that, which GitHub must know" y
+        github_ssh=$answer
     else
         debug "Git has no setting yet that turns GitHub addresses into SSH ones."
+        ask_yes "Use SSH for every GitHub address? Git then uses your SSH key, which GitHub must know" n
+        github_ssh=$answer
     fi
-    [ -n "$github_ssh" ] || { ask_yes "Use SSH for every GitHub address? Git then uses your SSH key, which GitHub must know" n; github_ssh=$answer; }
 }
 
 main() {
@@ -291,6 +339,7 @@ main() {
     git_email=
     signing_key=
     gpg_file=
+    delete_keys=
     github_ssh=
     while [ $# -gt 0 ]; do
         case $1 in
@@ -300,6 +349,7 @@ main() {
             --git-gpg-signing-key) [ $# -ge 2 ] || fail "--git-gpg-signing-key needs a value."; signing_key=$2; shift 2 ;;
             --git-add-private-gpg-key) [ $# -ge 2 ] || fail "--git-add-private-gpg-key needs a value."; gpg_file=$2; shift 2 ;;
             --git-add-private-gpg-key=*) fail "Put a space, not =, between --git-add-private-gpg-key and the file." ;;
+            --git-delete-gpg-key) [ $# -ge 2 ] || fail "--git-delete-gpg-key needs a value."; delete_keys=$2; shift 2 ;;
             --git-use-github-ssh) github_ssh=1; shift ;;
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
@@ -323,6 +373,9 @@ main() {
     check_given check_git_name "$git_name"
     check_given check_git_email "$git_email"
     check_given check_signing_key "$signing_key"
+    check_given check_delete_key "$delete_keys"
+    # From here on it is the ID, also when an email or a fingerprint was given.
+    [ -z "$delete_keys" ] || delete_keys=$(signing_rows "$delete_keys" | cut -f 1)
     default_name=$(git config --global user.name 2>/dev/null || true)
     default_email=$(git config --global user.email 2>/dev/null || true)
     debug "Git settings now: name $(quoted "$default_name"), email $(quoted "$default_email")."
@@ -354,7 +407,8 @@ main() {
     fi
     gpg_id='' signing=''
     back_run questions 'github_user profile_name profile_email github_email signing_key gpg_file gpg_id signing default_name default_email
-        git_name git_email github_ssh'
+        git_name git_email github_ssh delete_keys'
+    [ -z "$gpg_id" ] || ! is_deleted "$gpg_id" || fail "GPG key '$gpg_id' is the one to delete and the one that signs. Choose one of the two. Nothing was changed."
     debug "Name: $git_name. Email: $git_email. Signing key: ${signing_key:-${gpg_file:-$none_text}}. GitHub SSH: $github_ssh."
 
     command -v git >/dev/null 2>&1 || install_packages git
@@ -399,6 +453,7 @@ main() {
     else
         debug "No GPG key was chosen, and Git does not sign commits."
     fi
+    for key_id in $delete_keys; do delete_key "$key_id"; done
 
     if [ "$github_ssh" -eq 1 ]; then
         # Both addresses share one setting name, together with any of your own, such as a short form. So they are added, not set.
@@ -406,6 +461,13 @@ main() {
             has_github_rule "$web_address" || run git config --global --add url.git@github.com:.insteadOf "$web_address"
         done
         success "GitHub web addresses now use SSH."
+    elif has_github_rule https://github.com/; then
+        # Only the two that this script adds. Your own short forms stay.
+        for web_address in https://github.com/ http://github.com/; do
+            ! has_github_rule "$web_address" ||
+                run git config --global --unset-all url.git@github.com:.insteadOf "^$(printf '%s\n' "$web_address" | sed 's/\./\\./g')\$"
+        done
+        success "GitHub web addresses do not use SSH anymore."
     fi
     success "Installed: $(git --version)"
 }

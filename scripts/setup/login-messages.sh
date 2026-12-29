@@ -1,15 +1,15 @@
 #!/bin/sh
 # Shows a warning banner before SSH login and a short system summary after it.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/login-messages.sh | sudo sh -s -- [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/login-messages.sh | sudo sh -s -- [--uninstall] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.0'
+version='1.7.0'
 title='Login messages setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Shows a warning banner before SSH login and a short system summary after it.'
-usage='login-messages.sh [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
+usage='login-messages.sh [--uninstall] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 files_url='https://github.com/febkosq8/utils-scripts/releases/latest/download'
 banner_file=/etc/ssh/login-banner.txt
@@ -93,11 +93,54 @@ save_copy() {
     fi
 }
 
+reload_ssh() {
+    # Debian and Ubuntu call the service ssh. Other systems call it sshd.
+    service=sshd
+    ! systemctl cat ssh.service >/dev/null 2>&1 || service=ssh
+    debug "SSH service: $service."
+    service_state "$service.service" before
+    # Does nothing when systemd starts SSH on demand; the next login reads the new settings.
+    run systemctl try-reload-or-restart "$service.service"
+    service_state "$service.service" after
+}
+
+# Removes our SSH settings, the banner and the login summary. An sshrc of your own stays.
+uninstall() {
+    if [ -e "$config_file" ]; then
+        # SSH reads only names that end in .conf.
+        run mv "$config_file" "$config_file.off"
+        run mkdir -p /run/sshd
+        show_read sshd -t
+        if ! sshd -t; then
+            run mv "$config_file.off" "$config_file"
+            fail "SSH does not accept its settings without '$config_file', so that file is back and nothing was removed."
+        fi
+        run rm -f "$config_file.off"
+        reload_ssh
+        # The banner has no mark of ours, as everyone who connects sees its text. So it can have changes of your own.
+        if [ -f "$banner_file" ]; then
+            backup="$banner_file.$(state_stamp).bak"
+            run mv "$banner_file" "$backup"
+            log "The banner is saved as '$backup'."
+        fi
+    else
+        debug "There is no '$config_file'."
+    fi
+    if is_managed "$summary_file"; then
+        run rm -f "$summary_file"
+    elif [ -e "$summary_file" ]; then
+        log "'$summary_file' is not from this script, so it stays."
+    fi
+    success "The login messages of this script are removed. A file of yours that it replaced is still in '/etc/ssh', with a name that ends in '.bak'."
+}
+
 main() {
     load_shared common.sh
     state_start "$@"
+    uninstall=0
     while [ $# -gt 0 ]; do
         case $1 in
+            --uninstall) uninstall=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
             --no-state-file) shift ;;
@@ -117,6 +160,7 @@ main() {
         fi
     fi
     machine_end
+    [ "$uninstall" -eq 0 ] || { uninstall; return 0; }
 
     work_dir=$(mktemp -d)
     trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
@@ -146,15 +190,7 @@ EOF
         fail "SSH did not accept the banner setting, so it was removed."
     fi
     debug "SSH accepts the settings."
-
-    # Debian and Ubuntu call the service ssh. Other systems call it sshd.
-    service=sshd
-    ! systemctl cat ssh.service >/dev/null 2>&1 || service=ssh
-    debug "SSH service: $service."
-    service_state "$service.service" before
-    # Does nothing when systemd starts SSH on demand; the next login reads the new settings.
-    run systemctl try-reload-or-restart "$service.service"
-    service_state "$service.service" after
+    reload_ssh
     warn_session "Open a new SSH session to see the messages."
 }
 

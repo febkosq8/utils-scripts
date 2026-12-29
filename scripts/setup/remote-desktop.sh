@@ -1,15 +1,15 @@
 #!/bin/sh
 # Installs xRDP, so a Linux desktop can be opened with Remote Desktop, and allows it on one network interface only.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/remote-desktop.sh | sudo sh -s -- --user <userName> --remote-desktop-session xfce|gnome|kde --remote-desktop-interface <interfaceName> [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/remote-desktop.sh | sudo sh -s -- --user <userName> --remote-desktop-session xfce|gnome|kde --remote-desktop-interface <interfaceName> [--uninstall] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.9.0'
+version='1.10.0'
 title='Remote desktop setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs xRDP, so a Linux desktop can be opened with Remote Desktop, and allows it on one network interface only.'
-usage='remote-desktop.sh --user <userName> --remote-desktop-session xfce|gnome|kde --remote-desktop-interface <interfaceName> [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
+usage='remote-desktop.sh --user <userName> --remote-desktop-session xfce|gnome|kde --remote-desktop-interface <interfaceName> [--uninstall] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 # The name in the log lines and of the state file.
 state_script='remote-desktop'
@@ -172,10 +172,32 @@ questions() {
     fi
 }
 
+# Removes xRDP, our firewall rule and the .xsession files that we wrote. The desktop itself stays.
+uninstall() {
+    stop_service xrdp.service
+    stop_service xrdp-sesman.service
+    remove_packages xrdp xorgxrdp
+    check_gone xrdp xRDP
+    ! command -v ufw >/dev/null 2>&1 || remove_old_rules 'Remote Desktop over ' ''
+    for login_name in $(login_users); do
+        session_file="$(home_of "$login_name")/.xsession"
+        # The user controls this file, so all of this runs as the user.
+        runuser -u "$login_name" -- grep -Eqs "^# (${fus_mark}Remote Desktop session|Written by remote-desktop)" "$session_file" </dev/null || continue
+        # It can have lines of the user by now, so it is not deleted.
+        backup="$session_file.$(state_stamp).bak"
+        if run runuser -u "$login_name" -- mv -f "$session_file" "$backup" </dev/null; then
+            log "Old '$session_file' saved as '$backup'."
+        else
+            warn "Could not remove '$session_file'."
+        fi
+    done
+}
+
 main() {
     load_shared common.sh questions.sh
     state_start "$@"
     defaults=0
+    uninstall=0
     user=
     desktop=
     interface=
@@ -184,6 +206,7 @@ main() {
             --user) [ $# -ge 2 ] || fail "--user needs a value."; user=$2; shift 2 ;;
             --remote-desktop-session) [ $# -ge 2 ] || fail "--remote-desktop-session needs a value."; desktop=$2; shift 2 ;;
             --remote-desktop-interface) [ $# -ge 2 ] || fail "--remote-desktop-interface needs a value."; interface=${2%%@*}; shift 2 ;;
+            --uninstall) uninstall=1; shift ;;
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
@@ -194,6 +217,7 @@ main() {
 
     machine_start
     machine_root
+    [ "$uninstall" -eq 0 ] || { machine_end; uninstall; return 0; }
     if [ "$machine_ok" -eq 1 ]; then
         # xRDP listens on every interface, so only a firewall keeps other networks out.
         machine_check "is UFW on and blocking incoming traffic"
