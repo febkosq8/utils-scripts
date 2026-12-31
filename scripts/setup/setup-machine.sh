@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.0'
+version='1.6.1'
 title='Machine setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Sets up this machine, new or set up already: finds what is set up here, and runs the newest version of each setup script that you tick.'
@@ -149,12 +149,15 @@ as_user() {
         sh -c 'cd "$HOME" 2>/dev/null || cd /; exec "$@"' sh "$@"
 }
 
-# Finds the user for the steps that run without root. Back in the menu after a run, it is the same one.
+# Finds the user for the steps that run without root. Back in the menu after a run, it stays the same one, unless a step added or removed
+# a user. Then it is found as in a new start.
 pick_user() {
-    [ -z "$user_home" ] || return 0
     login_names=$(login_users)
-    if [ -n "$user" ]; then
+    if [ -n "$user_given" ]; then
+        user=$user_given
         from_flag "User for the steps without root" --user "$user"
+    elif [ -n "$user" ] && [ "$login_names" = "$login_names_before" ]; then
+        log "User for the steps without root: '$user', the same as before."
     elif [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && getent passwd "$SUDO_USER" >/dev/null; then
         user=$SUDO_USER
         log "User for the steps without root: '$user', who called sudo."
@@ -171,6 +174,8 @@ pick_user() {
         [ -z "$back" ] || return 0
         user=$answer
     fi
+    login_names_before=$login_names
+    # A step can also have changed these.
     user_home=$(home_of "$user")
     user_shell=$(getent passwd "$user" | cut -d: -f7)
     user_shell=${user_shell:-/bin/sh}
@@ -806,7 +811,7 @@ main() {
     state_left='Nothing was changed.'
     defaults=0
     steps_given='' uninstall_given='' data_given=''
-    user='' user_home='' user_shell=''
+    user_given='' user='' user_home='' user_shell='' login_names_before=''
     # The exit code of the last run of steps, once there was one.
     last_code=
     run_reset
@@ -815,7 +820,7 @@ main() {
             --steps) [ $# -ge 2 ] || fail "--steps needs a value."; steps_given=$steps_given,$2; shift 2 ;;
             --uninstall) [ $# -ge 2 ] || fail "--uninstall needs a value."; uninstall_given=$uninstall_given,$2; shift 2 ;;
             --delete-data) [ $# -ge 2 ] || fail "--delete-data needs a value."; data_given=$data_given,$2; shift 2 ;;
-            --user) [ $# -ge 2 ] || fail "--user needs a value."; [ -n "$2" ] || fail "--user needs a user name."; user=$2; shift 2 ;;
+            --user) [ $# -ge 2 ] || fail "--user needs a value."; [ -n "$2" ] || fail "--user needs a user name."; user_given=$2 user=$2; shift 2 ;;
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
@@ -865,7 +870,7 @@ main() {
     while :; do
         state_hook=status_stop
         status_start Questions "$(date +%s)"
-        back_run questions 'user user_home user_shell picked removed data_gone'
+        back_run questions 'user user_home user_shell login_names_before picked removed data_gone'
         run_steps
         last_code=0
         [ -z "$steps_left$removed_left" ] || last_code=1

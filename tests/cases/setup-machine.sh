@@ -321,6 +321,15 @@ check back-failed "nothing runs twice" equals 'docker cloudflared' "$(steps_run 
 answer_script back-canceled setup-machine.sh "c |n|n|y|$arrow_down||$arrow_right" --no-state-file
 check back-canceled "exit code 0 of the run, also after Cancel" has_exit_code 0
 check back-canceled "Cancel runs nothing" equals 'base-system' "$(steps_run back-canceled)"
+check back-canceled "the user is the same one" shows "INFO.*User for the steps without root: 'me', the same as before\.$"
+# A machine with only root, where create-user adds a user. In the menu, node is then for that user.
+fake_users
+fake_step create-user "echo 'new:x:1000:1000::$home_folder:/bin/bash' >> '$test_folder/users'"
+to_node=$arrow_down$arrow_down$arrow_down$arrow_down$arrow_down$arrow_down$arrow_down$arrow_down$arrow_down
+answer_script back-new-user setup-machine.sh "c$arrow_down |n|n|y|$arrow_down|c$to_node |n|n|y|" --no-state-file
+check back-new-user "both steps run" equals 'create-user node' "$(steps_run back-new-user)"
+check back-new-user "the menu says who the user is now" shows "INFO.*User for the steps without root: 'new', the only normal user\.$"
+check back-new-user "the step runs as that user" shows "RUN.*As user 'new': sh node\.sh"
 
 #@ setup-machine
 reset_system

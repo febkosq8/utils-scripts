@@ -136,7 +136,7 @@ The steps are in a list with groups, such as System and Network and security. Ea
 
 Before anything runs, a review page shows what will be set up, what will be uninstalled, which data will be deleted, and what to take care of. Then you choose `[Run]` or `[Cancel]` with `[Left/Right]` and `[Enter]`, or press `y` or `n`. Cancel changes nothing. Each script asks its own questions. If a step fails, the others still run. At the end a table shows how each step went, with a command that runs only the ones that are not done. Below it, it says once if you should test SSH from a new terminal, or log in again.
 
-After a run from the list, you choose `Quit` or `Back to the menu`. The menu looks at the machine again, so the list shows how it is now. With `--steps`, `--uninstall`, `--defaults` or no terminal, the script ends right after the table.
+After a run from the list, you choose `Quit` or `Back to the menu`. The menu looks at the machine again, so the list shows how it is now. A user that you just made with `create-user` then counts too, for the steps that run as your user. With `--steps`, `--uninstall`, `--defaults` or no terminal, the script ends right after the table.
 
 > [!CAUTION]
 > The step `harden-ssh` turns root login and password login off, unless you say yes to them. First make sure that you can log in with an SSH key. If you are connected over SSH, run this in `tmux` or on the console, as a step can cut the connection.
