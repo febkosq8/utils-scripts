@@ -21,6 +21,7 @@ Every setting has an option. The script checks each answer at once, and asks aga
 > - It does not ask what it knows already or what has only one answer, but says what it uses. Most defaults are what is set on the machine now, also when you set it by hand.
 > - A list takes one entry: `[Up/Down] Move`, `[Enter] Accept`. A number jumps to that row.
 > - A checkbox list takes several: `[Up/Down] Move`, `[Space] Select`, `[Enter] Accept`, `[A] Select all`, `[C] Clear all selection`.
+> - The last question of Machine setup and of a new Proxmox container has two buttons: `[Left/Right] Choose`, `[Enter] Accept`. `y` and `n` work too.
 > - On a simple terminal you type the numbers instead. A checkbox list then also takes `all` or `none`.
 > - To set options, type them at the end of the command, right after `-s --`.
 > - Replace the parts in `< >`, with the brackets, by your own values. Only `<none>` is no such part: it shows that there is no value.
@@ -38,7 +39,9 @@ These options are shared:
 
 ## Log options
 
-In a terminal the log lines have colors. To turn them off, put `NO_COLOR=1` right before `sh` in the command.
+In a terminal, each script starts with a header: its name and version, and below that the host, the system and the user. The header is only on the screen, not in the state file.
+
+In a terminal the log lines and lists have colors too. To turn them off, put `NO_COLOR=1` right before `sh` in the command.
 
 A line with `[RUN]` shows each command that changes your system, or each file a script writes, right before it happens. Keys and passwords are never in it.
 
@@ -127,28 +130,34 @@ curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/se
 curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/setup-machine.sh | sudo sh -s -- --uninstall node,docker
 ```
 
-Sets up a machine with the newest version of these scripts. The machine can be new, or set up already, also by hand or with an older version. It works on `apt`, `dnf` and `pacman` systems. It looks at what is set up, shows all steps in a table, and runs the script of each ticked step in the order above. Each script asks its own questions. If a step fails, the others still run. At the end a table shows how each step went, with a command that runs only the ones that are not done. Below it, it says once if you should test SSH from a new terminal, or log in again.
+Sets up a machine with the newest version of these scripts. The machine can be new, or set up already, also by hand or with an older version. It works on `apt`, `dnf` and `pacman` systems. It looks at what is set up, and runs the script of each ticked step in the order above.
+
+The steps are in a list with groups, such as System and Network and security. Each row has its box, the name of the step and its current state. The line below the step you are on says what it does, with a note about this machine if there is one. In a low window the list scrolls. The keys are `[Up/Down] Move`, `[Space] Select`, `[Enter] Accept`, `[A] Select all`, `[C] Clear all selection` and `[$] Back`.
+
+Before anything runs, a review page shows what will be set up, what will be uninstalled, which data will be deleted, and what to take care of. Then you choose `[Run]` or `[Cancel]` with `[Left/Right]` and `[Enter]`, or press `y` or `n`. Cancel changes nothing. Each script asks its own questions. If a step fails, the others still run. At the end a table shows how each step went, with a command that runs only the ones that are not done. Below it, it says once if you should test SSH from a new terminal, or log in again.
+
+After a run from the list, you choose `Quit` or `Back to the menu`. The menu looks at the machine again, so the list shows how it is now. With `--steps`, `--uninstall`, `--defaults` or no terminal, the script ends right after the table.
 
 > [!CAUTION]
 > The step `harden-ssh` turns root login and password login off, unless you say yes to them. First make sure that you can log in with an SSH key. If you are connected over SSH, run this in `tmux` or on the console, as a step can cut the connection.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--steps <stepName>,<stepName>` | Runs only these steps, without the table. A step has the name of its script without `.sh`. You can repeat it. | The steps that start ticked |
-| `--uninstall <stepName>,<stepName>` | Uninstalls what these steps set up, without the table. It runs after the steps of `--steps`. You can repeat it. | `<none>` |
+| `--steps <stepName>,<stepName>` | Runs only these steps, without the list. A step has the name of its script without `.sh`. You can repeat it. | The steps that start ticked |
+| `--uninstall <stepName>,<stepName>` | Uninstalls what these steps set up, without the list. It runs after the steps of `--steps`. You can repeat it. | `<none>` |
 | `--delete-data <stepName>,<stepName>` | Also deletes the data of these steps, for good. It works for `tailscale`, `node`, `docker`, `cloudflared` and `vscode-tunnel`, and each one must be in `--uninstall` too. You can repeat it. | `<none>` |
 | `--user <userName>` | The user for the steps that do not run as root. | The user who called `sudo`, or the only normal user |
 
 The steps `git`, `shell-profile`, `node` and `vscode-tunnel` run as your user, the others as root. It does not run on a Proxmox host. Run it inside each container or VM.
 
-What the table says:
+What the list says about each step. On a simple terminal the list is a table with numbers, with the note in a column of its own:
 
-| Current state | Meaning |
-| --- | --- |
-| Set up by our script | One of these scripts set it up. |
-| Set up, not by our script | It is set up, but not by these scripts. |
-| Set up | It is set up. The script leaves no mark, so nobody can tell by whom. |
-| Not set up | It is not there. For `base-system`: at least one of its tools is missing, and the note says which. |
+| Current state | Color | Meaning |
+| --- | --- | --- |
+| Set up by our script | Green | One of these scripts set it up. |
+| Set up, not by our script | Yellow | It is set up, but not by these scripts. |
+| Set up | Green | It is set up. The script leaves no mark, so nobody can tell by whom. |
+| Not set up | Dim | It is not there. For `base-system`: at least one of its tools is missing, and the note says which. |
 
 What is set up starts ticked, and `base-system` always does. So on a new machine most steps start without a tick, and you tick the ones you want. These start without one, also when they are set up:
 

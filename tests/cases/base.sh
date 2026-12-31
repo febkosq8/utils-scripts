@@ -1918,6 +1918,30 @@ check narrow "the help is below the rows" \
 [Up/Down] Move   [Space] Switch   [Enter] Accept" "$(tail -2 <<< "$last_table")"
 check narrow "a redraw takes out all 8 lines of the table and the help" shows "$escape\[8A"
 
+test_case "table: a list in groups, and the part of it that fits in a low window"
+run_function groups shared/questions.sh '
+    tick_list=$(printf "%s\tSystem\tSet up\t\tHelp of %s\n" one one two two three three
+        printf "%s\tApps\tNot set up\t\tHelp of %s\n" four four five five)
+    tick_on=" two " tick_blocked=five tick_width=40 tick_at=4
+    for tick_max in 0 6; do echo "At most $tick_max:"; tick_rows; done'
+check groups "a high window has all of it, a low one the rows around the pointer" equals "At most 0:
+  System
+    [ ] one                  Set up
+    [x] two                  Set up
+    [ ] three                Set up
+
+  Apps
+  > [ ] four                 Not set up
+        Help of four
+    [-] five                 Not set up
+At most 6:
+    ... more above
+    [ ] three                Set up
+  Apps
+  > [ ] four                 Not set up
+        Help of four
+    [-] five                 Not set up" "$(cat "$runs/groups/output")"
+
 #@ create-user
 reset_system
 make_key github-key

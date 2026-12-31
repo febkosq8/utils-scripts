@@ -2,7 +2,7 @@
 # Log lines, errors, run time and the state file. Also two helpers that keep files and firewall rules clean.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.15.0
+# Version: 1.16.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Lines look like [25-Dec-2026 17:05:04 UTC] [LEVEL] [script] message, with [core] for the shared parts. The loader block in
@@ -47,7 +47,8 @@ common_text=
 # The colors, all empty when there is no color. That is without a terminal, in a simple one, and with NO_COLOR, see
 # https://no-color.org. A script on Proxmox sets FEBKOSQ8_COLOR for the scripts it runs in a container, as they have no
 # terminal of their own. The state file never gets the codes: they are taken out on the way there.
-color_off='' color_bold='' color_dim='' color_red='' color_green='' color_yellow='' color_blue='' color_magenta='' color_cyan='' color_bar='' color_strip=''
+color_off='' color_bold='' color_dim='' color_red='' color_green='' color_yellow='' color_blue='' color_magenta='' color_cyan=''
+color_bar='' color_pick='' color_strip=''
 color_start() {
     if [ "${FEBKOSQ8_COLOR:-}" != 1 ]; then
         [ -t 1 ] && [ -t 2 ] && [ -z "${NO_COLOR:-}" ] || return 0
@@ -56,7 +57,7 @@ color_start() {
     color_esc=$(printf '\033')
     color_off="${color_esc}[0m" color_bold="${color_esc}[1m" color_dim="${color_esc}[2m" color_red="${color_esc}[31m"
     color_green="${color_esc}[32m" color_yellow="${color_esc}[33m" color_blue="${color_esc}[34m" color_magenta="${color_esc}[35m"
-    color_cyan="${color_esc}[36m" color_bar="${color_esc}[1;97;44m"
+    color_cyan="${color_esc}[36m" color_bar="${color_esc}[1;97;44m" color_pick="${color_esc}[1;97;100m"
     color_strip="s/${color_esc}\\[[0-9;]*m//g"
 }
 color_start
@@ -352,6 +353,41 @@ trap_signals() {
     trap 'exit 143' TERM
 }
 
+# Prints the rows and the columns of the terminal. Never use "stty size" for this: the stty of Ubuntu 26.04 also writes back the settings
+# it has just read, and a status line or a spinner would then undo what a question sets at the same time. With -a it only reads.
+tty_size() (
+    tty_text=$(LC_ALL=C stty -a </dev/tty) || exit 1
+    case $tty_text in
+        *'rows '*'columns '*) tty_rows=${tty_text#*rows } tty_cols=${tty_text#*columns } ;;
+        # BSD and macOS have the number first.
+        *' rows; '*' columns;'*) tty_rows=${tty_text%% rows;*} tty_cols=${tty_text%% columns;*}; tty_rows=${tty_rows##* } tty_cols=${tty_cols##* } ;;
+        *) exit 1 ;;
+    esac
+    printf '%s %s\n' "${tty_rows%%;*}" "${tty_cols%%;*}"
+) 2>/dev/null
+
+# Prints the name of this system, such as Ubuntu 24.04.3 LTS, or nothing.
+system_name_here() {
+    sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"'
+}
+
+# Prints the top of the screen, only on a terminal: the name and version of this script, the machine, and a thin line of at most 79 columns.
+header_show() {
+    [ -t 1 ] || return 0
+    header_width=$(tty_size) || header_width=80
+    header_width=${header_width#* }
+    # Some terminals, such as serial ones, report a size of 0.
+    if [ "$header_width" -lt 20 ] || [ "$header_width" -gt 80 ]; then header_width=80; fi
+    header_width=$((header_width - 1))
+    header_system=$(system_name_here)
+    header_user=$(id -un)
+    case ${LC_ALL:-${LC_CTYPE:-${LANG:-}}} in *[Uu][Tt][Ff]*) header_dash='─' ;; *) header_dash=- ;; esac
+    printf '\n%s%.*s%s\n' "$color_bold" "$header_width" "$title $version" "$color_off"
+    printf '%s%.*s%s\n' "$color_dim" "$header_width" \
+        "Host '${host_name:-$none_text}'  /  ${header_system:-$none_text}  /  User '$header_user'" "$color_off"
+    printf '%s%s%s\n' "$color_dim" "$(printf '%*s' "$header_width" '' | sed "s/ /$header_dash/g")" "$color_off"
+}
+
 # Usage: state_start "$@". Answers --help, reads --state-dir and --no-state-file, starts the state file and prints the title.
 state_start() {
     state_given_dir=
@@ -373,6 +409,8 @@ state_start() {
     done
     [ "$state_prev" != --state-dir ] || core_fail "--state-dir needs a folder."
     [ "$state_off" -eq 0 ] || [ -z "$state_given_dir" ] || core_fail "--no-state-file and --state-dir cannot be used together. Choose one."
+    # Before the state file starts, so it is only on the screen.
+    header_show
     [ "$state_off" -eq 1 ] || state_open "$@"
     # Also without a state file, as state_end prints the run time.
     trap state_end 0
@@ -523,7 +561,7 @@ state_open() {
         ! has_control "$state_arg" || state_arg='[has a control character]'
         state_args="$state_args${state_args:+ }$state_arg"
     done
-    state_os=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"')
+    state_os=$(system_name_here)
     state_add "$(printf '%s\n%s.sh %s\n%s\nShared files: %s\nArgs: %s\nHost: %s\nOS: %s\nUser: %s\nStart: %s' "$title" "$state_script" "$version" "$repo" "$shared_files" "${state_args:-$none_text}" \
         "$(uname -n)" "${state_os:-$none_text}" "$(id -un)" "$(utc_time)")
 

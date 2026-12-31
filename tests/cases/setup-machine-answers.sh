@@ -41,11 +41,11 @@ fake_quick_steps
 export SUDO_USER=me
 
 test_case "saved ticks: written, offered and used"
-# Clears all ticks, and then ticks the first row. The fakes have three programs, and Enter keeps each of them.
-answer_script first-run setup-machine.sh 'c |||||'
+# Clears all ticks, and then ticks the first row. The fakes have three programs, and Enter keeps each of them. The last Enter is for Quit.
+answer_script first-run setup-machine.sh 'c ||||||'
 cp "$answers_file" "$test_folder/first-answers"
 first_mode=$(file_mode "$answers_file")
-answer_script used setup-machine.sh '|||||'
+answer_script used setup-machine.sh '||||||'
 check first-run "exit code 0" has_exit_code 0
 check first-run "no question about answers without a file" not offers_answers
 check first-run "only the ticked step runs" only_base_system_ran
@@ -65,8 +65,8 @@ check used "the question has the time of the last run" offers_answers
 check used "Enter on the table keeps the ticks of the last run" only_base_system_ran
 
 test_case "saved ticks: refused, and then no question as nothing differs"
-answer_script refused setup-machine.sh 'n||'
-answer_script nothing-differs setup-machine.sh '|'
+answer_script refused setup-machine.sh 'n|||'
+answer_script nothing-differs setup-machine.sh '||'
 check refused "exit code 0" has_exit_code 0
 check refused "after a no, what is set up now is ticked" called "step docker"
 check nothing-differs "exit code 0" has_exit_code 0
@@ -82,8 +82,9 @@ test_case "saved ticks: a step that is not there anymore"
 save_ticks 'base-system old-step' 'base-system docker old-step'
 answer_script old-step setup-machine.sh '||n|n'
 check old-step "one line names it" shows_times 1 "INFO.*no such step anymore: 'old-step'\.$"
-check old-step "it is not one of the steps" shows "INFO.*Steps: base-system "
-check old-step "a step that had no tick has none now" not shows "INFO.*Steps: .*docker"
+check old-step "the other step is one of the steps" shows "^  Set up  *base-system "
+check old-step "it is not" not shows "^  Set up  *old-step"
+check old-step "a step that had no tick has none now" not shows "^  Set up  *docker"
 
 #@ setup-machine
 reset_system
@@ -95,7 +96,7 @@ save_ticks 'base-system remote-desktop' 'base-system docker remote-desktop'
 answer_script no-desktop setup-machine.sh '||n|n'
 check no-desktop "the other ticks are offered" offers_answers
 check no-desktop "the row is off limits" shows '\[-\] remote-desktop '
-check no-desktop "it is not one of the steps" not shows "INFO.*Steps: .*remote-desktop"
+check no-desktop "it is not one of the steps" not shows "^  Set up  *remote-desktop"
 
 #@ setup-machine
 reset_system
@@ -106,7 +107,7 @@ cp "$answers_file" "$test_folder/saved-answers"
 
 test_case "saved ticks: not read and not written without questions, a state file or a table"
 run_script with-defaults setup-machine.sh --defaults
-answer_script no-state-file setup-machine.sh '|' --no-state-file
+answer_script no-state-file setup-machine.sh '||' --no-state-file
 answer_script steps-given setup-machine.sh '' --steps docker
 check with-defaults "--defaults takes what is set up now" called "step docker"
 check no-state-file "--no-state-file asks nothing about it" not offers_answers
@@ -139,7 +140,7 @@ save_ticks base-system 'base-system docker'
 mv "$answers_file" "$test_folder/saved-answers"
 ln -s "$test_folder/saved-answers" "$answers_file"
 cp "$test_folder/saved-answers" "$test_folder/target-before"
-answer_script writes setup-machine.sh '|'
+answer_script writes setup-machine.sh '||'
 check writes "exit code 0" has_exit_code 0
 check writes "the target of the link is as it was" cmp "$test_folder/target-before" "$test_folder/saved-answers"
 check writes "the file is a plain file now" test -f "$answers_file" -a ! -L "$answers_file"

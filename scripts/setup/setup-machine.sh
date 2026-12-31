@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.5.0'
+version='1.6.0'
 title='Machine setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Sets up this machine, new or set up already: finds what is set up here, and runs the newest version of each setup script that you tick.'
@@ -13,7 +13,7 @@ usage='setup-machine.sh [--steps <stepName>,<stepName>] [--uninstall <stepName>,
 base_url='https://github.com/febkosq8/utils-scripts/releases/latest/download'
 
 # Each step is the script with that name. They run in this order: SSH before the firewall and Fail2Ban, as those read its port. A new
-# setup script goes in here and in look_around, and in user_steps when it must run without root.
+# setup script goes in here, in look_around and in step_about, and in user_steps when it must run without root.
 all_steps='base-system create-user latest-git git tailscale harden-ssh firewall fail2ban shell-profile node docker cloudflared login-messages vscode-tunnel remote-desktop quiet-messages auto-updates'
 user_steps='git shell-profile node vscode-tunnel'
 # The steps whose script has --uninstall. Without the other ones, the user could be locked out or the machine would be open. Each one here
@@ -22,7 +22,7 @@ uninstall_steps='latest-git tailscale fail2ban shell-profile node docker cloudfl
 # Those of them whose script also has --delete-data. Each one needs its folders and its question in questions.sh.
 data_steps='tailscale node docker cloudflared vscode-tunnel'
 
-# What the table says about a step. The third is for a script that leaves no mark, so nobody can tell who set it up.
+# What the list says about a step. The third is for a script that leaves no mark, so nobody can tell who set it up.
 by_us='Set up by our script'
 not_by_us='Set up, not by our script'
 by_someone='Set up'
@@ -149,8 +149,9 @@ as_user() {
         sh -c 'cd "$HOME" 2>/dev/null || cd /; exec "$@"' sh "$@"
 }
 
-# Finds the user for the steps that run without root.
+# Finds the user for the steps that run without root. Back in the menu after a run, it is the same one.
 pick_user() {
+    [ -z "$user_home" ] || return 0
     login_names=$(login_users)
     if [ -n "$user" ]; then
         from_flag "User for the steps without root" --user "$user"
@@ -198,6 +199,50 @@ user_has_block() {
 # Usage: user_has_file PATH. The same for a file in the home folder.
 user_has_file() {
     as_user ls "$user_home/$1" >/dev/null 2>&1
+}
+
+# Usage: step_about STEP. Sets $step_group to its group in the list, and $step_help to what it does for the user. The steps of a group stand
+# next to each other in $all_steps. A help text has at most 45 characters, so that it fits in 80 columns with most notes behind it.
+step_about() {
+    case $1 in
+        base-system|create-user|latest-git|git) step_group=System ;;
+        tailscale|harden-ssh|firewall|fail2ban) step_group='Network and security' ;;
+        shell-profile|node|docker|cloudflared) step_group='Shell and apps' ;;
+        login-messages|vscode-tunnel|remote-desktop) step_group='Remote access' ;;
+        quiet-messages|auto-updates) step_group='Messages and updates' ;;
+    esac
+    case $1 in
+        base-system) step_help='Updates the system and adds basic tools' ;;
+        create-user) step_help='A user with sudo and SSH keys' ;;
+        latest-git) step_help='The newest Git from a trusted source' ;;
+        git) step_help='Your name, email and signing for commits' ;;
+        tailscale) step_help='Private access to this machine from anywhere' ;;
+        harden-ssh) step_help='Own SSH port, only chosen users log in' ;;
+        firewall) step_help='Blocks what comes in, except SSH' ;;
+        fail2ban) step_help='Bans addresses with many failed SSH logins' ;;
+        shell-profile) step_help='Handy settings for Bash and zsh' ;;
+        node) step_help='Node.js with nvm, and pnpm or PM2' ;;
+        docker) step_help='Runs apps in containers' ;;
+        cloudflared) step_help='Puts apps online with Cloudflare Tunnel' ;;
+        login-messages) step_help='Banner before an SSH login, summary after it' ;;
+        vscode-tunnel) step_help='Opens this machine in VS Code or a browser' ;;
+        remote-desktop) step_help='Opens the desktop from another computer' ;;
+        quiet-messages) step_help='Hides the welcome text and package news' ;;
+        auto-updates) step_help='Installs updates every day' ;;
+    esac
+}
+
+# Prints $rows as lines for $tick_list. The note goes behind the help text.
+list_rows() {
+    printf '%s' "$rows" | while IFS="$back_tab" read -r step found note; do
+        step_about "$step"
+        case $found in
+            "$not_by_us") found_color=$color_yellow ;;
+            "$not_there") found_color=$color_dim ;;
+            *) found_color=$color_green ;;
+        esac
+        printf '%s\t%s\t%s\t%s\t%s\n' "$step" "$step_group" "$found" "$found_color" "$step_help${note:+ ($note)}"
+    done
 }
 
 # Usage: add_row STEP [tick|untick]. Adds a row to the table, with $found and $note. It starts ticked when it is set up, or as the second
@@ -461,9 +506,47 @@ pick_steps() {
     [ -z "$(steps_to_offer '')" ] || log "If you untick a step that is set up here, you are asked if it must be uninstalled, and then if its data stays."
     table_rows 'Step|Current state|Note' "${rows%"$back_nl"}"
     save_as=steps
+    tick_list=$(list_rows)
     tick "Steps to run" "$ticked" "$table_body" check_picked "$table_head"
-    tick_blocked=
+    tick_blocked='' tick_list=
     picked=$answer
+}
+
+# Prints the rows of the review page, with a tab between the cells: what happens, the step and the details.
+review_rows() {
+    for step in $picked; do
+        step_about "$step"
+        printf 'Set up\t%s\t%s\n' "$step" "$step_help"
+    done
+    for step in $removed; do printf 'Uninstall\t%s\t%s\n' "$step" "$(uninstall_text "$step")"; done
+    for step in $data_gone; do
+        printf 'Delete data\t%s\t%s\n' "$step" "$(data_folders "$step" "$user_home" | paste -sd ' ' -)"
+    done
+    case " $picked " in *' harden-ssh '*) printf 'Take care\tharden-ssh\t%s\n' "It $ssh_warning" ;; esac
+    case " $picked " in
+        *' auto-updates '*)
+            printf 'Take care\tauto-updates\t%s\n' "It can restart this machine after an update that needs it. It asks about that." ;;
+    esac
+    printf 'Take care\tany step\t%s\n' "$cut_warning"
+}
+
+# Prints the review page: all that happens after a yes. What goes away is yellow, and data that is deleted is red.
+show_review() {
+    table_rows 'Action|Step|Details' "$(review_rows)"
+    list_head=$table_head tick_entries=$table_body
+    tick_look
+    tick_side=2
+    gap
+    table_fit 0 | awk -v head="$color_bold$color_magenta" -v green="$color_green" -v yellow="$color_yellow" -v red="$color_red" \
+        -v off="$color_off" '
+        { kind = substr($0, 1, 1); text = substr($0, 2) }
+        kind == "#" { color = head }
+        kind == "=" { color = text ~ /^Set up/ ? green : text ~ /^Delete/ ? red : yellow }
+        # Only the first cell of a step that is set up has a color.
+        color == green && kind == "=" { print "  " green substr(text, 1, 6) off substr(text, 7); next }
+        color == green { print "  " text; next }
+        { print "  " color text off }'
+    line_before='' file_gap=''
 }
 
 # All questions. With $ the user goes back from the last one to the table.
@@ -490,7 +573,7 @@ questions() {
         [ -z "$back" ] || return 0
         if [ -z "$picked$removed" ]; then
             log "No step is ticked and nothing is to be uninstalled, so there is nothing to do."
-            exit 0
+            exit "${last_code:-0}"
         fi
     fi
     # What is uninstalled goes last, so that a step such as firewall can first open another way in.
@@ -499,17 +582,27 @@ questions() {
     # shellcheck disable=SC2086 # One word for each step.
     set -- $jobs
     step_count=$#
-    [ -z "$picked" ] || log "Steps: $picked"
-    [ -z "$removed" ] || warn "To uninstall: $removed"
-    [ -z "$data_gone" ] || warn "Their data is deleted too: $data_gone"
-    case " $picked " in
-        *' harden-ssh '*) warn "The step 'harden-ssh' turns root login and password login off, unless you say yes to them. So first make sure that you can log in with an SSH key." ;;
-    esac
-    warn "If you are connected over SSH, run this in tmux or on the console, as a step can cut the connection. In tmux, 'tmux attach' then brings you back."
-    can_ask || return 0
-    ask_yes "Run '$step_count' step$([ "$step_count" -eq 1 ] || echo s) now?" y
+    ssh_warning="turns root login and password login off, unless you say yes to them."
+    ssh_warning="$ssh_warning So first make sure that you can log in with an SSH key."
+    cut_warning="If you are connected over SSH, run this in tmux or on the console, as a step can cut the connection."
+    cut_warning="$cut_warning In tmux, 'tmux attach' then brings you back."
+    if ! can_ask; then
+        [ -z "$picked" ] || log "Steps: $picked"
+        [ -z "$removed" ] || warn "To uninstall: $removed"
+        [ -z "$data_gone" ] || warn "Their data is deleted too: $data_gone"
+        case " $picked " in *' harden-ssh '*) warn "The step 'harden-ssh' $ssh_warning" ;; esac
+        warn "$cut_warning"
+        return 0
+    fi
+    show_review
+    ask_buttons "Run '$step_count' step$([ "$step_count" -eq 1 ] || echo s) now?" y Run Cancel
     [ -z "$back" ] || return 0
-    [ "$answer" -eq 1 ] || { state_no=1; exit 1; }
+    if [ "$answer" -eq 0 ]; then
+        # After an earlier run in the menu, its exit code counts.
+        [ -z "$last_code" ] || { log "No more steps run."; exit "$last_code"; }
+        state_no=1
+        exit 1
+    fi
     save_write
 }
 
@@ -617,7 +710,10 @@ run_steps() {
         if [ "$step_result" = Done ]; then steps_done="$steps_done $step"; else keep_left; fi
         steps_ended=$step_at
     done
-    state_where=
+    state_where='' state_hook=status_stop
+    rm -rf "$work_dir"
+    trap state_end 0
+    show_results
 }
 
 # Prints the users who can run Docker without sudo.
@@ -647,7 +743,7 @@ warn_at_end() {
     warn "Log out and in again, or open a new SSH session, to use the new settings."
 }
 
-# state_end runs this, so the table also comes after a Ctrl-C. The steps that did not end are in it too.
+# Prints the table with the results. state_end also runs this after a Ctrl-C. The steps that did not end are in it too.
 show_results() {
     status_stop
     # A Ctrl-C during a step comes while the terminal belongs to that step.
@@ -689,16 +785,31 @@ show_results() {
     block_end
 }
 
+# Empties what one run of steps leaves, so that the next one starts fresh.
+run_reset() {
+    picked='' removed='' jobs='' data_gone=''
+    step_count=0 steps_ended=0
+    results='' steps_left='' removed_left='' data_left='' steps_done=''
+}
+
+# After a run from the list, asks if the list must come again. Sets $answer to quit or menu.
+ask_menu() {
+    answer=quit
+    [ -z "$steps_given$uninstall_given" ] && can_ask || return 0
+    table_rows 'Choice' "$(printf '%s\n' Quit 'Back to the menu')"
+    choose "What to do next" quit "$(printf '%s\n' "$table_body" | awk '{ print (NR == 1 ? "quit" : "menu") "\t" $0 }')" "$table_head"
+}
+
 main() {
     load_shared common.sh questions.sh
     state_start "$@"
     state_left='Nothing was changed.'
     defaults=0
     steps_given='' uninstall_given='' data_given=''
-    picked='' removed='' jobs='' data_gone=''
     user='' user_home='' user_shell=''
-    step_count=0 steps_ended=0
-    results='' steps_left='' removed_left='' data_left='' steps_done=''
+    # The exit code of the last run of steps, once there was one.
+    last_code=
+    run_reset
     while [ $# -gt 0 ]; do
         case $1 in
             --steps) [ $# -ge 2 ] || fail "--steps needs a value."; steps_given=$steps_given,$2; shift 2 ;;
@@ -749,13 +860,23 @@ main() {
     fi
     check_given check_user "$user"
 
-    state_hook=status_stop
-    status_start Questions "$(date +%s)"
     # Only the ticks are saved, and with --steps or --uninstall there are none.
     [ -n "$picked$removed" ] || save_read
-    back_run questions 'user user_home user_shell picked removed data_gone'
-    run_steps
-    [ -z "$steps_left$removed_left" ] || exit 1
+    while :; do
+        state_hook=status_stop
+        status_start Questions "$(date +%s)"
+        back_run questions 'user user_home user_shell picked removed data_gone'
+        run_steps
+        last_code=0
+        [ -z "$steps_left$removed_left" ] || last_code=1
+        ask_menu
+        [ "$answer" = menu ] || exit "$last_code"
+        run_reset
+        state_left='What the steps did before that stays.'
+        # The machine is not the same anymore: look at it again, and tick what is set up now. The shell also remembers where a command was.
+        once_count=0 save_lines='' save_from=''
+        hash -r
+    done
 }
 
 main "$@"

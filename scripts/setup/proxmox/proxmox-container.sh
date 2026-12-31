@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.25.1'
+version='1.26.0'
 title='Proxmox container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Runs on the Proxmox host, as root. Makes a new Linux container there and sets it up, or updates an existing one.'
@@ -3212,7 +3212,7 @@ ask_questions() {
     summary_row Extras "$(note_list "$extras")"
     line_before='' file_gap=''
     if can_ask; then
-        ask_yes "Create the container?" y
+        ask_buttons "Create the container?" y Create Cancel
         [ -z "$back" ] || return 0
         [ "$answer" -eq 1 ] || { state_no=1; exit 1; }
         save_write

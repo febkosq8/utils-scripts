@@ -31,7 +31,7 @@ Go to **[utils-scripts.febkosq8.me](https://utils-scripts.febkosq8.me)**, pick a
 | Task | Platforms | Description |
 | --- | --- | --- |
 | [Linux setup](./scripts/setup/README.md) | Linux | Sets up a Linux system step by step: updates, user, SSH, firewall, shell, and developer tools. Works with `apt`, `dnf` and `pacman`. |
-| [Machine setup](./scripts/setup/README.md#machine-setup) | Linux | Sets up a machine, new or set up already: finds what is set up and runs the newest version of each setup script you tick. Works with `apt`, `dnf` and `pacman`. |
+| [Machine setup](./scripts/setup/README.md#machine-setup) | Linux | Sets up a machine, new or set up already: shows every step in a list with its current state, then a review page, and runs the newest version of each setup script you tick. Works with `apt`, `dnf` and `pacman`. |
 | [Proxmox setup](./scripts/setup/proxmox/README.md) | Proxmox | Runs on the Proxmox host, as root. Makes a new Linux container there and sets it up, or updates an existing one. |
 
 ## Using a script
@@ -43,7 +43,7 @@ A new release comes out by itself each time the tests pass for a push to `main`.
 The setup scripts share code in [`scripts/setup/shared/`](./scripts/setup/shared). Each one downloads the parts it needs from the latest release when it starts.
 
 > [!TIP]
-> Every setup script takes `--verbose` to show more detail. See [Log options](./scripts/setup/README.md#log-options).
+> Every setup script starts with a header that shows its version and the machine, and takes `--verbose` to show more detail. See [Log options](./scripts/setup/README.md#log-options).
 
 ## Adding a script
 

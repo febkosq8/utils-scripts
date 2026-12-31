@@ -20,7 +20,7 @@
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/proxmox-container.sh | sh -s -- {args}",
       "notes": [
         "Run it in the shell of the Proxmox host. Inside a container, VM or other machine, use setup-machine.sh.",
-        "Before creating anything, it shows every setting and asks you to confirm.",
+        "Before creating anything, it shows a summary of every setting, and you choose Create or Cancel.",
         "It writes a note on the container's Summary page in Proxmox, with its host name as the title, the important details and a command to make another one like it, without a fixed address and without a MAC address you chose. While the setup runs, or if it stopped, the note says so.",
         "First you tick the scripts to run. Then each of them that has something to set shows one table of settings. A setting from the command line is not asked again.",
         "At the end it updates every package in the container, and restarts the container. On Ubuntu it only does that when an update needs it.",

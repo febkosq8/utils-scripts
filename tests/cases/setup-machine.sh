@@ -233,6 +233,7 @@ check every-step "at the end it says once how to test SSH, and then to log in ag
 "Keep this session open. Test from a new terminal: ssh -p 22 me@<address>
 Log out and in again, or open a new SSH session, to use the new settings." \
     "$(sed -n 's/.*\[WARN\].* \(Keep this session\)/\1/p; s/.*\[WARN\].* \(Log out and in\)/\1/p' "$runs/every-step/output")"
+check every-step "no top of the screen without a terminal" not shows "^Host 'proxmox'"
 check every-step "no temporary file stays" equals '' "$(ls "$test_folder/temporary")"
 
 # In three blocks, as those run side by side. Together they are every step.
@@ -274,8 +275,12 @@ fake_all_steps
 arrow_down=$'\e[B'
 test_case "setup-machine: the questions choose the user and the steps, and lead back to the table"
 # The second user. Then only base-system, back to the table, and latest-git with it. The three programs that lost their tick stay.
-answer_script asked setup-machine.sh "2|c |\$|$arrow_down$arrow_down ||||"
+# The last Enter is for Quit.
+answer_script asked setup-machine.sh "2|c |\$|$arrow_down$arrow_down |||||"
 check asked "exit code 0" has_exit_code 0
+check asked "the top of the screen has the name and version" shows "^Machine setup $(version_of setup-machine.sh)$"
+check asked "the line below it has the machine and the user" shows "^Host 'proxmox'  /  <none>  /  User 'me'$"
+check asked "that is not in the state file" not state_file_has "^Host 'proxmox'"
 check asked "the ticked steps run" equals 'base-system latest-git' "$(steps_run asked)"
 check asked "the steps get no --defaults" equals '' "$(options_of asked base-system)"
 
@@ -286,7 +291,7 @@ fake_users me
 fake_all_steps
 fake_step cloudflared 'exit 3'
 test_case "setup-machine: a program that lost its tick is uninstalled after a yes"
-answer_script unticked setup-machine.sh 'c |n|y|y|y' --no-state-file
+answer_script unticked setup-machine.sh 'c |n|y|y|y|' --no-state-file
 check unticked "exit code 1, as one failed" has_exit_code 1
 check unticked "the default is no" shows "'docker' is set up here but not ticked. Uninstall it? .*(y/N): "
 check unticked "the ticked step runs first, and the one with a no does not run" \
@@ -300,14 +305,39 @@ check unticked "the command for the rest uninstalls too" shows 'sh -s -- --unins
 reset_system
 fake_users me
 fake_all_steps
+own_fakes
+fake sh 'exec dash "$@"'
+fake_step docker "rm '$test_folder/bin/docker'"
+fake_step cloudflared 'exit 3'
+arrow_down=$'\e[B'
+arrow_right=$'\e[C'
+test_case "setup-machine: back to the menu after a run"
+# Docker and cloudflared go. In the menu all ticks are cleared again, and nothing more is uninstalled.
+answer_script back-failed setup-machine.sh "c|n|y|y|y|$arrow_down|c|n|n" --no-state-file
+check back-failed "exit code 1 of the run, as cloudflared failed" has_exit_code 1
+check back-failed "Docker is set up in the first list" shows '^    \[x\] docker  *Set up$'
+check back-failed "it is not in the second one" shows '^    \[ \] docker  *Not set up$'
+check back-failed "nothing runs twice" equals 'docker cloudflared' "$(steps_run back-failed)"
+answer_script back-canceled setup-machine.sh "c |n|n|y|$arrow_down||$arrow_right" --no-state-file
+check back-canceled "exit code 0 of the run, also after Cancel" has_exit_code 0
+check back-canceled "Cancel runs nothing" equals 'base-system' "$(steps_run back-canceled)"
+
+#@ setup-machine
+reset_system
+fake_users me
+fake_all_steps
 fake_step docker 'exit 4'
 mkdir -p "$test_folder/root/var/lib/docker"
 test_case "setup-machine: the data of Docker has its own question, right after the yes"
 # Fail2Ban stays and Docker goes. Then comes its data, before the question about cloudflared.
-answer_script data-kept setup-machine.sh 'c|n|y||n|y' --no-state-file
+answer_script data-kept setup-machine.sh 'c|n|y||n|y|' --no-state-file
 check data-kept "the default is to keep it" shows "Keep the images, containers and volumes of Docker and its containerd?.*(Y/n): "
 check data-kept "Enter keeps it" equals '--uninstall --no-state-file' "$(options_of data-kept docker)"
-answer_script data-deleted setup-machine.sh 'c|n|y|n|n|y' --no-state-file
+check data-kept "the review page names no data" not shows '^  Delete'
+answer_script data-deleted setup-machine.sh 'c|n|y|n|n|y|' --no-state-file
+check data-deleted "the review page has the uninstall" shows '^  Uninstall  *docker  *All containers stop$'
+# The path of the test folder is long, so the first cell can go on below itself.
+check data-deleted "the review page has the data" shows '^  Delete.*  docker  */'
 check data-deleted "after a no the script of Docker deletes it" \
     equals '--uninstall --delete-data --no-state-file' "$(options_of data-deleted docker)"
 check data-deleted "the command for the rest deletes it too" \
@@ -333,7 +363,7 @@ fake apt-config "echo 'APT::Periodic::Unattended-Upgrade \"1\";'"
 echo '#session optional pam_motd.so' > "$test_folder/root/etc/pam.d/sshd"
 test_case "setup-machine: settings that our script did not make are not offered to uninstall"
 # No to Fail2Ban, Docker and cloudflared. Then only quiet-messages comes, as that leaves no mark.
-answer_script not-ours setup-machine.sh 'c|n|n|n|y|y' --no-state-file
+answer_script not-ours setup-machine.sh 'c|n|n|n|y|y|' --no-state-file
 check not-ours "exit code 0" has_exit_code 0
 check not-ours "only quiet-messages is uninstalled" equals 'quiet-messages' "$(steps_run not-ours)"
 check not-ours "no question about the banner or the updates" not shows "'\(login-messages\|auto-updates\)' is set up here but"
@@ -370,9 +400,11 @@ fake xrdp ':'
 to_remote_desktop=$'\e[A\e[A\e[A'
 without_remote_desktop=${all_steps/ remote-desktop/}
 test_case "setup-machine: remote-desktop cannot be ticked without a desktop"
-answer_script no-desktop setup-machine.sh "a$to_remote_desktop |y"
+answer_script no-desktop setup-machine.sh "a$to_remote_desktop |y|"
 check no-desktop "exit code 0" has_exit_code 0
-check no-desktop "the row is off limits and says why" shows '^  > \[-\] remote-desktop  *Set up, not by our script  *Needs a desktop$'
+check no-desktop "the row is off limits" shows '^  > \[-\] remote-desktop  *Set up, not by our script$'
+check no-desktop "the line below it says why" shows '^        Opens the desktop from another computer (Needs a desktop)$'
+check no-desktop "the review page warns about the login" shows '^  Take care  *harden-ssh  *It turns root login and password login off'
 check no-desktop "Select all and Space leave it out" equals "$without_remote_desktop" "$(steps_run no-desktop)"
 TERM=dumb answer_script numbers setup-machine.sh 'none|15||n|n|n' --no-state-file
 check numbers "its number does nothing, so nothing is ticked" shows 'INFO.*No step is ticked'
@@ -386,7 +418,7 @@ check given "--steps: no step runs" equals '' "$(steps_run given)"
 
 test_case "setup-machine: remote-desktop can be ticked with a desktop"
 fake xfce4-session ':'
-answer_script with-desktop setup-machine.sh "c$to_remote_desktop |n|n|n|y" --no-state-file
+answer_script with-desktop setup-machine.sh "c$to_remote_desktop |n|n|n|y|" --no-state-file
 check with-desktop "exit code 0" has_exit_code 0
 check with-desktop "it runs" equals remote-desktop "$(steps_run with-desktop)"
 

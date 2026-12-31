@@ -46,11 +46,12 @@ curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/pr
 curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/proxmox-container.sh | sh -s -- --defaults --user <userName> --add-file-public-ssh-keys <pathToPublicKeys>
 ```
 
-Runs on the Proxmox host, as root. It creates a container there, starts it, and runs the [Linux setup](../README.md) scripts inside it. Before creating anything, it shows every setting and asks you to confirm.
+Runs on the Proxmox host, as root. It creates a container there, starts it, and runs the [Linux setup](../README.md) scripts inside it. Before creating anything, it shows a summary of every setting, and you choose `[Create]` or `[Cancel]`.
 
 > [!TIP]
 > - The script asks about each option you leave out. Enter picks the default. It does not ask what has only one answer, or where to keep a template that is already downloaded.
 > - Press `$` to go back to the question before. It needs no Enter, and neither does `y` or `n`.
+> - Below the summary, `[Left/Right]` goes to `[Create]` or `[Cancel]`, and `[Enter]` accepts it. `y` and `n` work too.
 > - Press `[Tab]` to type the memory or swap in GB instead of MB.
 > - First you tick the scripts to run. Then each of them that has something to set shows one table, such as "SSH settings (1 of 3)". There `[Space]` switches a row and `[Enter]` accepts the table.
 > - The box of a setting says `on` or `off`. For a value, such as the SSH port, it says `keep` to use the value shown, or `edit` to be asked for another one right after the table.
@@ -69,7 +70,7 @@ The script never creates over, removes, resizes or restarts a container that alr
 
 ### Set up an existing container again
 
-Give the ID of a container on this host, and the script asks if it should set it up again. If you say yes, it runs [Machine setup](../README.md#machine-setup) inside the container, which asks its own questions.
+Give the ID of a container on this host, and the script asks if it should set it up again. If you say yes, it runs [Machine setup](../README.md#machine-setup) inside the container, with its own list of steps, review page and way back to the menu.
 
 ```sh
 # Set up an existing container again

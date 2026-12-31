@@ -2,7 +2,7 @@
 # Questions, lists to choose from, the status line, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.16.0
+# Version: 1.17.0
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
@@ -16,19 +16,6 @@ not_asked() {
     [ "$defaults" -eq 0 ] || not_asked_why='because of --defaults'
     debug "Not asked, $not_asked_why: \"$1\" Used: ${2:-$none_text}"
 }
-
-# Prints the rows and the columns of the terminal. Never use "stty size" for this: the stty of Ubuntu 26.04 also writes back the settings
-# it has just read, and a status line or a spinner would then undo what a question sets at the same time. With -a it only reads.
-tty_size() (
-    tty_text=$(LC_ALL=C stty -a </dev/tty) || exit 1
-    case $tty_text in
-        *'rows '*'columns '*) tty_rows=${tty_text#*rows } tty_cols=${tty_text#*columns } ;;
-        # BSD and macOS have the number first.
-        *' rows; '*' columns;'*) tty_rows=${tty_text%% rows;*} tty_cols=${tty_text%% columns;*}; tty_rows=${tty_rows##* } tty_cols=${tty_cols##* } ;;
-        *) exit 1 ;;
-    esac
-    printf '%s %s\n' "${tty_rows%%;*}" "${tty_cols%%;*}"
-) 2>/dev/null
 
 # Usage: step_name NAME. Sets $step, and $step_shown for text: the same name with a capital first letter.
 step_name() {
@@ -573,9 +560,7 @@ ask_key() {
     case $answer in
         [YyNn])
             printf '%s\n' "$answer" >/dev/tty
-            # Many people type yes, or an Enter behind the y. That must not answer the next question.
-            stty min 0 time 3 </dev/tty 2>/dev/null || :
-            while [ -n "$tick_key" ] && [ "$tick_key" != "$tick_cr" ] && [ "$tick_key" != "$back_nl" ]; do tick_read; done ;;
+            drop_word ;;
         "$tick_cr"|"$back_nl") answer=; printf '\n' >/dev/tty ;;
         "$tick_eot") tick_end; fail "The terminal sent no more input." ;;
         *)
@@ -585,6 +570,13 @@ ask_key() {
             case $answer in -) paste_drop ;; *) paste_drop 3 ;; esac || : ;;
     esac
     tick_end
+}
+
+# Drops what comes right behind the letter of a yes/no question. Many people type yes, or an Enter behind the y. That must not answer the
+# next question.
+drop_word() {
+    stty min 0 time 3 </dev/tty 2>/dev/null || :
+    while [ -n "$tick_key" ] && [ "$tick_key" != "$tick_cr" ] && [ "$tick_key" != "$back_nl" ]; do tick_read; done
 }
 
 # Usage: ask_line QUESTION DEFAULT CHECK. The part of ask that reads the answer.
@@ -632,6 +624,97 @@ check_yes() {
 ask_yes() {
     ask "$1" "$2" check_yes
     case $answer in [Yy]*) answer=1 ;; *) answer=0 ;; esac
+}
+
+# Usage: ask_buttons QUESTION DEFAULT YES_LABEL NO_LABEL. The same with two buttons side by side, for the last question before a script
+# changes something. The keys y and n work too. Without single keys it is a normal yes/no question.
+ask_buttons() {
+    button_yes=$3 button_no=$4
+    ask_with=button_line
+    ask_yes "$1" "$2"
+    ask_with=
+}
+
+# Usage: button_line QUESTION DEFAULT CHECK. The part of ask that reads the answer.
+button_line() {
+    while :; do
+        question_gap
+        tick_look
+        if { [ "${tick_size#* }" -gt 0 ] && [ "${tick_size#* }" -le 26 ]; } || ! tick_raw; then
+            ask_line "$@"
+            return 0
+        fi
+        button_keys "$1" "$2"
+        if [ -n "$tick_back" ]; then
+            answer=
+            [ -z "$back" ] || return 0
+            continue
+        fi
+        find_problem "$3" "$answer"
+        [ -n "$problem" ] || return 0
+        error "$problem"
+    done
+}
+
+# Usage: button_keys QUESTION DEFAULT. Call it after tick_raw. Reads keys until Enter, y, n, a wrong key, or a $ that goes back, and then
+# puts the terminal back. The answer goes into $answer.
+# shortcut: a window that gets narrower than the help line leaves a part of the old lines. Count them as in tick_keys if it matters.
+button_keys() {
+    tick_seq='' tick_back='' button_up=''
+    tick_esc=$(printf '\033') tick_cr=$(printf '\r') tick_eot=$(printf '\004')
+    case $2 in [Yy]*) button_at=y button_hint='(Y/n)' ;; *) button_at=n button_hint='(y/N)' ;; esac
+    question_text "$1 $button_hint" >/dev/tty
+    tick_undo=$(printf '\033[?25h')
+    printf '\033[?25l' >/dev/tty
+    while :; do
+        button_draw
+        while :; do
+            tick_read
+            tick_seq=${tick_key:+$tick_seq$tick_key}
+            case $tick_seq in
+                # Nothing yet, or a part of a key such as an arrow. The rest follows.
+                ''|"$tick_esc"|"${tick_esc}O"|"${tick_esc}["|"${tick_esc}["*[0-9\;]) continue ;;
+                "${tick_esc}[D"|"${tick_esc}OD") button_at=y ;;
+                "${tick_esc}[C"|"${tick_esc}OC") button_at=n ;;
+                "$tick_esc"*) tick_seq=; continue ;;
+                "$tick_cr"|"$back_nl") answer=$button_at; tick_end; return 0 ;;
+                [YyNn])
+                    answer=$tick_seq
+                    case $answer in [Yy]) button_at=y ;; *) button_at=n ;; esac
+                    button_draw
+                    drop_word
+                    tick_end
+                    return 0 ;;
+                "$tick_eot") tick_end; fail "The terminal sent no more input." ;;
+                *)
+                    answer=$tick_seq
+                    if [ "$back_key$answer" = '1$' ]; then
+                        tick_end
+                        tick_back=1
+                        back_go
+                        return 0
+                    fi
+                    # As in ask_key, what comes right behind a wrong key goes too. A pasted key starts with a dash.
+                    case $answer in -) paste_drop ;; *) paste_drop 3 ;; esac || :
+                    tick_end
+                    return 0 ;;
+            esac
+            tick_seq=
+            break
+        done
+    done
+}
+
+# Draws the buttons and their help line, in one go, as a status line can be drawn at the same time. The next time it takes out the old ones.
+button_draw() {
+    if [ "$button_at" = y ]; then
+        button_text="  > ${color_bar}[$button_yes]$color_off    [$button_no]"
+    else
+        button_text="    [$button_yes]  > ${color_bar}[$button_no]$color_off"
+    fi
+    printf '%s%s\n%s%.*s%s\n' "$button_up" "$button_text" "$color_dim" "$tick_width" \
+        "[Left/Right] Choose   [Enter] Accept${back_key:+   [\$] Back}" "$color_off" >/dev/tty
+    button_up=$(printf '\033[2A\r\033[2M')
 }
 
 # Usage: ask_size QUESTION DEFAULT CHECK. For a size in MB, such as "Memory of the container in MB". Tab switches the question to GB and
@@ -992,7 +1075,12 @@ table_fit() {
 # a setting such as a port. Their box says edit when ticked, and else keep. The box of every other row says on or off, and so does
 # its cell below the header Now, see tick_now. A row in $tick_blocked shows [-] and cannot be ticked. Set that before tick and empty it
 # after, never put such a row in TICKED, and do not use it in a table of settings.
+# With a value in $tick_list, set and emptied in the same way, it looks like a menu: the rows are in groups, with their state on the right
+# and one help line below the row of the pointer. It scrolls when the window is too low. Each line of $tick_list is for one entry, in the
+# same order, with a tab between these: the value, the group, the state, the color of the state and the help text. Rows of one group stand
+# next to each other. A terminal without single keys shows ENTRIES as the table, with numbers.
 tick_blocked=
+tick_list=
 tick() {
     save_begin
     [ -z "$back" ] || { answer=; return 0; }
@@ -1128,7 +1216,9 @@ tick_start() {
     tick_other=$(((${#1} + 3) / tick_width + 3 + $(tick_help "$2" | wc -l)))
     # In a step of setup-machine.sh, that script has its status line below this one.
     if [ -n "$status_pid" ] || { [ -n "${FEBKOSQ8_SETUP_STEPS:-}" ] && status_size; }; then tick_other=$((tick_other + 1)); fi
-    [ "${tick_size% *}" -eq 0 ] || [ "$(table_fit "${choose_default:-0}" | wc -l)" -le $((${tick_size% *} - tick_other)) ] || return 1
+    # A list that scrolls only needs a few rows.
+    if [ "$2" = tick_rows ] && [ -n "$tick_list" ]; then tick_needs=6; else tick_needs=$(table_fit "${choose_default:-0}" | wc -l); fi
+    [ "${tick_size% *}" -eq 0 ] || [ "$tick_needs" -le $((${tick_size% *} - tick_other)) ] || return 1
     [ "${tick_size#* }" -eq 0 ] || [ "${tick_size#* }" -gt 26 ] || return 1
     tick_raw || return 1
     tick_undo=$(printf '\033[?25h')
@@ -1165,6 +1255,7 @@ tick_now() {
 
 # Prints the rows: numbered when tick_at is 0, or else with a pointer at row tick_at.
 tick_rows() {
+    if [ -n "$tick_list" ] && [ "$tick_at" -gt 0 ]; then tick_list_rows; return 0; fi
     tick_now
     tick_n=0 tick_shade=
     # shellcheck disable=SC2086 # One word for each row.
@@ -1198,6 +1289,63 @@ tick_rows() {
     done <<EOF
 $(table_fit 0)
 EOF
+}
+
+# Prints the rows of $tick_list, at most $tick_max lines of them. The states start in the same column, and end within 80 columns. No line is
+# as wide as the window, so none wraps.
+tick_list_rows() {
+    printf '%s\n' "$tick_list" | awk -F '\t' -v at="$tick_at" -v on="$tick_on" -v blocked=" $tick_blocked " -v width="$tick_width" \
+        -v max="$tick_max" -v head="$color_bold$color_magenta" -v dim="$color_dim" -v cyan="$color_cyan" -v pick="$color_pick" \
+        -v off="$color_off" '
+        function add(text) { line[++count] = text }
+        function cut(text, wide) { return length(text) > wide ? substr(substr(text, 1, wide > 3 ? wide - 3 : 0) "...", 1, wide) : text }
+        {
+            value[NR] = $1; group[NR] = $2; state[NR] = $3; color[NR] = $4; help[NR] = $5
+            if ($2 != group[NR - 1]) groups++
+            if (length($1) > names) names = length($1)
+            if (length($3) > states) states = length($3)
+        }
+        END {
+            edge = (width > 80 ? 80 : width) - 1
+            start = edge - states
+            if (start < names + 10) start = names + 10
+            # An empty line between the groups, when there is room for all of them.
+            spaced = max < 1 || NR + 2 * groups <= max
+            for (row = 1; row <= NR; row++) {
+                if (group[row] != group[row - 1]) {
+                    if (row > 1 && spaced) add("")
+                    add("  " head cut(group[row], edge - 2) off)
+                }
+                stopped = index(blocked, " " value[row] " ")
+                mark = stopped ? "-" : index(on, " " value[row] " ") ? "x" : " "
+                shown = cut(state[row], edge - start)
+                space = sprintf("%" (start - length(value[row]) - 8) "s", "")
+                if (row == at) {
+                    # Dim text is hard to read on the bar.
+                    if (color[row] == dim) color[row] = ""
+                    rest = pick == "" ? "" : sprintf("%" (edge - start - length(shown)) "s", "")
+                    picked = count + 1
+                    add(pick "  > [" mark "] " value[row] space color[row] shown rest off)
+                    add("        " dim cut(help[row], width - 9) off)
+                } else if (stopped) add(dim "    [-] " value[row] space shown off)
+                else add("    [" (mark == "x" ? cyan mark off : mark) "] " value[row] space color[row] shown off)
+            }
+            first = 1
+            last = count
+            if (max > 0 && count > max) {
+                if (max < 6) max = 6
+                first = picked - int(max / 2)
+                if (first > count - max + 1) first = count - max + 1
+                if (first < 1) first = 1
+                last = first + max - 1
+                if (last > count) last = count
+            }
+            for (n = first; n <= last; n++) {
+                if (n == first && first > 1) print "    " dim "... more above" off
+                else if (n == last && last < count) print "    " dim "... more below" off
+                else print line[n]
+            }
+        }'
 }
 
 # Usage: tick_flip ROW. Ticks the row, or unticks it.

@@ -20,6 +20,8 @@
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/setup-machine.sh | sudo sh -s -- {args}",
       "notes": [
         "It works on apt, dnf and pacman systems. On a new machine most steps start without a tick, so tick the ones you want.",
+        "The steps are in a list with groups, each with its current state. Before anything runs, a review page shows what will happen, and you choose Run or Cancel.",
+        "After a run from the list, you can go back to the menu. It shows how the machine is now.",
         "If you are connected over SSH, run it in tmux or on the console.",
         "A step that fails does not stop the others.",
         "If you untick a step that is set up, it asks if it must be uninstalled, and then if its data stays. Without a yes it stays.",
@@ -32,7 +34,7 @@
           "type": "choice",
           "valueName": "<stepName>",
           "group": "Setup",
-          "description": "Runs only this step, without the table. Repeat it for more.",
+          "description": "Runs only this step, without the list. Repeat it for more.",
           "default": "the steps that start ticked",
           "repeatable": true,
           "choices": [
@@ -61,8 +63,8 @@
           "type": "choice",
           "valueName": "<stepName>",
           "group": "Setup",
-          "description": "Uninstalls what this step set up, without the table. Repeat it for more. It runs after the steps of --steps.",
-          "default": "none. In the table, each step that you untick is asked about",
+          "description": "Uninstalls what this step set up, without the list. Repeat it for more. It runs after the steps of --steps.",
+          "default": "none. In the list, each step that you untick is asked about",
           "repeatable": true,
           "choices": [
             "latest-git",
