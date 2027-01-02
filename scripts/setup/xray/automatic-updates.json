@@ -1,0 +1,351 @@
+{
+	"$schema": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
+	"schemaVersion": 1,
+	"script": "automatic-updates",
+	"scriptVersion": "1.11.1",
+	"shared": true,
+	"runs": [
+		{
+			"id": "set-up",
+			"title": "Set up",
+			"steps": [
+				{
+					"title": "Check the machine",
+					"what": "Looks if it runs as root and if the system has apt, dnf or pacman. If not, it stops and changes nothing."
+				},
+				{
+					"title": "Read what is set now and ask the rest",
+					"what": "Reads the settings for updates that this machine has now, also those you made by hand. They are the defaults. Then it asks if the system may restart when an update needs it, and when. If only security updates install now, it asks if the others must too.",
+					"when": "It asks only on a terminal, without --defaults, and for what no option gave. Without a setting and without questions, the system restarts 20 minutes after an update that needs it.",
+					"flags": ["--auto-updates-reboot-at", "--auto-updates-reboot-after", "--auto-updates-no-reboot", "--defaults"],
+					"files": [
+						{
+							"path": "/tmp/<randomName>/line",
+							"action": "create",
+							"temporary": true,
+							"what": "A pipe for the keys that you press.",
+							"when": "Only when it asks."
+						}
+					]
+				},
+				{
+					"title": "Install the package that updates the system",
+					"what": "Installs the program of the system for automatic updates. Arch has none, so a later step makes a service there.",
+					"systems": ["apt", "dnf"],
+					"files": [
+						{
+							"path": "/etc/apt/apt.conf.d/50unattended-upgrades",
+							"action": "create",
+							"what": "The settings of the package. They allow security updates. The script leaves this file as it is.",
+							"when": "On apt systems, when the package is new."
+						},
+						{
+							"path": "/etc/apt/apt.conf.d/20auto-upgrades",
+							"action": "create",
+							"what": "The package turns itself on here.",
+							"when": "On apt systems, when the package is new."
+						},
+						{
+							"path": "/etc/systemd/system/multi-user.target.wants/unattended-upgrades.service",
+							"action": "create",
+							"what": "A link that starts the service at boot.",
+							"when": "On apt systems, when it is not there yet."
+						}
+					],
+					"effects": [
+						{ "kind": "package", "name": "unattended-upgrades", "action": "Installs it on apt systems." },
+						{ "kind": "package", "name": "dnf-automatic", "action": "Installs it on dnf systems. Newer Fedora installs dnf5-plugin-automatic for this name." }
+					],
+					"manual": [
+						{
+							"systems": ["apt"],
+							"runAs": "root",
+							"code": "apt-get update\napt-get install -y unattended-upgrades"
+						},
+						{
+							"systems": ["dnf"],
+							"runAs": "root",
+							"code": "dnf install -y dnf-automatic"
+						}
+					]
+				},
+				{
+					"title": "Write the update settings for apt",
+					"what": "Turns on daily updates from the system itself, security and normal ones. Packages that nothing needs anymore are removed. The system restarts by itself only when an update needs it, 20 minutes later unless you chose another time. All apps then stop for a short time. Packages from added sources, such as Docker, do not update. apt checks the new settings before they are in place. If it refuses them, nothing is changed and the script stops.",
+					"systems": ["apt"],
+					"flags": ["--auto-updates-reboot-at", "--auto-updates-reboot-after", "--auto-updates-no-reboot"],
+					"files": [
+						{
+							"path": "/tmp/tmp.<random>/settings",
+							"action": "create",
+							"temporary": true,
+							"what": "The new settings, for the check by apt."
+						},
+						{
+							"path": "/etc/apt/apt.conf.d/52auto-updates",
+							"action": "create",
+							"backup": "/etc/apt/apt.conf.d/52auto-updates.<utcTime>.bak",
+							"what": "Writes the whole file again. A copy is saved first, only of a file that is not from these scripts. What you had set for security updates only, or for keeping unused packages, is taken over.",
+							"why": "apt reads it after the file of the package, so that one can stay as it is."
+						}
+					],
+					"manual": [
+						{
+							"note": "restart_at is a time such as 03:45, or +20 for 20 minutes after the update. Use restart=false to never restart. The file only goes in place when apt accepts it, as apt does not work with a wrong one.",
+							"systems": ["apt"],
+							"runAs": "root",
+							"code": "restart=true restart_at=+20\ncase $(sed -n 's/^ID=//p' /etc/os-release | tr -d '\"') in\n  debian) source='Origins-Pattern { \"origin=Debian,codename=${distro_codename}-updates\"; }' ;;\n  kali) source='Origins-Pattern { \"origin=Kali\"; }' ;;\n  *) source='Allowed-Origins { \"${distro_id}:${distro_codename}-updates\"; }' ;;\nesac\nfile=/etc/apt/apt.conf.d/52auto-updates\nnew=$(mktemp)\ncat >\"$new\" <<EOF\nAPT::Periodic::Update-Package-Lists \"1\";\nAPT::Periodic::Unattended-Upgrade \"1\";\nUnattended-Upgrade::$source;\nUnattended-Upgrade::Remove-Unused-Dependencies \"true\";\nUnattended-Upgrade::Remove-Unused-Kernel-Packages \"true\";\nUnattended-Upgrade::Automatic-Reboot \"$restart\";\nUnattended-Upgrade::Automatic-Reboot-Time \"$restart_at\";\nEOF\nif apt-config -c \"$new\" dump >/dev/null; then\n\t[ ! -f \"$file\" ] || grep -Eqs '^(#|//) (fus: |Written by )' \"$file\" ||\n\t\tcp -p \"$file\" \"$file.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\"\n\tinstall -m 644 \"$new\" \"$file\"\n\techo 'apt accepts the settings.'\nelse\n\techo 'apt does not accept the settings. Nothing was changed.'\nfi\nrm -f \"$new\""
+						}
+					]
+				},
+				{
+					"title": "Write the update settings for dnf",
+					"what": "Turns on updates of all packages. The system restarts by itself only when an update needs it, 20 minutes later unless you chose another time. All apps then stop for a short time. If dnf-automatic is too old to restart the system, the script says so and leaves that out.",
+					"systems": ["dnf"],
+					"flags": ["--auto-updates-reboot-at", "--auto-updates-reboot-after", "--auto-updates-no-reboot"],
+					"files": [
+						{
+							"path": "/etc/dnf/automatic.conf",
+							"action": "create",
+							"backup": "/etc/dnf/automatic.conf.<utcTime>.bak",
+							"what": "Writes the file again. Your other parts, such as the mail settings, stay in it. What you had set for security updates only and for the restart is taken over. A copy is saved only when the file is not from this script."
+						}
+					],
+					"manual": [
+						{
+							"note": "restart_at is a time such as 03:45, or +20 for 20 minutes after the update. Leave out the two lines with reboot to never restart. If you had mail settings, take them over from the saved copy.",
+							"systems": ["dnf"],
+							"runAs": "root",
+							"code": "restart_at=+20\nfile=/etc/dnf/automatic.conf\n[ ! -f \"$file\" ] || cp -p \"$file\" \"$file.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\"\ncat >\"$file\" <<EOF\n[commands]\nupgrade_type = default\nrandom_sleep = 0\ndownload_updates = yes\napply_updates = yes\nreboot = when-needed\nreboot_command = shutdown -r $restart_at\n\n[emitters]\nemit_via = stdio\nEOF"
+						}
+					]
+				},
+				{
+					"title": "Set the time of the updates",
+					"what": "Updates start every day at 03:00 in the time zone of the system, or up to 15 minutes later. On apt systems the list of packages is updated at 02:00. If the system was off then, it updates when it is on again. A time that you set yourself stays.",
+					"why": "The random wait keeps all your systems from starting at the same moment.",
+					"systems": ["apt", "dnf"],
+					"files": [
+						{
+							"path": "/etc/systemd/system/apt-daily.timer.d/override.conf",
+							"action": "create",
+							"backup": "/etc/systemd/system/apt-daily.timer.d/override.conf.<utcTime>.bak",
+							"what": "The time for the list of packages. It makes the folder too. A copy is saved only when the file is not from this script.",
+							"when": "On apt systems."
+						},
+						{
+							"path": "/etc/systemd/system/apt-daily-upgrade.timer.d/override.conf",
+							"action": "create",
+							"backup": "/etc/systemd/system/apt-daily-upgrade.timer.d/override.conf.<utcTime>.bak",
+							"what": "The time for the updates. It makes the folder too. A copy is saved only when the file is not from this script.",
+							"when": "On apt systems."
+						},
+						{
+							"path": "/etc/systemd/system/dnf-automatic.timer.d/override.conf",
+							"action": "create",
+							"backup": "/etc/systemd/system/dnf-automatic.timer.d/override.conf.<utcTime>.bak",
+							"what": "The time for the updates. It makes the folder too. A copy is saved only when the file is not from this script.",
+							"when": "On dnf systems with the older dnf 4."
+						},
+						{
+							"path": "/etc/systemd/system/dnf5-automatic.timer.d/override.conf",
+							"action": "create",
+							"backup": "/etc/systemd/system/dnf5-automatic.timer.d/override.conf.<utcTime>.bak",
+							"what": "The time for the updates. It makes the folder too. A copy is saved only when the file is not from this script.",
+							"when": "On dnf systems with dnf 5."
+						}
+					],
+					"manual": [
+						{
+							"note": "If you set times of your own before, leave this out.",
+							"systems": ["apt"],
+							"runAs": "root",
+							"code": "for entry in apt-daily=02:00 apt-daily-upgrade=03:00; do\n  folder=/etc/systemd/system/${entry%=*}.timer.d\n  mkdir -p \"$folder\"\n  [ ! -f \"$folder/override.conf\" ] || cp -p \"$folder/override.conf\" \"$folder/override.conf.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\"\n  printf '%s\\n' '[Timer]' 'OnCalendar=' \"OnCalendar=*-*-* ${entry#*=}\" 'RandomizedDelaySec=15min' 'Persistent=true' >\"$folder/override.conf\"\ndone"
+						},
+						{
+							"note": "If you set a time of your own before, leave this out.",
+							"systems": ["dnf"],
+							"runAs": "root",
+							"code": "timer=dnf-automatic.timer\n! systemctl cat dnf5-automatic.timer >/dev/null 2>&1 || timer=dnf5-automatic.timer\nfolder=/etc/systemd/system/$timer.d\nmkdir -p \"$folder\"\n[ ! -f \"$folder/override.conf\" ] || cp -p \"$folder/override.conf\" \"$folder/override.conf.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\"\nprintf '%s\\n' '[Timer]' 'OnCalendar=' 'OnCalendar=*-*-* 03:00' 'RandomizedDelaySec=15min' 'Persistent=true' >\"$folder/override.conf\""
+						}
+					]
+				},
+				{
+					"title": "Make a service and a timer for Arch",
+					"what": "Arch has no package for this, so the script writes a service that updates all packages, and a timer that runs it every day at 03:00 or up to 15 minutes later. The system restarts only after a new kernel, 20 minutes later unless you chose another time. A container never restarts. Updates on Arch sometimes need a step by hand, so read https://archlinux.org/news/ now and then.",
+					"systems": ["pacman"],
+					"flags": ["--auto-updates-reboot-at", "--auto-updates-reboot-after", "--auto-updates-no-reboot"],
+					"files": [
+						{
+							"path": "/etc/systemd/system/auto-updates.service",
+							"action": "create",
+							"backup": "/etc/systemd/system/auto-updates.service.<utcTime>.bak",
+							"what": "The service. A copy is saved only when the file is not from this script."
+						},
+						{
+							"path": "/etc/systemd/system/auto-updates.timer",
+							"action": "create",
+							"backup": "/etc/systemd/system/auto-updates.timer.<utcTime>.bak",
+							"what": "The timer. A time that you set yourself stays. A copy is saved only when the file is not from this script."
+						}
+					],
+					"manual": [
+						{
+							"note": "+20 is 20 minutes after the update. You can also use a time such as 03:45. To never restart, use ExecStart=/usr/bin/pacman -Syu --noconfirm instead.",
+							"systems": ["pacman"],
+							"runAs": "root",
+							"code": "for file in /etc/systemd/system/auto-updates.service /etc/systemd/system/auto-updates.timer; do\n  [ ! -f \"$file\" ] || cp -p \"$file\" \"$file.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\"\ndone\ncat >/etc/systemd/system/auto-updates.service <<'EOF'\n[Unit]\nDescription=Install all updates\nWants=network-online.target\nAfter=network-online.target\n\n[Service]\nType=oneshot\nExecStart=/bin/sh -c 'kernel=/usr/lib/modules/$$(uname -r)/kernel; had=0; [ ! -d \"$$kernel\" ] || had=1; /usr/bin/pacman -Syu --noconfirm || exit 1; [ \"$$had\" = 0 ] || [ -d \"$$kernel\" ] || shutdown -r +20'\nEOF\ncat >/etc/systemd/system/auto-updates.timer <<'EOF'\n[Unit]\nDescription=Install all updates every day\n\n[Timer]\nOnCalendar=*-*-* 03:00\nRandomizedDelaySec=15min\nPersistent=true\n\n[Install]\nWantedBy=timers.target\nEOF\nsystemd-analyze verify /etc/systemd/system/auto-updates.service /etc/systemd/system/auto-updates.timer"
+						}
+					]
+				},
+				{
+					"title": "Start the timers without an update now",
+					"what": "Turns the timers on and loads the new times. It first marks them as run just now, so no update starts at this moment.",
+					"why": "These timers catch up on a run that they missed. Without the mark, an update could start at once.",
+					"files": [
+						{ "path": "/var/lib/systemd/timers", "action": "create", "what": "The folder where systemd keeps when each timer last ran.", "when": "When it is missing." },
+						{ "path": "/var/lib/systemd/timers/stamp-apt-daily.timer", "action": "create", "what": "An empty file. Its time says when the timer last ran.", "when": "On apt systems." },
+						{ "path": "/var/lib/systemd/timers/stamp-apt-daily-upgrade.timer", "action": "create", "what": "The same for the updates.", "when": "On apt systems." },
+						{ "path": "/var/lib/systemd/timers/stamp-dnf-automatic.timer", "action": "create", "what": "The same.", "when": "On dnf systems with dnf 4." },
+						{ "path": "/var/lib/systemd/timers/stamp-dnf5-automatic.timer", "action": "create", "what": "The same.", "when": "On dnf systems with dnf 5." },
+						{ "path": "/var/lib/systemd/timers/stamp-auto-updates.timer", "action": "create", "what": "The same.", "when": "On Arch." },
+						{ "path": "/etc/systemd/system/timers.target.wants/<timerName>.timer", "action": "create", "what": "A link for each timer that starts it at boot.", "when": "When it is not there yet." }
+					],
+					"effects": [
+						{ "kind": "service", "name": "apt-daily.timer, apt-daily-upgrade.timer", "action": "Turns them on and starts them on apt systems." },
+						{ "kind": "service", "name": "dnf-automatic.timer or dnf5-automatic.timer", "action": "Turns it on and starts it on dnf systems." },
+						{ "kind": "service", "name": "auto-updates.timer", "action": "Turns it on and starts it on Arch." }
+					],
+					"manual": [
+						{
+							"systems": ["apt"],
+							"runAs": "root",
+							"code": "systemctl stop apt-daily.timer apt-daily-upgrade.timer\nsystemctl daemon-reload\nsystemctl enable apt-daily.timer apt-daily-upgrade.timer\nmkdir -p /var/lib/systemd/timers\ntouch /var/lib/systemd/timers/stamp-apt-daily.timer /var/lib/systemd/timers/stamp-apt-daily-upgrade.timer\nsystemctl start apt-daily.timer apt-daily-upgrade.timer\nsystemctl list-timers apt-daily.timer apt-daily-upgrade.timer --no-pager"
+						},
+						{
+							"systems": ["dnf"],
+							"runAs": "root",
+							"code": "timer=dnf-automatic.timer\n! systemctl cat dnf5-automatic.timer >/dev/null 2>&1 || timer=dnf5-automatic.timer\nsystemctl stop \"$timer\"\nsystemctl daemon-reload\nsystemctl enable \"$timer\"\nmkdir -p /var/lib/systemd/timers\ntouch \"/var/lib/systemd/timers/stamp-$timer\"\nsystemctl start \"$timer\"\nsystemctl list-timers \"$timer\" --no-pager"
+						},
+						{
+							"systems": ["pacman"],
+							"runAs": "root",
+							"code": "timer=auto-updates.timer\nsystemctl stop \"$timer\" 2>/dev/null\nsystemctl daemon-reload\nsystemctl enable \"$timer\"\nmkdir -p /var/lib/systemd/timers\ntouch \"/var/lib/systemd/timers/stamp-$timer\"\nsystemctl start \"$timer\"\nsystemctl list-timers \"$timer\" --no-pager"
+						}
+					]
+				},
+				{
+					"title": "Start the update service of apt",
+					"what": "Starts the service at boot and restarts it, so it reads the new settings. It makes a shutdown wait for an update that is still running. This starts no update.",
+					"systems": ["apt"],
+					"files": [
+						{
+							"path": "/etc/systemd/system/multi-user.target.wants/unattended-upgrades.service",
+							"action": "create",
+							"what": "A link that starts it at boot.",
+							"when": "When it is not there yet."
+						}
+					],
+					"effects": [
+						{ "kind": "service", "name": "unattended-upgrades", "action": "Turns it on at boot and restarts it." }
+					],
+					"manual": [
+						{
+							"note": "To stop a planned restart later, run shutdown -c.",
+							"systems": ["apt"],
+							"runAs": "root",
+							"code": "systemctl enable unattended-upgrades\nsystemctl restart unattended-upgrades"
+						}
+					]
+				}
+			]
+		},
+		{
+			"id": "uninstall",
+			"title": "Uninstall",
+			"flags": ["--uninstall"],
+			"steps": [
+				{
+					"title": "Remove our settings on apt systems",
+					"what": "Removes our settings and update times. The package stays, and its timers go on with the times of the system. Settings of the system itself can then still install security updates. If not, no update installs by itself anymore, also no security update. The script says which one it is.",
+					"systems": ["apt"],
+					"when": "Each file only when this script wrote it. The folders and the saved copies stay.",
+					"files": [
+						{ "path": "/etc/apt/apt.conf.d/52auto-updates", "action": "delete", "what": "Our settings." },
+						{ "path": "/etc/systemd/system/apt-daily.timer.d/override.conf", "action": "delete", "what": "Our time for the list of packages." },
+						{ "path": "/etc/systemd/system/apt-daily-upgrade.timer.d/override.conf", "action": "delete", "what": "Our time for the updates." },
+						{ "path": "/var/lib/systemd/timers", "action": "create", "what": "The folder where systemd keeps when each timer last ran.", "when": "When it is missing." },
+						{ "path": "/var/lib/systemd/timers/stamp-apt-daily.timer", "action": "modify", "what": "Gets the time of now, so no update starts at this moment." },
+						{ "path": "/var/lib/systemd/timers/stamp-apt-daily-upgrade.timer", "action": "modify", "what": "Gets the time of now, so no update starts at this moment." },
+						{ "path": "/etc/systemd/system/timers.target.wants/<timerName>.timer", "action": "create", "what": "A link for each of the two timers that starts it at boot.", "when": "When it is not there yet." }
+					],
+					"effects": [
+						{ "kind": "service", "name": "apt-daily.timer, apt-daily-upgrade.timer", "action": "Starts them again with the times of the system, and turns them on at boot." },
+						{ "kind": "service", "name": "unattended-upgrades", "action": "Restarts it when it runs." }
+					],
+					"manual": [
+						{
+							"note": "This removes only files of the script. If you made them by hand, delete them yourself. After this, look if security updates still install by themselves: the last line must show a 1.",
+							"systems": ["apt"],
+							"runAs": "root",
+							"code": "for file in /etc/apt/apt.conf.d/52auto-updates /etc/systemd/system/apt-daily.timer.d/override.conf /etc/systemd/system/apt-daily-upgrade.timer.d/override.conf; do\n  if grep -Eqs '^(#|//) (fus: |Written by )' \"$file\"; then rm -f \"$file\"; fi\ndone\nsystemctl stop apt-daily.timer apt-daily-upgrade.timer\nsystemctl daemon-reload\nsystemctl enable apt-daily.timer apt-daily-upgrade.timer\nmkdir -p /var/lib/systemd/timers\ntouch /var/lib/systemd/timers/stamp-apt-daily.timer /var/lib/systemd/timers/stamp-apt-daily-upgrade.timer\nsystemctl start apt-daily.timer apt-daily-upgrade.timer\nsystemctl try-restart unattended-upgrades\napt-config dump | grep '^APT::Periodic::Unattended-Upgrade '"
+						}
+					]
+				},
+				{
+					"title": "Remove our settings on dnf systems",
+					"what": "Turns the timer off and removes our settings and our update time. No update installs by itself anymore, also no security update. The package stays.",
+					"systems": ["dnf"],
+					"when": "Each part only when it is from this script.",
+					"files": [
+						{ "path": "/etc/systemd/system/dnf-automatic.timer.d/override.conf", "action": "delete", "what": "Our update time.", "when": "With dnf 4." },
+						{ "path": "/etc/systemd/system/dnf5-automatic.timer.d/override.conf", "action": "delete", "what": "Our update time.", "when": "With dnf 5." },
+						{ "path": "/etc/systemd/system/timers.target.wants/dnf-automatic.timer", "action": "delete", "what": "The link that starts the timer at boot.", "when": "With dnf 4." },
+						{ "path": "/etc/systemd/system/timers.target.wants/dnf5-automatic.timer", "action": "delete", "what": "The link that starts the timer at boot.", "when": "With dnf 5." },
+						{ "path": "/etc/dnf/automatic.conf", "action": "modify", "what": "Takes out our part. The rest stays." },
+						{
+							"path": "/etc/dnf/automatic.conf",
+							"action": "move",
+							"backup": "/etc/dnf/automatic.conf.<utcTime>.bak",
+							"what": "Gets the name with .bak at the end.",
+							"when": "Instead, when the file is from an old version of this script that did not mark where its part ends."
+						}
+					],
+					"effects": [
+						{ "kind": "service", "name": "dnf-automatic.timer or dnf5-automatic.timer", "action": "Stops it and turns it off at boot." }
+					],
+					"manual": [
+						{
+							"note": "Install your updates yourself from then on. This removes only what is from the script. If you made the files by hand, turn the timer off with systemctl disable --now and delete them yourself.",
+							"systems": ["dnf"],
+							"runAs": "root",
+							"code": "for timer in dnf-automatic.timer dnf5-automatic.timer; do\n  file=/etc/systemd/system/$timer.d/override.conf\n  if grep -Eqs '^# (fus: |Written by )' \"$file\"; then\n    systemctl disable --now \"$timer\"\n    rm -f \"$file\"\n  fi\ndone\nsystemctl daemon-reload\nfile=/etc/dnf/automatic.conf\nif grep -qsxF '# fus: automatic updates - start' \"$file\" && grep -qxF '# fus: automatic updates - end' \"$file\"; then\n  sed -i '/^# fus: automatic updates - start$/,/^# fus: automatic updates - end$/d' \"$file\"\nelif grep -Eqs '^# (fus: |Written by )' \"$file\"; then\n  mv \"$file\" \"$file.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\"\nfi"
+						}
+					]
+				},
+				{
+					"title": "Remove our service and timer on Arch",
+					"what": "Turns the timer off and removes both files. No update installs by itself anymore, also no security update.",
+					"systems": ["pacman"],
+					"when": "Each file only when this script wrote it.",
+					"files": [
+						{ "path": "/etc/systemd/system/timers.target.wants/auto-updates.timer", "action": "delete", "what": "The link that starts the timer at boot." },
+						{ "path": "/etc/systemd/system/auto-updates.timer", "action": "delete", "what": "The timer." },
+						{ "path": "/etc/systemd/system/auto-updates.service", "action": "delete", "what": "The service." }
+					],
+					"effects": [
+						{ "kind": "service", "name": "auto-updates.timer", "action": "Stops it and turns it off at boot." }
+					],
+					"manual": [
+						{
+							"note": "Install your updates yourself from then on. This removes only files of the script. If you made them by hand, turn the timer off with systemctl disable --now and delete them yourself.",
+							"systems": ["pacman"],
+							"runAs": "root",
+							"code": "for file in /etc/systemd/system/auto-updates.timer /etc/systemd/system/auto-updates.service; do\n  if grep -Eqs '^# (fus: |Written by )' \"$file\"; then\n    [ \"$file\" = \"${file%.timer}\" ] || systemctl disable --now auto-updates.timer\n    rm -f \"$file\"\n  fi\ndone\nsystemctl daemon-reload"
+						}
+					]
+				}
+			]
+		}
+	]
+}

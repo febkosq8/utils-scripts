@@ -262,7 +262,7 @@ check failed-sign-in "the script is still there" test -f "$todo_script"
 check failed-sign-in "never two empty lines" has_no_two_empty_lines "$runs/failed-sign-in/output"
 check failed-sign-in "it starts with its name, like every script" shows "^Script     : to-do-100\.sh$"
 check failed-sign-in "it has the version of the setup" shows "^Version    : $(version_of proxmox-container.sh)$"
-check failed-sign-in "it has a state file of its own" shows "^State file : $state_folder/to-do-100-.*\.log$"
+check failed-sign-in "it has a state file of its own" shows "^State file : $state_folder/.*_UTC-to-do-100\.log$"
 check failed-sign-in "each item has a title" shows "^=== To do 1 of 2: Tailscale sign-in ===$"
 check failed-sign-in "a command is shown before it runs" shows "\[RUN\] \[to-do-100\] pct exec 100 -- passwd me$"
 check failed-sign-in "a line when it connects to the container" shows "Connecting to container '100' (.*"
@@ -431,7 +431,7 @@ check on-terminal "no color on the screen" not shows "$escape\[[0-9]*m"
 check on-terminal "the steps are not told about color" not called_like FEBKOSQ8_COLOR
 
 test_case "container failed step: no state file in the container"
-search_time=$(sed -n "s/.* find .*\/febkosq8-utils-scripts -name firewall-\*_UTC.log -newermt @\([0-9]*\)$/\1/p" \
+search_time=$(sed -n "s/.* find .*\/febkosq8-utils-scripts -name \*_UTC-firewall.log -newermt @\([0-9]*\)$/\1/p" \
     "$runs/on-terminal/calls")
 check on-terminal "only a state file of this run counts" test "${search_time:-0}" -ge "$start_time"
 check on-terminal "the error says that there is none" shows "It left no state file in the container\."
@@ -458,7 +458,7 @@ test_case "container failed step stops, named in the note"
 check slow-copy "the output shows how to remove the container" shows "^pct destroy 100 --force$"
 check slow-copy "fail2ban does not run" not called_like fail2ban.sh
 check slow-copy "the error names the state file of the step" \
-    shows "Its state file in the container is '.*/firewall-25-Dec-2026_12-00-00_UTC\.log'\."
+    shows "Its state file in the container is '.*/25-Dec-2026_12-00-00_UTC-firewall\.log'\."
 check slow-copy "the last line has the stage and the step" equals \
     "exit code '1', in stage 5 of 7 (Network and security), step 2 of 3: Firewall." \
     "$(tail -1 "$runs/slow-copy/output" | sed "s/.*, exit/exit/")"
@@ -612,7 +612,7 @@ check odd-names "not privileged" has_note_row "Privileged: no"
 check odd-names "sudo without a password" has_note_row "Sudo: no password needed"
 check odd-names "the command for a shell" has_note_row_like "pct enter 100"
 check odd-names "the state file on the host" \
-    has_note_row_like "^On the host: <samp>$test_folder/state &lt;&amp;s/proxmox-container-"
+    has_note_row_like "^On the host: <samp>$test_folder/state &lt;&amp;s/.*_UTC-proxmox-container\.log</samp>"
 check odd-names "the state files in the container" has_note_row_like "^In the container: .*<br><samp>/home/me/.local/state/"
 check odd-names "no temporary sudo rule" not called_like NOPASSWD
 

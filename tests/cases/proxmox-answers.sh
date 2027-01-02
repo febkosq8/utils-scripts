@@ -108,6 +108,14 @@ check no-fit "password login stays off" shows "^  Password login  *no$"
 check no-fit "an SSH port that an earlier version saved is not used" shows "^  SSH port  *22$"
 check no-fit "after a no at the end the file is as it was" cmp "$test_folder/answers-before" "$answers_file"
 
+test_case "saved answers: with --no-system-update, Arch is not in the list of systems, also when it was the last answer"
+save_answers $'system\tarchlinux'
+# Use the answers, system, disk, bridge, not privileged, scripts, no GPG key, SSH settings, and then no.
+answer_script no-arch proxmox-container.sh '||||||||n' $required_options ${more_options/--system ubuntu-24.04/} --no-system-update
+check no-arch "one line says why" shows_times 1 "INFO.*Arch Linux is not offered, as a new container of it needs a full update"
+check no-arch "the list has no Arch" not shows "^ *>* *archlinux "
+check no-arch "the summary has the normal default" shows "^  Template  *local:vztmpl/ubuntu-24.04-"
+
 test_case "saved answers: --defaults does not read or write them"
 save_answers $'memory\t4096'
 cp "$answers_file" "$test_folder/answers-before"

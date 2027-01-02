@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.0'
+version='1.7.1'
 title='Docker setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Docker, starts it, and can let a user run it without sudo.'
@@ -188,8 +188,7 @@ main() {
         log "Docker is already installed."
         debug "Path of Docker: '$(command -v docker)'. It is not updated here."
     elif command -v pacman >/dev/null 2>&1; then
-        debug "Package manager: pacman."
-        run pacman -S --needed --noconfirm docker docker-buildx docker-compose </dev/null
+        install_packages docker docker-buildx docker-compose
     elif grep -Eq '^ID="?kali"?$' /etc/os-release; then
         debug "OS: Kali. Using its own docker.io package."
         install_packages docker.io docker-compose

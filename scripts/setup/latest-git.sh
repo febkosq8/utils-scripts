@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.0'
+version='1.7.1'
 title='Latest Git setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs the newest Git from a source that the system trusts, such as the Git team'\''s own one for Ubuntu.'
@@ -179,6 +179,8 @@ main() {
         run dnf upgrade -y git </dev/null
         os_is fedora || log "This system stays on older versions for long, so its newest Git can be behind the newest release."
     else
+        # Only setup-machine.sh passes this on. Everywhere else, this script still does its one job.
+        [ "$no_system_update" -eq 0 ] || fail "Arch does not support updating one package alone, and --no-system-update is on. Git stays as it is."
         warn "Arch does not support updating one package alone, so this updates the whole system."
         run pacman -Syu --needed --noconfirm git </dev/null
     fi

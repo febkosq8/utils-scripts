@@ -1,0 +1,248 @@
+{
+	"$schema": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
+	"schemaVersion": 1,
+	"script": "latest-git",
+	"scriptVersion": "1.7.1",
+	"shared": true,
+	"runs": [
+		{
+			"id": "set-up",
+			"title": "Set up",
+			"steps": [
+				{
+					"title": "Update the package list",
+					"what": "Gets the newest list of packages. It does this again after each change to the package sources.",
+					"systems": [
+						"apt"
+					],
+					"files": [
+						{
+							"path": "/var/lib/apt/lists/",
+							"action": "modify",
+							"what": "Gets the newest list of packages."
+						}
+					],
+					"manual": [
+						{
+							"systems": [
+								"apt"
+							],
+							"runAs": "root",
+							"code": "apt-get update"
+						}
+					]
+				},
+				{
+					"title": "Add the package source of the Git team",
+					"what": "Adds the source ppa:git-core/ppa, which has the newest Git for Ubuntu. From then on, Git updates come from there. For that it also installs the tool that adds such sources. On Ubuntu that tool also brings unattended-upgrades, which can install security updates by itself.",
+					"why": "The Git of Ubuntu itself stays on the version that it came out with.",
+					"when": "Only on Ubuntu.",
+					"systems": [
+						"apt"
+					],
+					"files": [
+						{
+							"path": "/etc/apt/sources.list.d/git-core-ubuntu-ppa-<ubuntuCodeName>.sources",
+							"action": "create",
+							"what": "The address of the source and the key it is checked with. add-apt-repository makes it. On Ubuntu 23.04 and older its name ends in .list."
+						},
+						{
+							"path": "/etc/apt/trusted.gpg.d/git-core-ubuntu-ppa.gpg",
+							"action": "create",
+							"what": "The key that the packages are checked with. add-apt-repository makes it.",
+							"when": "Only on Ubuntu 23.04 and older. Newer ones have the key in the file above."
+						},
+						{
+							"path": "/root/.launchpadlib/",
+							"action": "create",
+							"what": "Answers of Launchpad, which add-apt-repository keeps. The script does not remove them."
+						}
+					],
+					"effects": [
+						{
+							"kind": "package",
+							"name": "software-properties-common",
+							"action": "Installs it, as it has add-apt-repository."
+						},
+						{
+							"kind": "download",
+							"name": "ppa:git-core/ppa",
+							"action": "Reads the address and the key of the source from Launchpad."
+						}
+					],
+					"manual": [
+						{
+							"note": "Only for Ubuntu.",
+							"systems": [
+								"apt"
+							],
+							"runAs": "root",
+							"code": "apt-get install -y software-properties-common\nadd-apt-repository -y -n ppa:git-core/ppa\napt-get update"
+						}
+					]
+				},
+				{
+					"title": "Add the backports of Debian",
+					"what": "Adds Debian's own source of newer packages, if Debian has one for your version and it is not there yet. Only Git is taken from it here. Other packages stay on their normal version.",
+					"why": "It is from Debian itself, so no new key is needed.",
+					"when": "Only on Debian. If the file of an earlier run is there, it is written again.",
+					"systems": [
+						"apt"
+					],
+					"files": [
+						{
+							"path": "/etc/apt/sources.list.d/debian-backports.sources",
+							"action": "create",
+							"what": "The address of the source, and the key of Debian that is on the system already."
+						},
+						{
+							"path": "/etc/apt/sources.list.d/debian-backports.sources",
+							"action": "delete",
+							"what": "Deletes the file again.",
+							"why": "The source is of no use then.",
+							"when": "Only when this run added it and it has no Git."
+						}
+					],
+					"effects": [
+						{
+							"kind": "download",
+							"name": "https://deb.debian.org/debian/dists/<codeName>-backports/Release",
+							"action": "Looks if Debian has this source. The answer is not kept."
+						}
+					],
+					"manual": [
+						{
+							"note": "Only for Debian. First look if it is there already: apt-cache policy | grep backports",
+							"systems": [
+								"apt"
+							],
+							"runAs": "root",
+							"code": "backports=$(. /etc/os-release && echo \"$VERSION_CODENAME\")-backports\nif curl -fsSL \"https://deb.debian.org/debian/dists/$backports/Release\" -o /dev/null; then\n\tcat >/etc/apt/sources.list.d/debian-backports.sources <<EOF\nTypes: deb\nURIs: http://deb.debian.org/debian\nSuites: $backports\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.gpg\nEOF\n\tapt-get update\nelse\n\techo \"Debian has no $backports.\"\nfi"
+						},
+						{
+							"note": "If this shows no line with backports, it has no newer Git. Then delete the file again: rm /etc/apt/sources.list.d/debian-backports.sources && apt-get update",
+							"systems": [
+								"apt"
+							],
+							"runAs": "user",
+							"code": "apt-cache madison git"
+						}
+					]
+				},
+				{
+					"title": "Install the newest Git",
+					"what": "Installs Git, or updates it, and shows its version. On Arch this updates the whole system, as Arch does not support updating one package alone. When Machine setup runs this step with --no-system-update, it stops with an error on Arch, and Git stays as it is. On other systems, Git is still updated then. On RHEL-like systems the newest one can be behind the newest release.",
+					"effects": [
+						{
+							"kind": "package",
+							"name": "git",
+							"action": "Installs or updates it. On Debian it comes from the backports when they have it."
+						},
+						{
+							"kind": "package",
+							"name": "All installed packages",
+							"action": "Updates them, only on pacman."
+						}
+					],
+					"manual": [
+						{
+							"note": "For Ubuntu and others. Also for Debian when its backports have no Git. This step is an update, so without updates, leave it out. To see what it would do: apt-get -s install git",
+							"systems": [
+								"apt"
+							],
+							"runAs": "root",
+							"code": "apt-get install -y git\ngit --version"
+						},
+						{
+							"note": "For Debian with the backports.",
+							"systems": [
+								"apt"
+							],
+							"runAs": "root",
+							"code": "apt-get install -y -t \"$(. /etc/os-release && echo \"$VERSION_CODENAME\")-backports\" git\ngit --version"
+						},
+						{
+							"note": "This step is an update, so without updates, leave it out. To see what it would do: dnf install --assumeno git",
+							"systems": [
+								"dnf"
+							],
+							"runAs": "root",
+							"code": "dnf install --refresh -y git\ndnf upgrade -y git\ngit --version"
+						},
+						{
+							"note": "Updates the whole system. Without updates, leave this step out.",
+							"systems": [
+								"pacman"
+							],
+							"runAs": "root",
+							"code": "pacman -Syu --needed --noconfirm git\ngit --version"
+						}
+					]
+				}
+			]
+		},
+		{
+			"id": "uninstall",
+			"title": "Uninstall",
+			"flags": [
+				"--uninstall"
+			],
+			"steps": [
+				{
+					"title": "Remove the package source",
+					"what": "Removes the source that has the newest Git. Git itself stays, in the version it has now, and so does software-properties-common. If you took other packages from the backports of Debian, they get no updates from there anymore. Without such a source, nothing happens.",
+					"when": "Only when the source is there. The one of the Git team is removed also when you added it yourself. The one of Debian only when this script made the file.",
+					"systems": [
+						"apt"
+					],
+					"files": [
+						{
+							"path": "/etc/apt/sources.list.d/debian-backports.sources",
+							"action": "delete",
+							"what": "Deletes the backports that this script added, on Debian."
+						},
+						{
+							"path": "/etc/apt/sources.list.d/git-core-ubuntu-ppa-<ubuntuCodeName>.sources",
+							"action": "delete",
+							"what": "add-apt-repository removes the source of the Git team, on Ubuntu."
+						},
+						{
+							"path": "/etc/apt/trusted.gpg.d/git-core-ubuntu-ppa.gpg",
+							"action": "delete",
+							"what": "add-apt-repository removes the key of the source.",
+							"when": "Only on Ubuntu 23.04 and older, if it does that there."
+						},
+						{
+							"path": "/etc/apt/sources.list.d/ubuntu.sources",
+							"action": "modify",
+							"what": "add-apt-repository writes this file again, with the same sources as before. The same for /etc/apt/sources.list."
+						},
+						{
+							"path": "/var/lib/apt/lists/",
+							"action": "modify",
+							"what": "Updates the list of packages, now without that source."
+						}
+					],
+					"manual": [
+						{
+							"note": "For Ubuntu.",
+							"systems": [
+								"apt"
+							],
+							"runAs": "root",
+							"code": "add-apt-repository -y -n --remove ppa:git-core/ppa\napt-get update"
+						},
+						{
+							"note": "For Debian. Look at the file first, as it can also be one of your own.",
+							"systems": [
+								"apt"
+							],
+							"runAs": "root",
+							"code": "cat /etc/apt/sources.list.d/debian-backports.sources\nrm -f /etc/apt/sources.list.d/debian-backports.sources\napt-get update"
+						}
+					]
+				}
+			]
+		}
+	]
+}

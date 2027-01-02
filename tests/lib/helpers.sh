@@ -23,7 +23,7 @@ public_key=$(cat "$test_folder/hostkey.pub")
 
 # For grep -E: the time in a state-file name and in a log line, and how a script prints the time that something took. On a slow
 # computer that is over a minute.
-file_name_pattern='[0-9]{2}-[A-Z][a-z]{2}-[0-9]{4}_[0-9]{2}-[0-9]{2}-[0-9]{2}_UTC\.log'
+file_name_pattern='[0-9]{2}-[A-Z][a-z]{2}-[0-9]{4}_[0-9]{2}-[0-9]{2}-[0-9]{2}_UTC'
 time_pattern='[0-9]{2}-[A-Z][a-z]{2}-[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} UTC'
 time_spent='([0-9]+m )?[0-9]+s'
 # The time in the log lines and the files of every run.
@@ -118,7 +118,8 @@ run_to_file() {
 }
 
 # Usage: answer_to_file OUTPUT_FILE SCRIPT ANSWERS [OPTION...]. The same inside a real terminal, see ptyrun.py for the answers.
-# It fails if a question comes before the start block. There is no color, unless NO_COLOR= is in front of the call.
+# It fails if a question comes before the start block. There is no color, unless NO_COLOR= is in front of the call. With LIKE_SUDO=1 in
+# front, the script starts as sudo starts it, which only works on Linux.
 answer_to_file() {
     local output_file=$1 script=$2 answers=$3
     shift 3
@@ -169,7 +170,7 @@ end_run() {
 keep_state_files() {
     local file
     if [ -n "$run_count" ]; then
-        for file in "$state_folder/${1%.sh}"-[0-9]*.log; do
+        for file in "$state_folder"/[0-9]*_UTC-"${1%.sh}".log; do
             [ ! -f "$file" ] || mv "$file" "$state_folder/run$run_count-${file##*/}"
         done
     fi
@@ -244,12 +245,12 @@ version_of() {
 
 # Usage: newest_state_file FOLDER SCRIPT, with SCRIPT without .sh.
 newest_state_file() {
-    ls -t "$1/$2"-[0-9]*.log 2>/dev/null | head -1
+    ls -t "$1"/[0-9]*_UTC-"$2".log 2>/dev/null | head -1
 }
 
 # Usage: count_state_files FOLDER SCRIPT. Only the files with a full UTC time in the name count.
 count_state_files() {
-    ls "$1" 2>/dev/null | grep -Ec "^$2-$file_name_pattern$"
+    ls "$1" 2>/dev/null | grep -Ec "^$file_name_pattern-$2\.log$"
 }
 
 # Usage: plant_link PATH. A link to a file that no script may touch.

@@ -1,0 +1,352 @@
+{
+	"$schema": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
+	"schemaVersion": 1,
+	"script": "harden-ssh",
+	"scriptVersion": "1.10.3",
+	"shared": true,
+	"runs": [
+		{
+			"id": "set-up",
+			"title": "Set up",
+			"steps": [
+				{
+					"title": "Read the SSH settings of now",
+					"what": "Shows the port and the kinds of login that are on now, and looks for lines in your SSH settings that can get in the way. Then it asks for the new settings. The port, the users, the login tries and forwarding start with what is set now. Root logins and password logins always start at no.",
+					"flags": [
+						"--ssh-port",
+						"--user",
+						"--ssh-allow-root-login",
+						"--ssh-allow-password-login",
+						"--ssh-max-login-tries",
+						"--ssh-block-forwarding",
+						"--ssh-allow-x11-forwarding",
+						"--ssh-reset-config",
+						"--defaults"
+					],
+					"files": [
+						{
+							"path": "/run/sshd/",
+							"action": "create",
+							"what": "An empty folder. It is gone after a restart.",
+							"why": "sshd does not show its settings without it.",
+							"when": "When it is not there yet."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "mkdir -p /run/sshd\nsshd -T | grep -Ei '^(port|permitrootlogin|passwordauthentication|kbdinteractiveauthentication|allowusers|denyusers|allowgroups|denygroups|maxauthtries|disableforwarding|x11forwarding) '"
+						}
+					]
+				},
+				{
+					"title": "Check that nobody gets locked out",
+					"what": "Stops before any change if a chosen user has no SSH key, if UFW or firewalld on this machine blocks the port, if another program uses the port already, on IPv4 or IPv6, or if another file sets another port. A key with an end date or a fixed command does not count. With password logins, a user with a password needs no key. It warns if you yourself cannot log in after this. It cannot see a firewall of your cloud provider, so open the port there first.",
+					"manual": [
+						{
+							"note": "Opens the port in the firewall that is on, for everyone. Without this, the later commands stop. Run firewall.sh later to open it only on some network interfaces.",
+							"runAs": "root",
+							"code": "port='<sshPort>'\nif LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active'; then\n\tufw allow \"$port/tcp\" comment \"fus: SSH over every interface on port $port\"\nfi\nif firewall-cmd --quiet --state 2>/dev/null; then\n\tfirewall-cmd --permanent --add-port=\"$port/tcp\" && firewall-cmd --reload\nfi"
+						},
+						{
+							"note": "Shows the SSH keys of a user who may log in. Do this for each one.",
+							"runAs": "root",
+							"code": "ssh-keygen -l -f \"$(getent passwd '<userName>' | cut -d: -f6)/.ssh/authorized_keys\""
+						},
+						{
+							"note": "Shows each Port line in your SSH settings. Take out those with another port, as SSH opens all of them.",
+							"runAs": "root",
+							"code": "grep -Ein '^[[:space:]]*port[[:space:]=]' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf"
+						},
+						{
+							"note": "Shows the programs that use the port now. If it shows one other than sshd or systemd, choose another port.",
+							"runAs": "root",
+							"code": "ss -ltnp 'sport = :<sshPort>'"
+						}
+					]
+				},
+				{
+					"title": "Save a copy of your main SSH file",
+					"what": "Saves your /etc/ssh/sshd_config next to it, with the date in the name. This copy stays, also after the run.",
+					"when": "Only when the default file comes back.",
+					"flags": [
+						"--ssh-reset-config"
+					],
+					"files": [
+						{
+							"path": "/etc/ssh/sshd_config.<dateAndTime>_UTC.bak",
+							"action": "create",
+							"what": "The copy, with the same owner and permissions. If the copy fails, the script deletes the part that it made and stops."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "cp -p /etc/ssh/sshd_config \"/etc/ssh/sshd_config.$(date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\""
+						}
+					]
+				},
+				{
+					"title": "Allow the port in SELinux",
+					"what": "Adds the port to the ones that SSH may use. When the script later puts the old SSH settings back, it takes the port out again, if this run added it.",
+					"why": "SELinux stops SSH on any other port.",
+					"when": "Only when SELinux is on, as on Fedora and RHEL-like systems, and it does not know the port yet.",
+					"systems": [
+						"dnf"
+					],
+					"files": [
+						{
+							"path": "/var/lib/selinux/<policyName>/active/",
+							"action": "modify",
+							"what": "semanage adds the port to ports.local here and builds the rules again."
+						},
+						{
+							"path": "/etc/selinux/<policyName>/",
+							"action": "modify",
+							"what": "semanage writes the built rules here, for the kernel to load."
+						}
+					],
+					"effects": [
+						{
+							"kind": "setting",
+							"name": "SELinux type ssh_port_t",
+							"action": "Adds the port to it."
+						}
+					],
+					"manual": [
+						{
+							"note": "If semanage is missing, first run: dnf install policycoreutils-python-utils. Remember if this added the port. If a later step puts the old settings back, take it out again, as the step Put the old settings back shows.",
+							"systems": [
+								"dnf"
+							],
+							"runAs": "root",
+							"code": "port='<sshPort>'\nif [ \"$(getenforce)\" = Enforcing ]; then\n\tsemanage port -l | awk '$1 == \"ssh_port_t\"' | grep -qw \"$port\" ||\n\t\tsemanage port -a -t ssh_port_t -p tcp \"$port\"\nfi"
+						}
+					]
+				},
+				{
+					"title": "Write the new SSH settings",
+					"what": "Saves the port and who may log in. SSH still uses the old settings until the restart. From here until SSH is back, the script puts all old files back if anything goes wrong, or if you stop it.",
+					"why": "A file of its own leaves your other files as they are. SSH takes the first value it finds, so the name of this file sorts before the others.",
+					"flags": [
+						"--ssh-port",
+						"--user",
+						"--ssh-allow-root-login",
+						"--ssh-allow-password-login",
+						"--ssh-max-login-tries",
+						"--ssh-block-forwarding",
+						"--ssh-allow-x11-forwarding"
+					],
+					"files": [
+						{
+							"path": "/etc/ssh/sshd_config.d/00-harden-ssh.conf",
+							"action": "create",
+							"backup": "/etc/ssh/sshd_config.d/00-harden-ssh.conf.<utcTime>.bak",
+							"what": "Writes the whole file again, also when only the time of the run is new. It has no Port line when another file sets the same port already. A copy is saved before the port is allowed in SELinux, only of a file that is not from these scripts. SSH does not read the copy."
+						},
+						{
+							"path": "/tmp/<randomName>/",
+							"action": "create",
+							"temporary": true,
+							"what": "Copies of the old files, to put them back, and the new file before it is used."
+						}
+					],
+					"manual": [
+						{
+							"note": "Put a space between two user names. Leave yourself in the list. It changes nothing if a user has no key a firewall on this machine blocks the port, or another program uses it. To let root in with a key, add root to the names and write PermitRootLogin prohibit-password. For password logins, write PasswordAuthentication yes. Change the next commands in the same way. The old file is kept in /root until SSH is back.",
+							"runAs": "root",
+							"code": "port='<sshPort>'\nusers='<userName>'\nfile=/etc/ssh/sshd_config.d/00-harden-ssh.conf\nold=/root/00-harden-ssh.conf.old\nstop=\nfor user in $users; do\n\thome=$(getent passwd \"$user\" | cut -d: -f6)\n\tgrep -Eqs '^(ssh-(ed25519|rsa)|ecdsa-[^ ]+|sk-[^ ]+) +AAAA' \"$home/.ssh/authorized_keys\" ||\n\t\tstop=\"User $user has no SSH key.\"\ndone\nif LC_ALL=C ufw status 2>/dev/null | grep -q '^Status: active' &&\n\t! LC_ALL=C ufw status | awk -v port=\"$port\" '$1 == port || $1 == port \"/tcp\" { print; exit }' | grep -Eq 'ALLOW|LIMIT'; then\n\tstop=\"UFW does not let port $port in.\"\nfi\nif firewall-cmd --quiet --state 2>/dev/null && ! firewall-cmd --quiet --query-port=\"$port/tcp\" &&\n\t! { [ \"$port\" = 22 ] && firewall-cmd --quiet --query-service=ssh; }; then\n\tstop=\"firewalld does not let port $port in.\"\nfi\nif ss -Hltnp \"sport = :$port\" | grep -v -e '\"sshd\"' -e '\"systemd\"'; then\n\tstop=\"The program in the line above uses port $port already.\"\nfi\nif [ -n \"$stop\" ]; then\n\techo \"Nothing was changed. $stop\"\nelse\n\t[ ! -f \"$file\" ] || grep -Eqs '^(#|//) (fus: |Written by )' \"$file\" ||\n\t\tcp -p \"$file\" \"$file.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\"\n\t[ -e \"$old\" ] || cp -p \"$file\" \"$old\" 2>/dev/null || : >\"$old\"\n\tcat >\"$file\" <<EOF\nPort $port\nPermitRootLogin no\nPermitEmptyPasswords no\nPubkeyAuthentication yes\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nDisableForwarding no\nX11Forwarding no\nMaxAuthTries 3\nAllowUsers $users\nEOF\n\tchmod 644 \"$file\"\n\techo 'Written. Now check it with the next commands.'\nfi"
+						}
+					]
+				},
+				{
+					"title": "Put the default main SSH file back",
+					"what": "Replaces your /etc/ssh/sshd_config with the one that came with the system. All your own lines in it are gone, also a Match block or a ListenAddress. Without your ListenAddress, SSH may listen on every address.",
+					"why": "Lines in that file can clash with the new settings.",
+					"when": "Only with --ssh-reset-config, or when you say yes. Not on Fedora and RHEL-like systems, as they keep no default file.",
+					"flags": [
+						"--ssh-reset-config"
+					],
+					"systems": [
+						"apt",
+						"pacman"
+					],
+					"files": [
+						{
+							"path": "/etc/ssh/sshd_config",
+							"action": "modify",
+							"what": "Gets the text of the default file. Its owner and permissions stay.",
+							"backup": "/etc/ssh/sshd_config.<dateAndTime>_UTC.bak"
+						}
+					],
+					"manual": [
+						{
+							"note": "First save a copy, as in the step above. The second copy in /root is for the next commands, which put it back if something is wrong.",
+							"systems": [
+								"apt",
+								"pacman"
+							],
+							"runAs": "root",
+							"code": "default=/usr/share/openssh/sshd_config\n[ -f \"$default\" ] || default=/usr/share/factory/etc/ssh/sshd_config\nif grep -Eiq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\\.d/\\*\\.conf' \"$default\"; then\n\t{ [ -e /root/sshd_config.old ] || cp -p /etc/ssh/sshd_config /root/sshd_config.old; } &&\n\t\tcp \"$default\" /etc/ssh/sshd_config\nelse\n\techo 'There is no default file that can be used. Nothing was changed.'\nfi"
+						}
+					]
+				},
+				{
+					"title": "Check the new settings",
+					"what": "Lets SSH read the files without using them yet. It then looks for each user if the login would work, and if no other user gets in. If a line in another file is in the way, it puts the old files back, names that line and stops.",
+					"why": "A wrong setting could stop SSH for everyone.",
+					"files": [
+						{
+							"path": "/tmp/<randomName>/effective",
+							"action": "create",
+							"temporary": true,
+							"what": "The settings as SSH understands them."
+						}
+					],
+					"manual": [
+						{
+							"note": "Use the same port and names as before. It is a bit stricter than the script: it also stops at each DenyUsers, DenyGroups or AllowGroups line.",
+							"runAs": "root",
+							"code": "port='<sshPort>'\nusers='<userName>'\nfile=/etc/ssh/sshd_config.d/00-harden-ssh.conf\nold=/root/00-harden-ssh.conf.old\nstop=\nmkdir -p /run/sshd\nsshd -t || stop='SSH does not accept the settings.'\nfor user in $users; do\n\tnow=$(sshd -T -C \"user=$user,host=unknown,addr=192.0.2.1,laddr=192.0.2.2,lport=$port\" | sed 's/without-password/prohibit-password/')\n\tfor want in \"port $port\" 'permitrootlogin no' 'pubkeyauthentication yes' 'passwordauthentication no' \\\n\t\t'kbdinteractiveauthentication no' 'authenticationmethods any' \"allowusers $user\"; do\n\t\techo \"$now\" | grep -Fxiq \"$want\" || stop=\"Another setting is in the way of: $want\"\n\tdone\n\t[ \"$(echo \"$now\" | grep -ic '^port ')\" -eq 1 ] || stop='Another file opens a second port.'\n\t[ \"$(echo \"$now\" | grep -ic '^allowusers ')\" -eq \"$(echo \"$users\" | wc -w)\" ] || stop='Another file lets in more users.'\n\techo \"$now\" | grep -Eiq '^authorizedkeysfile .*\\.ssh/authorized_keys' || stop='SSH looks for the keys in another place.'\n\tif echo \"$now\" | grep -Ei '^(denyusers|denygroups|allowgroups) '; then stop='The lines above can keep a user out.'; fi\ndone\nif [ -z \"$stop\" ]; then\n\techo 'The settings are right.'\nelse\n\tif [ -s \"$old\" ]; then cp -p \"$old\" \"$file\"; elif [ -e \"$old\" ]; then rm -f \"$file\"; fi\n\t[ ! -e /root/sshd_config.old ] || cp -p /root/sshd_config.old /etc/ssh/sshd_config\n\trm -f \"$old\" /root/sshd_config.old\n\techo \"The old settings are back. $stop\"\nfi"
+						}
+					]
+				},
+				{
+					"title": "Restart SSH on the new port",
+					"what": "Restarts SSH and waits up to 10 seconds until SSH itself listens on the port, on IPv4 and IPv6, or on the addresses that your own settings name. If one is missing, it puts the old settings back. An address that this machine does not have now does not count. Open SSH sessions go on. On some systems systemd holds the port for SSH with a socket. If that socket does not follow the SSH settings, as on Debian, it goes off and SSH opens the port itself.",
+					"why": "SSH reads its settings only at the start.",
+					"files": [
+						{
+							"path": "/run/systemd/generator/ssh.socket.d/addresses.conf",
+							"action": "create",
+							"what": "The new port for the socket. systemd makes it from the SSH settings. It is gone after a restart, and then made again.",
+							"when": "Only on Ubuntu, which uses a socket for SSH."
+						},
+						{
+							"path": "/etc/systemd/system/sockets.target.wants/<sshService>.socket",
+							"action": "delete",
+							"what": "Removes the link that starts the socket at boot. systemctl disable does it, and also removes the same link in <sshService>.service.requires if there is one.",
+							"when": "Only when the socket is on and does not follow the port."
+						},
+						{
+							"path": "/etc/systemd/system/multi-user.target.wants/<sshService>.service",
+							"action": "create",
+							"what": "The link that starts SSH at boot. systemctl enable makes it.",
+							"when": "When SSH opens the port itself, and the link is not there yet."
+						},
+						{
+							"path": "/etc/systemd/system/sshd.service",
+							"action": "create",
+							"what": "A second name for the service. systemctl enable makes it.",
+							"when": "On Debian and Ubuntu, together with the link above."
+						}
+					],
+					"effects": [
+						{
+							"kind": "service",
+							"name": "ssh or sshd",
+							"action": "Restarts it, or its socket, and turns it on at boot. Debian and Ubuntu call it ssh, others sshd."
+						}
+					],
+					"manual": [
+						{
+							"note": "Only after the check said that the settings are right. If SSH does not listen on the port after this, or another program does too, it puts the old settings back. Keep this session open until a login from a new terminal works.",
+							"runAs": "root",
+							"code": "port='<sshPort>'\nfile=/etc/ssh/sshd_config.d/00-harden-ssh.conf\nold=/root/00-harden-ssh.conf.old\nmkdir -p /run/sshd\nservice=sshd\n! systemctl cat ssh.service >/dev/null 2>&1 || service=ssh\nsocket=0\n! systemctl is-enabled --quiet \"$service.socket\" 2>/dev/null || socket=1\nif [ ! -e \"$old\" ] || ! sshd -t; then\n\techo 'SSH was not restarted. First write and check the settings.'\nelse\n\tsystemctl daemon-reload\n\tif [ \"$socket\" -eq 1 ] && systemctl show -p Listen \"$service.socket\" | grep -q \":$port (Stream)\"; then\n\t\tsystemctl stop \"$service.service\"\n\t\tsystemctl restart \"$service.socket\"\n\telse\n\t\t[ \"$socket\" -eq 0 ] || systemctl disable --now \"$service.socket\"\n\t\tsystemctl enable \"$service.service\"\n\t\tsystemctl restart \"$service.service\"\n\tfi\n\tsleep 3\n\tnow=$(ss -Hltnp \"sport = :$port\")\n\tif [ -n \"$now\" ] && ! echo \"$now\" | grep -qv -e '\"sshd\"' -e '\"systemd\"'; then\n\t\techo \"SSH listens on port $port. Test it now from a new terminal.\"\n\telse\n\t\tif [ -s \"$old\" ]; then cp -p \"$old\" \"$file\"; else rm -f \"$file\"; fi\n\t\t[ ! -e /root/sshd_config.old ] || cp -p /root/sshd_config.old /etc/ssh/sshd_config\n\t\tsystemctl daemon-reload\n\t\tif [ \"$socket\" -eq 1 ]; then\n\t\t\tsystemctl disable --now \"$service.service\"\n\t\t\tsystemctl enable \"$service.socket\"\n\t\t\tsystemctl restart \"$service.socket\"\n\t\telse\n\t\t\tsystemctl restart \"$service.service\"\n\t\tfi\n\t\techo \"SSH did not get port $port for itself. The old settings are back.\"\n\tfi\n\trm -f \"$old\" /root/sshd_config.old\nfi"
+						},
+						{
+							"note": "The test, from your own computer in a new terminal.",
+							"runAs": "user",
+							"code": "ssh -p '<sshPort>' '<userName>@<serverAddress>'"
+						}
+					]
+				},
+				{
+					"title": "Put the old settings back",
+					"what": "Brings back the old SSH files and restarts SSH with them if needed. It also turns the socket on again. If this run added the port in SELinux, that goes too. The dated copies stay. The commands of the steps above put the files back by themselves, but not the port in SELinux.",
+					"when": "Only when a check fails, SSH does not come back on the port, or you stop the script before that.",
+					"files": [
+						{
+							"path": "/etc/ssh/sshd_config.d/00-harden-ssh.conf",
+							"action": "modify",
+							"what": "Gets its old text back, with the old owner and permissions.",
+							"when": "When the file was there before the run."
+						},
+						{
+							"path": "/etc/ssh/sshd_config.d/00-harden-ssh.conf",
+							"action": "delete",
+							"what": "Deletes the new file.",
+							"when": "When there was none before the run."
+						},
+						{
+							"path": "/etc/ssh/sshd_config",
+							"action": "modify",
+							"what": "Gets your old text back.",
+							"when": "Only when this run put the default file in its place."
+						},
+						{
+							"path": "/var/lib/selinux/<policyName>/active/",
+							"action": "modify",
+							"what": "semanage takes the port out of ports.local here and builds the rules again.",
+							"when": "Only when this run added the port in SELinux.",
+							"systems": [
+								"dnf"
+							]
+						},
+						{
+							"path": "/etc/selinux/<policyName>/",
+							"action": "modify",
+							"what": "semanage writes the built rules here again.",
+							"when": "Only when this run added the port in SELinux.",
+							"systems": [
+								"dnf"
+							]
+						},
+						{
+							"path": "/etc/systemd/system/sockets.target.wants/<sshService>.socket",
+							"action": "create",
+							"what": "Brings the link of the socket back. systemctl enable does it.",
+							"when": "Only when this run turned the socket off."
+						},
+						{
+							"path": "/etc/systemd/system/multi-user.target.wants/<sshService>.service",
+							"action": "delete",
+							"what": "Removes the link of the service again. systemctl disable does it.",
+							"when": "Only when this run turned the socket off, and the service did not start at boot before."
+						}
+					],
+					"effects": [
+						{
+							"kind": "service",
+							"name": "ssh or sshd",
+							"action": "Restarts it, or its socket, with the old settings."
+						},
+						{
+							"kind": "setting",
+							"name": "SELinux type ssh_port_t",
+							"action": "Takes the port out of it.",
+							"when": "Only when this run added the port.",
+							"systems": [
+								"dnf"
+							]
+						}
+					],
+					"manual": [
+						{
+							"note": "Only when you added the port in SELinux here, and only after the old settings are back. If SSH still uses this port, it does nothing, as you could not log in after that.",
+							"systems": [
+								"dnf"
+							],
+							"runAs": "root",
+							"code": "port='<sshPort>'\nif ! now=$(sshd -T) || printf '%s\\n' \"$now\" | grep -qx \"port $port\"; then\n\techo \"SSH still uses port $port, or its settings cannot be read. Nothing was changed.\"\nelse\n\tsemanage port -d -t ssh_port_t -p tcp \"$port\"\nfi"
+						}
+					]
+				},
+				{
+					"title": "Say what to do next",
+					"what": "Shows who can log in, and the command to test the login. If the port changed and UFW or Fail2Ban is there, it tells you to run firewall.sh and fail2ban.sh again, as both still have the old port. This step changes nothing."
+				}
+			]
+		}
+	]
+}

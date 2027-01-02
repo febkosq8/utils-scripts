@@ -16,7 +16,7 @@
       "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/add-keys.sh | sh -s --",
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/add-keys.sh | sh -s --",
       "notes": [
-        "Prerequisites: sh, awk, curl, and mktemp.",
+        "Prerequisites: sh, awk, grep, curl, and mktemp. Also readlink when authorized_keys is a link.",
         "Existing unrelated entries are preserved. A key of this source on a line of your own moves into the marked block, except when that key has a line with options such as from=.",
         "Keys later removed from the repository are not removed."
       ],
@@ -34,6 +34,7 @@
       "commandTemplate": "irm \"https://github.com/febkosq8/utils-scripts/releases/latest/download/add-keys.ps1\" | iex",
       "notes": [
         "Prerequisites: Windows PowerShell 5.1 or later and Windows OpenSSH.",
+        "When authorized_keys is a link, the script changes nothing and says where the link leads.",
         "It maintains a marked block in .ssh\\authorized_keys. A key of this source on a line of your own moves into it, except when that key has a line with options such as from=.",
         "Administrator accounts may use a separate administrators_authorized_keys file; check the active sshd_config if the added keys are not used.",
         "Keys later removed from the repository are not removed."

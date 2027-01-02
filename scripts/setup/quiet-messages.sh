@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.0'
+version='1.6.1'
 title='Quiet login messages setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Hides the welcome text of the system at login, and the package news of Ubuntu.'
@@ -75,20 +75,22 @@ load_shared() {
 }
 # <--Febkosq8 loader - end-->
 
-# Shows the welcome text and the package news again. It takes the # off a line only when the rest is a whole setting, as this script leaves
-# it. A comment about the setting stays.
+# Shows the welcome text and the package news again. Only a line with our mark in front was turned off by this script. Before version 1.6.1
+# it left just a # there, as people do by hand, so such a line stays off.
 uninstall() {
     turned_on=0
     for pam_file in /etc/pam.d/sshd /etc/pam.d/system-login; do
-        if ! grep -Eqs '^#-?session[[:space:]].*pam_motd\.so' "$pam_file"; then
-            debug "'$pam_file' has no welcome text that is turned off."
+        ! grep -Eqs '^#-?session[[:space:]].*pam_motd\.so' "$pam_file" ||
+            warn "'$pam_file' has a welcome text that was turned off by hand or by an earlier version. It stays off. To turn it on, remove the # in front of 'session' there."
+        if ! grep -qs "^# $fus_mark.*pam_motd\.so" "$pam_file"; then
+            debug "'$pam_file' has no welcome text that this script turned off."
             continue
         fi
-        run sed -i '/^#-\{0,1\}session[[:space:]].*pam_motd\.so/s/^#//' "$pam_file"
+        run sed -i "/^# $fus_mark.*pam_motd\.so/s/^# $fus_mark//" "$pam_file"
         turned_on=1
         success "Welcome text turned on again in '$pam_file'."
     done
-    [ "$turned_on" -eq 1 ] || log "No welcome text is turned off here."
+    [ "$turned_on" -eq 1 ] || log "This script has turned no welcome text off here."
     if command -v pro >/dev/null 2>&1; then
         run pro config set apt_news=true
         success "Apt news turned on again, as Ubuntu has it by default."
@@ -122,7 +124,7 @@ main() {
             if [ -f "$pam_file" ]; then debug "'$pam_file' has no line that shows the welcome text."; else debug "There is no '$pam_file' on this system."; fi
             continue
         fi
-        run sed -i '/^[^#].*pam_motd\.so/s/^/#/' "$pam_file"
+        run sed -i "/^[^#].*pam_motd\.so/s/^/# $fus_mark/" "$pam_file"
         turned_off=1
         success "Welcome text turned off in '$pam_file'."
     done

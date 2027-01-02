@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.10.0'
+version='1.10.1'
 title='Fail2ban setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs Fail2Ban and bans addresses with too many failed SSH logins. By default for one hour, after three in ten minutes.'
@@ -167,7 +167,7 @@ uninstall() {
     # The first one only brings the others along on Fedora and RHEL-like systems.
     remove_packages fail2ban fail2ban-server
     check_gone fail2ban-client Fail2Ban
-    run rm -f "$config_file"
+    if is_managed "$config_file"; then run rm -f "$config_file"; else debug "'$config_file' is missing or not from this script."; fi
 }
 
 main() {
@@ -252,6 +252,7 @@ main() {
     fi
 
     log "Fail2Ban will watch SSH on port '$ports'."
+    save_own "$config_file"
     show_write "$config_file"
     cat > "$config_file" <<EOF
 $(fus_header 'Fail2Ban settings for SSH')

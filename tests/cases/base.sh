@@ -632,6 +632,56 @@ check no-epel "EPEL cannot be added: exit code 0" has_exit_code 0
 check no-epel "a warning says so" shows "WARN.*Could not add EPEL\. Going on without it\.$"
 check no-epel "the tools after htop are installed" called "dnf install -y tmux"
 
+#@ base-system common
+# Vim is there already, and htop can only come with an update of another package.
+reset_system
+test_case "base system with --no-system-update and apt"
+fake dpkg-query '[ "${@: -1}" != vim ] || echo "ii "'
+fake apt-get '
+    echo "apt-get $*" >> "$TEST_FOLDER/calls"
+    case "$*" in
+        "-s install htop") printf "%s\n" "Inst libc6 [2.36-1] (2.36-9 Debian:12 [amd64])" "Inst htop (3.2-1 Debian:12 [amd64])" ;;
+        "-s install "*) echo "Inst $3 (1.0-1 Debian:12 [amd64])" ;;
+    esac'
+run_script no-update-apt base-system.sh --defaults --no-system-update
+check no-update-apt "exit code 0" has_exit_code 0
+check no-update-apt "it says that the update is skipped" shows_times 1 "INFO.*The system update is skipped, because of --no-system-update"
+check no-update-apt "nothing is upgraded" not called_like "upgrade"
+check no-update-apt "a tool that is there is left alone" not called_like "install.* vim"
+check no-update-apt "a missing tool is installed" called_like "install -y jq$"
+check no-update-apt "htop is not installed" not called_like "install -y htop$"
+check no-update-apt "one line says why" shows_times 1 "WARN.*Not installed: 'htop'\. That would update or remove 'libc6'"
+
+use_system fedora dnf
+test_case "base system with --no-system-update and dnf"
+fake rpm '[ "$2" = vim-enhanced ]'
+fake dnf '
+    echo "dnf $*" >> "$TEST_FOLDER/calls"
+    case "$*" in
+        *"--assumeno htop") printf "%s\n" "Installing:" " htop x86_64 3.4" "   replacing oldtop x86_64 1" \
+            "Upgrading:" " glibc x86_64 2.42" "   replacing glibc x86_64 2.41" "" "Transaction Summary:" " Installing: 1 package" ;;
+        *--assumeno*) printf "%s\n" "Installing:" " $3 x86_64 1.0" "Transaction Summary:" " Installing: 1 package" ;;
+    esac'
+run_script no-update-dnf base-system.sh --defaults --no-system-update
+check no-update-dnf "exit code 0" has_exit_code 0
+check no-update-dnf "nothing is upgraded" not called_like "dnf upgrade"
+check no-update-dnf "a tool that is there is left alone" not called_like "vim-enhanced"
+check no-update-dnf "a missing tool is installed" called "dnf install -y jq"
+check no-update-dnf "htop is not installed" not called "dnf install -y htop"
+check no-update-dnf "one line says why" shows_times 1 "WARN.*Not installed: 'htop'\. That would update or remove 'glibc oldtop'"
+
+use_system arch pacman
+test_case "base system with --no-system-update and pacman"
+fake pacman 'echo "pacman $*" >> "$TEST_FOLDER/calls"; [ "$*" = "-Q vim" ]'
+run_script no-update-pacman base-system.sh --defaults --no-system-update
+check no-update-pacman "exit code 0" has_exit_code 0
+check no-update-pacman "nothing is installed or updated" not called_like "pacman -S"
+check no-update-pacman "a line says that a tool is missing" shows "WARN.*Not installed: 'jq'\. Arch supports a new package only"
+run_function update-variable shared/common.sh 'FEBKOSQ8_NO_SYSTEM_UPDATE=1; . "$TEST_FOLDER/scripts/shared/common.sh"
+    install_packages vim && echo "vim is fine"; install_packages jq || echo "jq is left out"'
+check update-variable "a step that only gets the variable does the same" shows "^jq is left out$"
+check update-variable "an installed package is no error" shows "^vim is fine$"
+
 #@ login-messages
 reset_system
 ssh_folder="$test_folder/root/etc/ssh"
@@ -652,6 +702,13 @@ run_script again login-messages.sh
 check again "exit code 0" has_exit_code 0
 check again "still 1 backup of each file" equals 2 "$(ls "$ssh_folder"/*.bak | grep -c .)"
 check again "only the time of the last sync is new in sshrc" only_time_moved "$ssh_folder/sshrc" "$test_folder/sshrc-before"
+
+test_case "login messages: SSH refuses the new settings"
+echo 'PrintLastLog no' > "$ssh_folder/sshd_config.d/10-login-messages.conf"
+fake sshd 'exit 1'
+run_script refused login-messages.sh
+check refused "exit code 1" has_exit_code 1
+check refused "your own file is back" equals 'PrintLastLog no' "$(cat "$ssh_folder/sshd_config.d/10-login-messages.conf")"
 
 #@ login-messages
 reset_system
@@ -701,7 +758,13 @@ show_summary log-group
 fake id 'case $1 in -u) echo 1000 ;; *) echo me ;; esac'
 show_summary no-rights
 touch "$test_folder/flag.sudo"
-show_summary with-sudo
+echo "alias ssh-review='x'" > "$test_folder/root/home/me/.bashrc"
+SHELL=/bin/bash show_summary with-sudo
+SHELL=/bin/zsh show_summary other-shell
+check with-sudo "with the short commands, the row names one" shows "(run: fail2ban-review)"
+for run_name in log-group other-shell; do
+    check "$run_name" "$run_name: without them, the row names a command that is there" shows "(run: sudo less .*/fail2ban\.log)"
+done
 for run_name in log-group with-sudo; do
     check "$run_name" "$run_name: 1 ban" shows "ALERT Fail2Ban  *1 ban"
     check "$run_name" "$run_name: 1 update error" shows "ALERT Upgrades  *1 warn"
@@ -747,8 +810,8 @@ test_case "quiet, twice"
 run_script first quiet-messages.sh
 run_script again quiet-messages.sh
 check again "exit code 0" has_exit_code 0
-check again "the welcome text line has one # in front" \
-    equals "#session optional pam_motd.so motd=x" "$(head -1 "$test_folder/root/etc/pam.d/sshd")"
+check again "the welcome text line has our mark in front, once" \
+    equals "# fus: session optional pam_motd.so motd=x" "$(head -1 "$test_folder/root/etc/pam.d/sshd")"
 
 use_system arch pacman
 echo '#%PAM' > "$test_folder/root/etc/pam.d/sshd"
@@ -757,7 +820,7 @@ test_case "quiet on Arch"
 run_script arch quiet-messages.sh
 check arch "exit code 0" has_exit_code 0
 check arch "the welcome text of Arch is off" \
-    equals "#session optional pam_motd.so" "$(cat "$test_folder/root/etc/pam.d/system-login")"
+    equals "# fus: session optional pam_motd.so" "$(cat "$test_folder/root/etc/pam.d/system-login")"
 check arch "it says that there is no package news" shows "no package news"
 
 #@ auto-updates
@@ -832,7 +895,7 @@ done
 #@ auto-updates
 reset_system
 test_case "ask: updates and the restart"
-fake apt-config 'cat "$TEST_FOLDER/root/etc/apt/apt.conf.d/52auto-updates" 2>/dev/null'
+fake apt-config 'cat "$TEST_FOLDER/root/etc/apt/apt.conf.d/52auto-updates" 2>/dev/null || :'
 TERM=dumb answer_script minutes auto-updates.sh 'y|1|0|45'
 check minutes "minutes: exit code 0" has_exit_code 0
 check minutes "minutes: the list has a header" shows_times 1 "^ *When$"
@@ -857,6 +920,28 @@ test_case "ask: updates, going back changes an answer"
 TERM=dumb answer_script back auto-updates.sh 'y|2|$|1|50'
 check back "exit code 0" has_exit_code 0
 check back "minutes count, not the time" file_has "$apt_update_settings" 'Automatic-Reboot-Time "+50"'
+
+#@ auto-updates
+reset_system
+# Apt refuses the new settings, also when they are in their place already.
+fake apt-config '[ "$1" != -c ] && ! grep -qs Remove-Unused "$TEST_FOLDER/root/etc/apt/apt.conf.d/52auto-updates"'
+test_case "updates: apt refuses the new settings"
+run_script refused-new auto-updates.sh --defaults
+check refused-new "no file before: exit code 1" has_exit_code 1
+check refused-new "no file before: an error says that none was made" shows "ERROR.*Apt did not accept.*was not made"
+check refused-new "no file before: there is none now" not test -e "$apt_update_settings"
+echo '// fus: automatic updates' > "$apt_update_settings"
+run_script refused-rerun auto-updates.sh --defaults
+check refused-rerun "a rerun: exit code 1" has_exit_code 1
+check refused-rerun "a rerun: an error says that the old file stays" shows "ERROR.*Apt did not accept.*is as it was before"
+check refused-rerun "a rerun: it does" equals '// fus: automatic updates' "$(cat "$apt_update_settings")"
+
+test_case "updates: a settings file of your own gets a copy"
+fake apt-config ':'
+echo '// mine' > "$apt_update_settings"
+run_script own-settings auto-updates.sh --defaults
+check own-settings "exit code 0" has_exit_code 0
+check own-settings "the copy has your text" equals '// mine' "$(cat "$apt_update_settings".*_UTC.bak)"
 
 #@ auto-updates
 use_system debian
@@ -895,6 +980,12 @@ check other-minutes "the updates run at 03:00" \
     file_has "$test_folder/root/etc/systemd/system/dnf5-automatic.timer.d/override.conf" "03:00"
 check other-minutes "the timer is on" called "systemctl enable --quiet dnf5-automatic.timer"
 check other-minutes "the timer has a stamp" test -f "$test_folder/root/var/lib/systemd/timers/stamp-dnf5-automatic.timer"
+
+test_case "updates on Fedora: --no-system-update leaves an installed package alone"
+fake rpm 'case $1 in -q|-qf) exit 0 ;; esac; exit 1'
+FEBKOSQ8_NO_SYSTEM_UPDATE=1 run_script no-update auto-updates.sh
+check no-update "exit code 0" has_exit_code 0
+check no-update "dnf installs nothing" not called_like "^dnf install"
 
 test_case "updates on Fedora: settings of an earlier version get no copy"
 echo '# Written by auto-updates.sh. Running it again replaces this file.' > "$dnf_settings"
@@ -1189,7 +1280,7 @@ mkdir -p "$user_state_folder"
 echo keep > "$test_folder/victim"
 seconds_now=$(date +%s)
 for seconds_later in 0 1 2; do
-    plant_link "$user_state_folder/firewall-$(state_stamp_at $((seconds_now + seconds_later))).log"
+    plant_link "$user_state_folder/$(state_stamp_at $((seconds_now + seconds_later)))-firewall.log"
 done
 test_case "state: a sudo run writes as the user who called sudo"
 SUDO_USER=me run_script with-sudo firewall.sh
@@ -1541,6 +1632,20 @@ for run_name in moved rerun; do
     check "$run_name" "$run_name: the comment is in the block" equals "$expected_keys" "$(cat "$authorized_keys")"
 done
 
+#@ keys common
+reset_system
+mkdir "$test_folder/temporary"
+test_case "keys: a signal leaves no temporary folder behind"
+fake curl 'kill -TERM $$'
+fake ssh-keygen 'kill -TERM "$PPID"'
+for key_command in "github_profile octocat" "keys_fetch https://keys.example/me example" \
+    "public_keys_read_file '$test_folder/hostkey.pub'" "find_problem public_keys_read_file '$test_folder/hostkey.pub'"; do
+    run_name=${key_command%%[ ]*}
+    TMPDIR=$test_folder/temporary run_function "$run_name" create-user.sh "trap state_end 0; trap_signals; $key_command"
+    [ "$run_name" = find_problem ] || check "$run_name" "$run_name: the signal ends it" has_exit_code 143
+    check "$run_name" "$run_name: the folder is gone" equals '' "$(ls -A "$test_folder/temporary")"
+done
+
 #@ create-user keys
 # me has a line with a limit, and a GitHub block of an older version with a key that is still on GitHub and one that is not.
 # The web page has the first one too, and one with a comment that tries to change the terminal.
@@ -1850,6 +1955,15 @@ check one-key "each question gets its own answer, and Enter alone takes the defa
 check one-key "the letter shows behind the question" shows "==> Only a letter? (Y/n): n$"
 check one-key "of a whole word, only the first letter shows" shows "==> A letter and Enter? (y/N): y$"
 check one-key "the terminal has its old settings" shows "^TTY SAME"
+
+test_case "ask: a question keeps the exit trap of the script"
+exit_trap='trap "state_rc=\$?; echo own trap ran; state_end \"\$state_rc\"" 0; trap_signals'
+answer_function after-question shared/questions.sh $'y\2' "$exit_trap; ask_yes 'Go on?' y"
+check after-question "it runs after the question" shows "^own trap ran"
+answer_function in-question shared/questions.sh $'\x03\2' "$exit_trap; ask_yes 'Go on?' y"
+check in-question "Ctrl-C in the question: exit code 130" has_exit_code 130
+check in-question "Ctrl-C in the question: it runs too" shows "own trap ran"
+check in-question "Ctrl-C in the question: the terminal has its old settings" shows "^TTY SAME"
 
 #@ common questions
 # Linux hands over all keys from before a typed question in one read, and macOS does not. So dd is a function here, which gives the text

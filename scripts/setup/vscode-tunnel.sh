@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='2.2.0'
+version='2.2.1'
 title='VS Code Tunnel setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Sets up a VS Code Tunnel for the current user, so this computer opens in VS Code or a browser from anywhere.'
@@ -136,6 +136,25 @@ on_tty() {
     on_terminal "$@"
 }
 
+# Deletes the folder with the settings of the program. One that VSCODE_CLI_DATA_DIR names can have other files in it too, so then it only goes
+# when it has nothing but what the program makes.
+delete_settings() {
+    if [ -n "${VSCODE_CLI_DATA_DIR:-}" ] && [ -d "$data_path" ]; then
+        tunnel_files='servers|cli|serve-web|code-tunnel\.service|tunnel-service\.log|agent-host.*|(tunnel|forwarding)-[a-z]+\.lock'
+        tunnel_files="$tunnel_files|(code_tunnel|port_forwarding_tunnel|license_consent|token(-[a-z-]+)?)\\.json"
+        # shellcheck disable=SC2010 # A name with odd characters is not in this list, so it counts as another file.
+        other_files=$(ls -A "$data_path" | grep -Evx -e "$tunnel_files") || :
+        if [ -n "$other_files" ]; then
+            warn "'$data_path' stays, as it has files that are not from the tunnel: $(quoted "$other_files"). Look at it, and delete the rest yourself."
+            return 0
+        fi
+        # The full path, as the check for something mounted in it needs that. A link stays as it is, so that it is not deleted.
+        data_path=${data_path%/}
+        [ -L "$data_path" ] || data_path=$(CDPATH='' cd -P -- "$data_path" && pwd -P)
+    fi
+    delete_data_folder "$data_path"
+}
+
 # Stops the tunnel, signs out, and removes the service and the program. Other services of the user can still start with this computer.
 uninstall() {
     if [ -n "$delete_data" ]; then
@@ -155,16 +174,16 @@ uninstall() {
         debug "There is no '$service_file'."
     fi
     if [ -e "$code_path" ]; then
-        run "$code_path" tunnel user logout </dev/null || warn "Could not sign out. The sign-in can still be in '$HOME/.vscode/cli'."
+        run "$code_path" tunnel user logout </dev/null || warn "Could not sign out. The sign-in can still be in '$data_path'."
         run rm -f "$code_path"
     else
         debug "There is no '$code_path'."
     fi
     success "The tunnel of '$user' is removed."
     if [ "$delete_data" -eq 1 ]; then
-        delete_data_folder "$HOME/.vscode/cli"
-    elif [ -d "$HOME/.vscode/cli" ]; then
-        log "Its settings are still in '$HOME/.vscode/cli'."
+        delete_settings
+    elif [ -d "$data_path" ]; then
+        log "Its settings are still in '$data_path'."
     fi
 }
 
@@ -208,6 +227,9 @@ main() {
     machine_end
 
     code_path=$HOME/.local/bin/code
+    # Where the program keeps its settings and the sign-in. data_folders in questions.sh has the same.
+    data_path=${VSCODE_CLI_DATA_DIR:-$HOME/.vscode/cli}
+    debug "Settings folder of the program: '$data_path'."
     # Set here, as sudo, su and runuser can leave them out or give those of another user.
     export XDG_RUNTIME_DIR="/run/user/$user_id"
     export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
@@ -217,7 +239,7 @@ main() {
     # Microsoft allows up to 20 characters. proxmox-container.sh makes the same name.
     tunnel_name=$(uname -n | cut -d . -f 1 | cut -c 1-20 | tr '[:upper:]' '[:lower:]')
     # The program keeps the tunnel of now in this file, as {"name":"...","id":"...","cluster":"..."}. Another name would rename it.
-    tunnel_file=${VSCODE_CLI_DATA_DIR:-$HOME/.vscode/cli}/code_tunnel.json
+    tunnel_file=$data_path/code_tunnel.json
     name_now=$(sed -n 's/.*"name" *: *"\([^"]*\)".*/\1/p' "$tunnel_file" 2>/dev/null | head -n 1) || :
     if printf '%s\n' "$name_now" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9_-]{0,19}$'; then
         tunnel_name=$name_now

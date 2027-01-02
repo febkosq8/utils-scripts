@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.26.0'
+version='1.27.0'
 title='Proxmox container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Runs on the Proxmox host, as root. Makes a new Linux container there and sets it up, or updates an existing one.'
@@ -29,12 +29,14 @@ usage='proxmox-container.sh --user <userName> [--id <containerId>] [--hostname <
   [--docker] [--docker-without-sudo|--no-docker-without-sudo] [--node] [--node-version <nodeVersion>] [--pnpm|--no-pnpm] [--pm2]
   [--cloudflared] [--vscode-tunnel] [--zsh|--no-zsh]
   [--git|--no-git] [--git-name <gitName>] [--git-email <gitEmail>] [--git-add-private-gpg-key <pathToPrivateGpgKey>]
-  [--git-use-github-ssh|--no-git-use-github-ssh] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
-proxmox-container.sh --id <containerId> --setup-again [--user <userName>] [--defaults] [--verbose]
+  [--git-use-github-ssh|--no-git-use-github-ssh] [--no-system-update]
+  [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]
+proxmox-container.sh --id <containerId> --setup-again [--user <userName>] [--no-system-update] [--defaults] [--verbose]
   [--state-dir <pathToStateFolder>] [--no-state-file]
   --setup-again sets up a container that is already there again, with setup-machine.sh inside it, and does not ask if that is right.
   --system is one that Proxmox has a template for, such as ubuntu-26.04, debian-13, fedora-43, rockylinux-10 or archlinux.
   --ip uses /24 when the bits are left out.
+  --no-system-update updates no packages in the container. It does not work with a new archlinux container.
   --gateway can be left out when another container or this host already uses a gateway in the same network.
   --add-febkosq8-public-ssh-keys lets Febkosq8 log in as the user, with the SSH keys Febkosq8 owns.'
 
@@ -201,6 +203,11 @@ check_hostname() {
 }
 
 check_system() {
+    # Its template lacks an SSH server, and Arch supports a new package only together with a full update.
+    if [ "$1$no_system_update" = archlinux1 ]; then
+        echo "A new Arch Linux container needs a full update to work, so --no-system-update cannot be used with it. Choose another system, or leave the option out."
+        return 0
+    fi
     in_list "$systems" "$1" || printf "No usable template for the system '%s'. Choose one of: %s\n" "$1" "$(one_line "$systems")"
 }
 
@@ -1557,9 +1564,12 @@ in_container() {
     # pct passes on this host's language settings, which a new container lacks. C.UTF-8 is always there.
     # It passes on the umask too. With 077, users in the container could not read the settings files the steps write.
     # And it passes on SUDO_USER, who is a user of this host. The steps would take that for a user in the container.
-    # The steps have no terminal, so FEBKOSQ8_COLOR tells them that this one shows color.
+    # The steps have no terminal, so FEBKOSQ8_COLOR tells them that this one shows color. FEBKOSQ8_NO_SYSTEM_UPDATE is for common.sh.
     in_code=0
-    (umask 022 && pct exec "$id" -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 ${color_off:+FEBKOSQ8_COLOR=1} "$@" </dev/null) || in_code=$?
+    no_update_set=
+    [ "$no_system_update" -eq 0 ] || no_update_set=FEBKOSQ8_NO_SYSTEM_UPDATE=1
+    (umask 022 && pct exec "$id" -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 ${color_off:+FEBKOSQ8_COLOR=1} \
+        ${no_update_set:+"$no_update_set"} "$@" </dev/null) || in_code=$?
     # Without a state file, pct can hand Ctrl-C or Ctrl-\ to the command in the container only. Its exit code then says so.
     case $in_code in 130|131) exit "$in_code" ;; esac
     return "$in_code"
@@ -1652,7 +1662,7 @@ step_failed() {
     debug "'$step_shown' ended with exit code '$in_code'. Looking for its state file in '$1' in the container."
     step_error="'$step_shown' failed after '$(took "$step_t0")'."
     # Only a file written since the step started is from this run. A step that failed in the download has none.
-    step_file=$(in_container find "$1" -name "$step-*_UTC.log" -newermt "@$step_t0" 2>/dev/null | head -n 1)
+    step_file=$(in_container find "$1" -name "*_UTC-$step.log" -newermt "@$step_t0" 2>/dev/null | head -n 1)
     if [ -n "$step_file" ]; then
         step_error="$step_error Its state file in the container is '$step_file'."
     else
@@ -1781,6 +1791,8 @@ allow_pacman_downloads() {
 
 # Installs what the template of the system lacks and the setup scripts need: curl for every step, and an SSH server.
 first_packages() {
+    [ "$no_system_update" -eq 0 ] ||
+        log "The system update is skipped, because of --no-system-update. Only the first packages, which the setup cannot do without, can still update what they need."
     case $system in
         ubuntu-*|debian-*)
             stage_step 'curl install'
@@ -1986,6 +1998,7 @@ EOF
         *) set -- "$@" --git-add-private-gpg-key "$PWD/$gpg_file" ;;
     esac
     case $git$github_ssh in 11) set -- "$@" --git-use-github-ssh ;; 10) set -- "$@" --no-git-use-github-ssh ;; esac
+    [ "$no_system_update" -eq 0 ] || set -- "$@" --no-system-update
     [ "$verbose" -eq 0 ] || set -- "$@" --verbose
     [ -z "$state_given_dir" ] || set -- "$@" --state-dir "$state_given_dir"
     [ "$state_off" -eq 0 ] || set -- "$@" --no-state-file
@@ -2073,6 +2086,11 @@ given_rows() {
     [ -z "$routes" ] || "$1" 'Shared networks' "$(note_list "$(printf '%s\n' "$routes" | tr , ' ')")"
     [ -z "$exit_node" ] || "$1" 'Exit node' yes
     [ -z "$accept_routes" ] || "$1" 'Accept routes' yes
+    if [ "$no_system_update" -eq 1 ]; then
+        update_text='skipped in this setup'
+        skipped auto-updates || update_text="$update_text, but auto-updates installs updates every day"
+        "$1" 'System update' "$update_text"
+    fi
     # auto-updates.sh has the same 20 as its default.
     restart="${reboot_after:-20} minutes after the update, only when an update needs it"
     [ -z "$reboot_at" ] || restart="at $reboot_at, only when an update needs it"
@@ -2493,7 +2511,7 @@ main() {
     new_only='' setup_again=0 again=0
     while [ $# -gt 0 ]; do
         case $1 in
-            --id|--user|--setup-again|--defaults|--verbose|--state-dir|--no-state-file) ;;
+            --id|--user|--setup-again|--no-system-update|--defaults|--verbose|--state-dir|--no-state-file) ;;
             *) case ", $new_only," in *", $1,"*) ;; *) new_only="$new_only${new_only:+, }$1" ;; esac ;;
         esac
         case $1 in
@@ -2568,6 +2586,7 @@ main() {
             --no-passwordless-sudo|--no-docker-without-sudo|--no-pnpm|--no-zsh|--no-git|--no-git-use-github-ssh) turned_off="$turned_off $1"; shift ;;
             --no-fail2ban-never-ban-host) never_ban_host_on=0; shift ;;
             --setup-again) setup_again=1; shift ;;
+            --no-system-update) no_system_update=1; shift ;;
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
@@ -2611,6 +2630,11 @@ main() {
         busy_stop
         show_read pveam available --section system
         systems=$(systems_list)
+        # So it is in no list, and it is not the default or a saved answer. check_system has the error for --system.
+        if [ "$no_system_update" -eq 1 ] && in_list "$systems" archlinux; then
+            systems=$(printf '%s\n' "$systems" | sed '/^archlinux$/d')
+            [ -n "$system" ] || log "Arch Linux is not offered, as a new container of it needs a full update, and --no-system-update is on."
+        fi
         debug "Templates that Proxmox can download, for the systems that the setup scripts know: $(quoted "$available")."
         if [ -n "$systems" ]; then
             machine_passed "systems with a template: $(one_line "$systems")."
@@ -2831,6 +2855,7 @@ set_up_again() {
 
     set --
     [ -z "$user" ] || set -- "$@" --user "$user"
+    [ "$no_system_update" -eq 0 ] || set -- "$@" --no-system-update
     [ "$defaults" -eq 0 ] || set -- "$@" --defaults
     [ "$verbose" -eq 0 ] || set -- "$@" --verbose
     [ -z "$state_given_dir" ] || set -- "$@" --state-dir "$state_given_dir"
@@ -2850,7 +2875,7 @@ set_up_again() {
     log "Back on $this_host."
     if [ "$state_off" -eq 0 ]; then
         again_state_dir=${state_given_dir:-$root_state}
-        again_read="cat \"\$(ls -t $(shell_quote "$again_state_dir")/setup-machine-*.log | head -n 1)\""
+        again_read="cat \"\$(ls -t $(shell_quote "$again_state_dir")/*_UTC-setup-machine.log | head -n 1)\""
         log "State files of the setup, inside the container: $again_state_dir. To read the newest one of setup-machine, run on $this_host: ${todo_sudo}$(command_text pct exec "$id" -- sh -c "$again_read")"
     fi
     if [ "$again_code" -ne 0 ]; then
@@ -3234,8 +3259,9 @@ create_container() {
     address=
     [ "$ip" = dhcp ] || address=${ip%/*}
     # The start time, as in the state file's name. Such as 25-Dec-2026 17:05:04 UTC.
-    made=${state_file##*/"$state_script"-}
-    made=$(printf '%s\n' "${made:-$(state_stamp)}" | sed 's/\.log$//; s/_/ /g; s/-\([0-9][0-9]\)-\([0-9][0-9]\) UTC$/:\1:\2 UTC/')
+    made=${state_file##*/}
+    made=${made%-"$state_script".log}
+    made=$(printf '%s\n' "${made:-$(state_stamp)}" | sed 's/_/ /g; s/-\([0-9][0-9]\)-\([0-9][0-9]\) UTC$/:\1:\2 UTC/')
     # 1 from when the container exists until the setup is done, so the note is only ever set on the new container.
     unfinished=0
     trap 'state_rc=$?; status_stop; [ "$unfinished" -eq 0 ] || gap; cleanup; [ "$unfinished" -eq 0 ] || setup_stopped; rm -rf "$work_dir"; state_end "$state_rc"' 0
@@ -3318,7 +3344,9 @@ create_container() {
         warn "The container does not know the time zone '$timezone', so its own stays as it is."
         zone_shown=
     fi
-    root_step base-system.sh --defaults ${zone_shown:+--timezone "$zone_shown"}
+    set -- --defaults
+    [ "$no_system_update" -eq 0 ] || set -- "$@" --no-system-update
+    root_step base-system.sh "$@" ${zone_shown:+--timezone "$zone_shown"}
     set -- --defaults --user "$user"
     if [ "$git" -eq 0 ]; then
         debug "Git is off, so the account of '$user' gets no full name."
@@ -3426,12 +3454,12 @@ create_container() {
     todo_fill
     debug "To do for the user so far: $(quoted "$todo_items")."
 
-    stage_start Finish $((2 + $(count_kept login-messages quiet-messages auto-updates)))
+    stage_start Finish $((2 - no_system_update + $(count_kept login-messages quiet-messages auto-updates)))
     skipped login-messages || root_step login-messages.sh
     skipped quiet-messages || root_step quiet-messages.sh
     skipped auto-updates || root_step auto-updates.sh --defaults ${reboot_at:+--auto-updates-reboot-at "$reboot_at"} \
         ${reboot_after:+--auto-updates-reboot-after "$reboot_after"} ${no_reboot:+--auto-updates-no-reboot}
-    full_update
+    if [ "$no_system_update" -eq 0 ]; then full_update; else log "The full update is skipped, because of --no-system-update."; fi
     wrap_up
     stage_end
     status_stop

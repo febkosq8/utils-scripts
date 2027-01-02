@@ -5,8 +5,9 @@
 # It releases the commit that was tested. If main has a newer commit by then, it makes no
 # release, as the newer commit gets its own when its tests pass.
 #
-# Every file under scripts/ is attached, except README.md and options.json, because the
-# commands in the READMEs and the scripts themselves download from the latest release.
+# Every file under scripts/ is attached, except README.md, options.json and the xray folders,
+# because the commands in the READMEs and the scripts themselves download from the latest
+# release. Only the website reads the files that are left out.
 # A new file is picked up without a change here, but no two may have the same name.
 name: Release
 
@@ -54,6 +55,7 @@ jobs:
           mkdir "$RUNNER_TEMP/files"
           git ls-files scripts | while IFS= read -r path; do
             name="${path##*/}"
+            case "$path" in */xray/*) continue ;; esac
             case "$name" in
               README.md | options.json) continue ;;
               # GitHub changes other names, and then the download address is wrong.

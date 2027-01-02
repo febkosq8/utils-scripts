@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.7.0'
+version='1.7.1'
 title='Login messages setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Shows a warning banner before SSH login and a short system summary after it.'
@@ -106,7 +106,7 @@ reload_ssh() {
 
 # Removes our SSH settings, the banner and the login summary. An sshrc of your own stays.
 uninstall() {
-    if [ -e "$config_file" ]; then
+    if is_managed "$config_file"; then
         # SSH reads only names that end in .conf.
         run mv "$config_file" "$config_file.off"
         run mkdir -p /run/sshd
@@ -124,7 +124,7 @@ uninstall() {
             log "The banner is saved as '$backup'."
         fi
     else
-        debug "There is no '$config_file'."
+        debug "'$config_file' is missing or not from this script."
     fi
     if is_managed "$summary_file"; then
         run rm -f "$summary_file"
@@ -177,6 +177,8 @@ main() {
     run install -m 644 "$work_dir/login-banner.txt" "$banner_file"
     run install -m 644 "$work_dir/sshrc" "$summary_file"
 
+    save_own "$config_file"
+    [ ! -f "$config_file" ] || cp -p "$config_file" "$work_dir/previous"
     show_write "$config_file"
     cat > "$config_file" <<EOF
 $(fus_header 'login messages')
@@ -186,6 +188,10 @@ EOF
     run mkdir -p /run/sshd
     show_read sshd -t
     if ! sshd -t; then
+        if [ -f "$work_dir/previous" ]; then
+            run cp -p "$work_dir/previous" "$config_file"
+            fail "SSH did not accept the banner setting, so the old '$config_file' is back."
+        fi
         run rm -f "$config_file"
         fail "SSH did not accept the banner setting, so it was removed."
     fi

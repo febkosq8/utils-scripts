@@ -149,6 +149,19 @@ test_case "time sync that was never on is turned on"
 run_script never-on base-system.sh --defaults
 check never-on "exit code 0" has_exit_code 0
 check never-on "it is turned on" called "timedatectl set-ntp true"
+# As the real one, it finds a time program that was just installed only after its service was stopped.
+cp "$test_folder/bin/timedatectl" "$test_folder/timedatectl-before"
+fake timedatectl '
+    echo "timedatectl $*" >> "$TEST_FOLDER/calls"
+    case $1 in
+        set-ntp) grep -qx "systemctl stop systemd-timedated" "$TEST_FOLDER/calls" ;;
+        list-timezones) echo Europe/London ;;
+    esac'
+run_script just-installed base-system.sh --defaults --timezone Europe/London
+check just-installed "no time program before: one is installed, and the exit code is 0" has_exit_code 0
+check just-installed "it is turned on" shows "SUCCESS.*Time sync turned on"
+check just-installed "the time zone is set too" called "timedatectl set-timezone Europe/London"
+mv "$test_folder/timedatectl-before" "$test_folder/bin/timedatectl"
 
 test_case "time sync that was turned off stays off without a yes"
 mkdir -p "$time_folder"

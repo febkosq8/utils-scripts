@@ -509,10 +509,10 @@ run_function at-once git.sh "$state_with_clock"'
     done
     wait'
 check at-once "3 state files, with the first 3 names" \
-    equals "git-25-Dec-2026_12-00-01_UTC.log
-git-25-Dec-2026_12-00-02_UTC.log
-git-25-Dec-2026_12-00-03_UTC.log" "$(ls "$test_folder/state-files" | grep "^git-")"
-for state_file in "$test_folder/state-files"/git-*.log; do
+    equals "25-Dec-2026_12-00-01_UTC-git.log
+25-Dec-2026_12-00-02_UTC-git.log
+25-Dec-2026_12-00-03_UTC-git.log" "$(ls "$test_folder/state-files" | grep "\.log$")"
+for state_file in "$test_folder/state-files"/*-git.log; do
     check at-once "1 exit code line in ${state_file##*/}" equals 1 "$(grep -c "^Exit code: " "$state_file")"
     check at-once "mode 0600 for ${state_file##*/}" equals 0600 "$(file_mode "$state_file")"
 done
@@ -520,11 +520,11 @@ done
 test_case "state: a name that is taken by a link is left alone, and the next one is used"
 mkdir "$test_folder/state-files-with-link"
 echo keep > "$test_folder/victim"
-plant_link "$test_folder/state-files-with-link/git-25-Dec-2026_12-00-01_UTC.log"
+plant_link "$test_folder/state-files-with-link/25-Dec-2026_12-00-01_UTC-git.log"
 run_function name-taken git.sh "$state_with_clock"'
     clock_file=$TEST_FOLDER/state-files-with-link/clock
     state_start --state-dir "$TEST_FOLDER/state-files-with-link"'
-free_name=$test_folder/state-files-with-link/git-25-Dec-2026_12-00-02_UTC.log
+free_name=$test_folder/state-files-with-link/25-Dec-2026_12-00-02_UTC-git.log
 check name-taken "exit code 0" has_exit_code 0
 check name-taken "the file behind the link is unchanged" equals keep "$(cat "$test_folder/victim")"
 check name-taken "the next name is used" test -f "$free_name"

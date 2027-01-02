@@ -1,0 +1,1266 @@
+{
+	"$schema": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
+	"schemaVersion": 1,
+	"script": "proxmox-container",
+	"scriptVersion": "1.27.0",
+	"shared": true,
+	"runs": [
+		{
+			"id": "set-up",
+			"title": "Make a new container",
+			"steps": [
+				{
+					"title": "Check the host",
+					"what": "Looks if it runs as root on a Proxmox host, with the programs pct, pveam, pvesm and pvesh. When something is missing, it stops and nothing is created."
+				},
+				{
+					"title": "Update the list of templates",
+					"what": "Gets the newest list of systems that Proxmox can make a container from. When that fails, it uses the list from before.",
+					"why": "New versions of Ubuntu, Debian, Fedora, Rocky Linux and Arch Linux then show up by themselves.",
+					"files": [
+						{
+							"path": "/var/lib/pve-manager/apl-info/<sourceHost>",
+							"action": "create",
+							"what": "On the host: pveam writes the list of each of its sources again, such as download.proxmox.com. It also uses temporary files next to it."
+						},
+						{
+							"path": "/var/log/pveam.log",
+							"action": "modify",
+							"what": "On the host: pveam adds what it did. When this file is over 256 KB, pveam first renames it to pveam.log.0."
+						}
+					],
+					"effects": [
+						{ "kind": "download", "name": "Template list of Proxmox", "action": "pveam downloads it and checks its signature." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "pveam update\npveam available --section system"
+						}
+					]
+				},
+				{
+					"title": "Look at the storages, bridges and SSH port of the host",
+					"what": "Reads which storages can hold templates and disks, which network bridges there are, and the time zone and SSH port of the host. They become the choices and the defaults. It only reads.",
+					"manual": [
+						{
+							"note": "Choose a storage for the template, one for the disk, a bridge and a free ID. The last line shows the next free ID.",
+							"runAs": "root",
+							"code": "pvesm status --content vztmpl\npvesm status --content rootdir\nip -o link show type bridge\nsshd -T | grep -i '^port '\npvesh get /cluster/nextid"
+						}
+					]
+				},
+				{
+					"title": "Ask for the settings of the container",
+					"what": "Asks for each setting that no option gave. For the VLAN and the gateway, it looks at the settings and addresses of the other containers and VMs. It only reads them. When you give the ID of a container that is there already, it asks if that one must be set up again. The second part of this X-ray shows that. With --no-system-update, Arch Linux is not in the list of systems and --system archlinux is refused, as a new container of it needs a full update.",
+					"flags": ["--id", "--hostname", "--system", "--template-storage", "--storage", "--disk", "--cores", "--memory", "--swap", "--bridge", "--vlan", "--mac-address", "--ip", "--gateway", "--dns", "--privileged", "--start-on-boot", "--no-start-on-boot", "--user", "--timezone", "--skip", "--defaults", "--no-system-update"],
+					"files": [
+						{
+							"path": "/tmp/tmp.<random>/",
+							"action": "create",
+							"temporary": true,
+							"what": "On the host: a folder with a pipe for the text that you type. It is gone as soon as the question is on the screen.",
+							"why": "So that the $ key can go back to the question before.",
+							"when": "Only for a question where you type text or a number."
+						}
+					]
+				},
+				{
+					"title": "Look for your GitHub account",
+					"what": "Tries each private SSH key of root and of the login users of the host at GitHub, which then says whose key it is. Then it looks in the Git settings of these users. The account is only a suggestion, and you confirm it. From GitHub it reads the public name and email for Git.",
+					"why": "So that you do not have to type your name and email for Git.",
+					"when": "Only when it can ask you, and no option gave the account or both the name and the email.",
+					"flags": ["--github-user", "--git-name", "--git-email"],
+					"files": [
+						{
+							"path": "/tmp/tmp.<random>/",
+							"action": "create",
+							"temporary": true,
+							"what": "On the host: folders that only root can open. They hold a copy of the private SSH key that is being checked, the answers of GitHub, and the public profile. Each one is removed right after its check. They also go after Ctrl-C. Only a power cut or a kill -9 leaves them.",
+							"why": "ssh-keygen refuses a key that others can read, so it gets a copy with safe permissions."
+						}
+					],
+					"effects": [
+						{ "kind": "other", "name": "git@github.com", "action": "Signs in over SSH once with each key that has no passphrase. That changes nothing there, and nothing goes into known_hosts.", "why": "GitHub answers with the name of the account." },
+						{ "kind": "download", "name": "https://api.github.com/users/<githubName>", "action": "Reads the public name and email.", "why": "Git needs both. Without a public email, it uses the private address of GitHub." }
+					],
+					"manual": [
+						{
+							"note": "GitHub answers with 'Hi' and the name of the account.",
+							"runAs": "root",
+							"code": "ssh -T -i '<pathToPrivateKey>' -o IdentitiesOnly=yes git@github.com"
+						}
+					]
+				},
+				{
+					"title": "Read the public SSH keys",
+					"what": "Gets the public keys that can log in to the container, from a file on the host, a GitHub account, a web page or Febkosq8. It keeps only plain keys and shows them in one list. There you can take out the ones that you do not want. Whoever owns the account or the web page decides which keys are in it.",
+					"when": "For each source that you chose. The step harden-ssh needs at least one key.",
+					"flags": ["--add-file-public-ssh-keys", "--add-github-user-public-ssh-keys", "--github-user", "--add-url-public-ssh-keys", "--add-febkosq8-public-ssh-keys"],
+					"files": [
+						{
+							"path": "/tmp/tmp.<random>/",
+							"action": "create",
+							"temporary": true,
+							"what": "On the host: the answer of each source, while it is checked. It is removed right after that, also after Ctrl-C. It has only public keys in it."
+						}
+					],
+					"effects": [
+						{ "kind": "download", "name": "https://github.com/<githubName>.keys", "action": "Reads the keys of the account." },
+						{ "kind": "download", "name": "<urlToPublicKeys>", "action": "Reads the keys of the web page. Only https works." },
+						{ "kind": "download", "name": "https://github.com/febkosq8/utils-scripts/releases/latest/download/ssh-keys.pub", "action": "Reads the keys of Febkosq8." }
+					],
+					"manual": [
+						{
+							"note": "This puts the keys of a GitHub account in a file and shows them. Remove the lines that you do not want. For a container, Proxmox takes only a file without comment lines.",
+							"runAs": "root",
+							"code": "curl -fsS --proto '=https' 'https://github.com/<githubName>.keys' -o /root/container-keys.pub &&\n\tssh-keygen -l -f /root/container-keys.pub"
+						}
+					]
+				},
+				{
+					"title": "Check the private SSH keys to copy",
+					"what": "Checks that each file is a private SSH key that ssh can read, and that there is only one of each type. It warns when a key can log in to the host as root, because whoever gets the copy in the container then controls the host.",
+					"when": "With a private key. Without the option, it looks for keys in the .ssh folders of root and the login users, and asks.",
+					"flags": ["--add-private-ssh-key"],
+					"files": [
+						{
+							"path": "/tmp/tmp.<random>/",
+							"action": "create",
+							"temporary": true,
+							"what": "On the host: a folder that only root can open, with a copy of each private key while it is checked. It is removed right after the check, also after Ctrl-C. Only a power cut or a kill -9 leaves it."
+						}
+					],
+					"manual": [
+						{
+							"note": "The first line must show the key. When the second line shows the same long text, this key can log in to the host as root. Then do not copy it.",
+							"runAs": "root",
+							"code": "ssh-keygen -l -f '<pathToPrivateKey>'\nssh-keygen -l -f /root/.ssh/authorized_keys"
+						}
+					]
+				},
+				{
+					"title": "Get the GPG key that signs commits",
+					"what": "Takes a private GPG key from a file, or from the keyring of root or a login user on the host, and checks that it can sign. For a key with a password, gpg asks for it, and the copy keeps that password.",
+					"when": "Only with Git, and when you chose a GPG key.",
+					"flags": ["--git-add-private-gpg-key"],
+					"files": [
+						{
+							"path": "/tmp/tmp.<random>/key",
+							"action": "create",
+							"temporary": true,
+							"what": "On the host: a copy of the private GPG key, in a folder that only root can open. It is removed as soon as the container has the key, and at every end of the run. Only a power cut or a kill -9 leaves it."
+						},
+						{
+							"path": "/tmp/tmp.<random>/",
+							"action": "create",
+							"temporary": true,
+							"what": "On the host: an empty GPG keyring that gets the key for the check. It is removed right after that.",
+							"why": "gpg shows the details only of a key that it has. Your own keyrings stay as they are."
+						}
+					],
+					"effects": [
+						{ "kind": "service", "name": "gpg-agent", "action": "Starts it for the temporary keyring, and for the user who has the key, and stops it after that. One that already ran stays.", "why": "It would remember the password for a while." }
+					],
+					"manual": [
+						{
+							"note": "This file is your private key. The step 'Copy the GPG key into the container' removes it again.",
+							"runAs": "root",
+							"code": "(umask 077; gpg --armor --export-secret-keys '<gpgKeyId>' >/root/container-gpg-key.asc)"
+						}
+					]
+				},
+				{
+					"title": "Show the summary and save your answers",
+					"what": "Shows every setting, and you choose Create or Cancel. With Cancel, nothing is created. After Create, it saves your answers as the defaults for the next container. Without a terminal or with --defaults, it goes on without asking and saves nothing. With --no-system-update, the summary says that the system update is skipped. That option is not saved.",
+					"flags": ["--defaults", "--state-dir", "--no-state-file", "--no-system-update"],
+					"files": [
+						{
+							"path": "~/.local/state/febkosq8-utils-scripts/proxmox-container-answers.txt",
+							"action": "create",
+							"what": "On the host: writes the whole file again, such as the system, storage, disk size, memory, bridge, VLAN, user and scripts. Only its owner can read it. With sudo, it is in the home folder of the user who called sudo. With --state-dir it is in that folder.",
+							"why": "The next run can offer the same answers. It has no keys, and not the ID, host name, IP address, gateway, MAC address or SSH port. Root login, password login, sudo without a password, Docker without sudo and a privileged container are not in it either.",
+							"when": "Only after Create. Not with --defaults or --no-state-file."
+						},
+						{
+							"path": "~/.local/state/febkosq8-utils-scripts/proxmox-container-answers.txt.<random>",
+							"action": "create",
+							"temporary": true,
+							"what": "On the host: the new text, until it takes the place of the old file."
+						}
+					]
+				},
+				{
+					"title": "Make a work folder",
+					"what": "Makes a folder on the host for the files that go to the container. It copies the private SSH keys into it and checks them again.",
+					"files": [
+						{
+							"path": "/tmp/tmp.<random>/",
+							"action": "create",
+							"temporary": true,
+							"what": "On the host: a folder that only root can open. It is removed at the end of the run, also after Ctrl-C or an error."
+						},
+						{
+							"path": "/tmp/tmp.<random>/private/<keyName>/",
+							"action": "create",
+							"temporary": true,
+							"what": "On the host: a copy of each private key with its public part, type and path. <keyName> is such as id_ed25519. It is removed as soon as the container has the keys. Only a power cut or a kill -9 leaves it.",
+							"when": "Only with a private SSH key."
+						},
+						{
+							"path": "/tmp/tmp.<random>/keys",
+							"action": "create",
+							"temporary": true,
+							"what": "On the host: the public keys from the file, GitHub and the web page, each once. Proxmox gives them to root of the container.",
+							"when": "Only with keys of one of these sources. The keys of Febkosq8 are never in it."
+						},
+						{
+							"path": "/tmp/tmp.<random>/user_keys",
+							"action": "create",
+							"temporary": true,
+							"what": "On the host: all public keys that you left in the list.",
+							"why": "create-user.sh reads the list of Febkosq8 again, and may add only the keys that you saw.",
+							"when": "Only with the keys of Febkosq8."
+						}
+					]
+				},
+				{
+					"title": "Download the template",
+					"what": "Gets the newest template of the system that you chose.",
+					"when": "Only when the storage does not have it yet.",
+					"flags": ["--system", "--template-storage"],
+					"files": [
+						{
+							"path": "<templateStorageFolder>/template/cache/<templateFile>",
+							"action": "create",
+							"what": "On the host: the template. For the storage 'local', the folder is /var/lib/vz. It stays there for the next container, also when this run stops."
+						}
+					],
+					"effects": [
+						{ "kind": "download", "name": "<templateFile>", "action": "pveam downloads it from Proxmox." }
+					],
+					"manual": [
+						{
+							"note": "The list from 'pveam available --section system' shows the names of the files.",
+							"runAs": "root",
+							"code": "storage='local'\ntemplate='<templateFile>'\npveam list \"$storage\" | grep -F \"vztmpl/$template \" || pveam download \"$storage\" \"$template\""
+						}
+					]
+				},
+				{
+					"title": "Create the container",
+					"what": "Makes the container with your settings. Nesting is always on, as systemd needs it. With --privileged, root in the container is also root on the host. An ID that is in use is never taken over.",
+					"flags": ["--id", "--hostname", "--system", "--storage", "--disk", "--cores", "--memory", "--swap", "--bridge", "--vlan", "--mac-address", "--ip", "--gateway", "--dns", "--privileged", "--start-on-boot", "--no-start-on-boot", "--docker"],
+					"files": [
+						{
+							"path": "/etc/pve/lxc/<containerId>.conf",
+							"action": "create",
+							"what": "On the host: the settings of the container. In a cluster, all nodes see this file."
+						},
+						{
+							"path": "/root/.ssh/",
+							"action": "create",
+							"what": "In the container: the folder for the keys of root.",
+							"when": "Only when it is missing and root gets keys."
+						},
+						{
+							"path": "/root/.ssh/authorized_keys",
+							"action": "create",
+							"what": "In the container: the public keys from the file, GitHub and the web page.",
+							"why": "create-user.sh gives the user the same keys. Root can log in with them only with --ssh-allow-root-login, or when harden-ssh is skipped.",
+							"when": "Only with keys of one of these sources. Never the keys of Febkosq8."
+						},
+						{
+							"path": "/etc/ssh/ssh_host_<keyType>_key",
+							"action": "create",
+							"what": "In the container: Proxmox makes new keys for the SSH server, each with a .pub file next to it.",
+							"why": "Each container then has its own, and not those of the template."
+						},
+						{
+							"path": "/etc/hostname",
+							"action": "create",
+							"what": "In the container: the host name."
+						},
+						{
+							"path": "/etc/hosts",
+							"action": "modify",
+							"what": "In the container: Proxmox adds the host name."
+						},
+						{
+							"path": "/etc/resolv.conf",
+							"action": "create",
+							"what": "In the container: the DNS server of --dns, or else the one of the host."
+						},
+						{
+							"path": "/etc/systemd/network/eth0.network",
+							"action": "create",
+							"what": "In the container: the network settings.",
+							"when": "On Ubuntu, Fedora and Arch Linux."
+						},
+						{
+							"path": "/etc/network/interfaces",
+							"action": "create",
+							"what": "In the container: the network settings.",
+							"when": "On Debian."
+						},
+						{
+							"path": "/etc/NetworkManager/system-connections/eth0.nmconnection",
+							"action": "create",
+							"what": "In the container: the network settings.",
+							"when": "On Rocky Linux 10. Version 9 has them in /etc/sysconfig/network-scripts/ifcfg-eth0."
+						},
+						{
+							"path": "/etc/machine-id",
+							"action": "delete",
+							"what": "In the container: Proxmox removes the ID of the template. The first start makes a new one."
+						}
+					],
+					"effects": [
+						{ "kind": "other", "name": "Disk of the container", "action": "Proxmox makes a disk of the chosen size on the chosen storage, and unpacks the template into it. It also changes some more system files in there, such as the ones for the console." },
+						{ "kind": "setting", "name": "features", "action": "Turns nesting on. With --docker it also turns keyctl on, unless the container is privileged.", "why": "systemd needs the first one, and Docker the second one." }
+					],
+					"manual": [
+						{
+							"note": "The check in front stops when the ID is in use. Use --ostype debian, fedora, centos (for Rocky Linux) or archlinux for another system. For a fixed address, write ip=<address>/<bits>,gw=<gatewayAddress>. For a VLAN, add ,tag=<vlanTag>. For Docker, use --features nesting=1,keyctl=1. Leave --ssh-public-keys out when you have no keys.",
+							"runAs": "root",
+							"code": "id='<containerId>'\npvesh get /cluster/nextid --vmid \"$id\" &&\n\t(umask 022; pct create \"$id\" 'local:vztmpl/<templateFile>' --hostname '<hostName>' --ostype ubuntu \\\n\t\t--cores 2 --memory 2048 --swap 1024 --rootfs '<diskStorageName>:15' \\\n\t\t--net0 'name=eth0,bridge=vmbr0,ip=dhcp' --unprivileged 1 --features nesting=1 --onboot 1 \\\n\t\t--ssh-public-keys /root/container-keys.pub)"
+						}
+					]
+				},
+				{
+					"title": "Remove an old to-do script",
+					"what": "Deletes the to-do script of an earlier container that had the same ID.",
+					"why": "It does not belong to the new container.",
+					"when": "Only when there is one.",
+					"files": [
+						{
+							"path": "/root/.local/state/febkosq8-utils-scripts/to-do-<containerId>.sh",
+							"action": "delete",
+							"what": "On the host: removes it. With --state-dir it is in that folder, when only root can change that."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "rm -f '/root/.local/state/febkosq8-utils-scripts/to-do-<containerId>.sh'"
+						}
+					]
+				},
+				{
+					"title": "Write the note of the container",
+					"what": "Writes a note on the Summary page of the container in Proxmox. At first it says that the setup is running. At the end it has the SSH command, all settings, the version of each script, the places of the log files, and a command to make another container like this one. It has no keys and no passwords, but it shows paths and web addresses that you gave. Everyone who can see the container in Proxmox can read it.",
+					"files": [
+						{
+							"path": "/etc/pve/lxc/<containerId>.conf",
+							"action": "modify",
+							"what": "On the host: Proxmox keeps the note here. It is written at the start, and again at the end or when the setup stops."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "pct set '<containerId>' --description '<textOfTheNote>'"
+						}
+					]
+				},
+				{
+					"title": "Give the container the device for Tailscale",
+					"what": "Lets the container use /dev/net/tun of the host. This needs Proxmox 8.1 or newer.",
+					"why": "Tailscale makes its network with it.",
+					"when": "Only with Tailscale.",
+					"flags": ["--tailscale"],
+					"files": [
+						{
+							"path": "/etc/pve/lxc/<containerId>.conf",
+							"action": "modify",
+							"what": "On the host: adds the device as dev0."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "pct set '<containerId>' --dev0 /dev/net/tun"
+						}
+					]
+				},
+				{
+					"title": "Start the container and wait for its network",
+					"what": "Starts the container, and waits until it can look up github.com. That takes up to 60 tries or 2 minutes. Without a working network, the setup stops.",
+					"effects": [
+						{ "kind": "service", "name": "Container <containerId>", "action": "Starts it." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "id='<containerId>'\npct start \"$id\"\ntries=0\nuntil pct exec \"$id\" -- getent hosts github.com; do\n\ttries=$((tries + 1))\n\t[ \"$tries\" -lt 60 ] || { echo 'No network. Check the bridge, the VLAN, the gateway and DNS.'; break; }\n\tsleep 2\ndone"
+						}
+					]
+				},
+				{
+					"title": "Install curl on Ubuntu or Debian",
+					"what": "Installs curl in the container, as the setup scripts are downloaded with it. When another program uses apt, it tries again up to 5 times. Also with --no-system-update. It can then still update what curl needs.",
+					"when": "Only when curl is missing in the container.",
+					"systems": ["apt"],
+					"effects": [
+						{ "kind": "package", "name": "curl, ca-certificates", "action": "Installs them in the container." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"systems": ["apt"],
+							"code": "pct exec '<containerId>' -- env DEBIAN_FRONTEND=noninteractive sh -c 'command -v curl || {\n\tapt-get update && apt-get -o DPkg::Lock::Timeout=120 install -y curl ca-certificates; }'"
+						}
+					]
+				},
+				{
+					"title": "Install the first packages on Fedora or Rocky Linux",
+					"what": "Installs curl, tar and an SSH server in the container, and starts the SSH server, as the template has none. Also with --no-system-update. It can then still update what these need. From then on, SSH is reachable on port 22 of the container. harden-ssh can change that later.",
+					"systems": ["dnf"],
+					"files": [
+						{
+							"path": "/etc/systemd/system/multi-user.target.wants/sshd.service",
+							"action": "create",
+							"what": "In the container: systemctl makes this link, so that the SSH server starts with the container."
+						}
+					],
+					"effects": [
+						{ "kind": "package", "name": "curl, openssh-server, tar", "action": "Installs them in the container." },
+						{ "kind": "service", "name": "sshd", "action": "Starts it now and at each start of the container." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"systems": ["dnf"],
+							"code": "id='<containerId>'\npct exec \"$id\" -- dnf install -y /usr/bin/curl openssh-server tar &&\n\tpct exec \"$id\" -- systemctl enable --now sshd"
+						}
+					]
+				},
+				{
+					"title": "Turn off the download lock of pacman on Arch Linux",
+					"what": "Turns off one safety lock of pacman in the container. With it, pacman keeps its downloads apart from other files. It stays off, as every later pacman in the container needs that too.",
+					"why": "The lock needs Landlock in the kernel of the host. Without that, pacman stops and installs nothing.",
+					"when": "Only when the kernel of the host does not have Landlock on. Not with --no-system-update, as a new Arch Linux container cannot be made then.",
+					"flags": ["--no-system-update"],
+					"systems": ["pacman"],
+					"files": [
+						{
+							"path": "/etc/pacman.conf",
+							"action": "modify",
+							"what": "In the container: turns on the line DisableSandboxFilesystem. Without that line, it is added below [options]."
+						}
+					],
+					"manual": [
+						{
+							"note": "The first line looks at the kernel of the host. With Landlock on, nothing is changed.",
+							"runAs": "root",
+							"systems": ["pacman"],
+							"code": "grep -qsw landlock /sys/kernel/security/lsm ||\n\tpct exec '<containerId>' -- sh -c 'sed -i \"s/^# *DisableSandboxFilesystem *\\$/DisableSandboxFilesystem/\" /etc/pacman.conf\n\t\tgrep -qx DisableSandboxFilesystem /etc/pacman.conf ||\n\t\t\tsed -i \"s/^\\[options\\].*/&\\nDisableSandboxFilesystem/\" /etc/pacman.conf'"
+						}
+					]
+				},
+				{
+					"title": "Install the first packages on Arch Linux",
+					"what": "Makes the keys that pacman checks packages with, updates all packages, installs curl, diffutils and OpenSSH, and starts the SSH server. From then on, SSH is reachable on port 22 of the container. harden-ssh can change that later.",
+					"when": "Not with --no-system-update, as a new Arch Linux container cannot be made then.",
+					"flags": ["--no-system-update"],
+					"systems": ["pacman"],
+					"files": [
+						{
+							"path": "/etc/pacman.d/gnupg/",
+							"action": "create",
+							"what": "In the container: pacman-key makes the folder with the package keys, as the template has none."
+						},
+						{
+							"path": "/etc/systemd/system/multi-user.target.wants/sshd.service",
+							"action": "create",
+							"what": "In the container: systemctl makes this link, so that the SSH server starts with the container."
+						}
+					],
+					"effects": [
+						{ "kind": "package", "name": "archlinux-keyring, curl, diffutils, openssh", "action": "Installs them in the container, and updates every other package." },
+						{ "kind": "service", "name": "sshd", "action": "Starts it now and at each start of the container." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"systems": ["pacman"],
+							"code": "id='<containerId>'\npct exec \"$id\" -- sh -c 'pacman-key --init && pacman-key --populate archlinux &&\n\tpacman -Sy --noconfirm --needed archlinux-keyring' &&\n\tpct exec \"$id\" -- pacman -Su --noconfirm --needed curl diffutils openssh &&\n\tpct exec \"$id\" -- systemctl enable --now sshd"
+						}
+					]
+				},
+				{
+					"title": "Download each setup script in the container",
+					"what": "Each setup script below is downloaded inside the container right before it runs, and removed after that. It also gets --verbose, --no-state-file and --state-dir if you gave them. The steps that run as the user never get --state-dir, as that folder belongs to root. With --no-system-update, each one gets the variable FEBKOSQ8_NO_SYSTEM_UPDATE=1, so that it updates no installed package. To do the same by hand, write that behind FEBKOSQ8_STEP=1 in the commands of each step. latest-git, tailscale, docker and auto-updates can still update packages. Each script keeps its own state file in the container. When one of them fails, the whole setup stops there.",
+					"when": "Before each of the steps with 'Run' below.",
+					"flags": ["--verbose", "--state-dir", "--no-state-file", "--no-system-update"],
+					"files": [
+						{
+							"path": "/tmp/tmp.<random>",
+							"action": "create",
+							"temporary": true,
+							"what": "In the container: the script of the step. It is removed when the step ends."
+						},
+						{
+							"path": "/root/.febkosq8-script-versions",
+							"action": "create",
+							"temporary": true,
+							"what": "In the container: the name and version of each script that ran as root. The wrap-up removes it.",
+							"why": "The note shows these versions."
+						},
+						{
+							"path": "/home/<userName>/.febkosq8-script-versions",
+							"action": "create",
+							"temporary": true,
+							"what": "In the container: the same for the scripts that ran as the user.",
+							"when": "Only with git, shell-profile, node or vscode-tunnel."
+						}
+					]
+				},
+				{
+					"title": "Run base-system",
+					"what": "Starts base-system.sh as root in the container. It updates the system, adds basic tools and sets the time zone. With --no-system-update it does not update the system, and only adds the tools that are missing. Its own X-ray shows the details.",
+					"flags": ["--timezone", "--no-system-update"],
+					"effects": [
+						{ "kind": "other", "name": "base-system.sh", "action": "Runs it with --defaults and --timezone, and with --no-system-update if you gave it. When the container does not know the time zone, that option is left out and its own zone stays." }
+					],
+					"manual": [
+						{
+							"note": "FEBKOSQ8_STEP=1 tells each script that this is a new container where nobody is logged in yet. Without updates, write --no-system-update behind --defaults.",
+							"runAs": "root",
+							"code": "(umask 022; pct exec '<containerId>' -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 FEBKOSQ8_STEP=1 sh -c '\n\tf=$(mktemp) && curl -fsSL \"$1\" -o \"$f\" && shift && sh \"$f\" \"$@\"\n\trc=$?; rm -f \"$f\"; exit \"$rc\"' sh \\\n\thttps://github.com/febkosq8/utils-scripts/releases/latest/download/base-system.sh \\\n\t--defaults --timezone '<area>/<city>' </dev/null)"
+						}
+					]
+				},
+				{
+					"title": "Copy the SSH keys into the container",
+					"what": "Puts the private SSH keys, and the list of public keys that you agreed to, in a folder that only root of the container can open. create-user.sh then takes them from there.",
+					"when": "Only with a private SSH key or with the keys of Febkosq8.",
+					"flags": ["--add-private-ssh-key", "--add-febkosq8-public-ssh-keys"],
+					"files": [
+						{
+							"path": "/root/99-proxmox-container-setup-key/",
+							"action": "create",
+							"temporary": true,
+							"what": "In the container: the folder, with mode 0700. It is removed right after create-user.sh. If the script cannot remove it, it shows the command for it."
+						},
+						{
+							"path": "/root/99-proxmox-container-setup-key/<keyName>",
+							"action": "create",
+							"temporary": true,
+							"what": "In the container: each private key, with mode 0600, and its public part as <keyName>.pub. <keyName> is such as id_ed25519.",
+							"when": "Only with a private SSH key."
+						},
+						{
+							"path": "/root/99-proxmox-container-setup-key/public-keys",
+							"action": "create",
+							"temporary": true,
+							"what": "In the container: the public keys that the user may get, with mode 0600.",
+							"when": "Only with the keys of Febkosq8."
+						},
+						{
+							"path": "/tmp/tmp.<random>/private/",
+							"action": "delete",
+							"what": "On the host: removes the copies of the private keys from the work folder."
+						}
+					],
+					"manual": [
+						{
+							"note": "Give the key the name of its type, such as id_rsa or id_ecdsa. Anyone with root in the container can read it later.",
+							"runAs": "root",
+							"code": "id='<containerId>'\nkey='<pathToPrivateKey>'\ndir=/root/99-proxmox-container-setup-key\nssh-keygen -l -f \"$key\" &&\n\tpct exec \"$id\" -- mkdir -m 700 \"$dir\" &&\n\tpct push \"$id\" \"$key\" \"$dir/id_ed25519\" --perms 0600\n[ ! -f \"$key.pub\" ] || pct push \"$id\" \"$key.pub\" \"$dir/id_ed25519.pub\" --perms 0600"
+						},
+						{
+							"note": "Only for the keys of Febkosq8. The file must have all public keys that the user may get.",
+							"runAs": "root",
+							"code": "id='<containerId>'\ndir=/root/99-proxmox-container-setup-key\npct exec \"$id\" -- mkdir -p -m 700 \"$dir\" &&\n\tpct push \"$id\" '<pathToPublicKeys>' \"$dir/public-keys\" --perms 0600"
+						}
+					]
+				},
+				{
+					"title": "Run create-user",
+					"what": "Starts create-user.sh as root in the container. It makes the user with sudo and gives it the SSH keys. Its own X-ray shows the details.",
+					"flags": ["--user", "--passwordless-sudo", "--no-passwordless-sudo", "--add-febkosq8-public-ssh-keys", "--add-private-ssh-key", "--git-name"],
+					"effects": [
+						{ "kind": "other", "name": "create-user.sh", "action": "Runs it with --defaults and --user. With Git, it gets --full-name with the Git name. With keys for root, it gets --add-user-public-ssh-keys root, so the user gets the same ones. It gets --passwordless-sudo unless you turned that off, and --add-febkosq8-public-ssh-keys with --only-public-ssh-keys for the keys of Febkosq8. Each copied private key goes in as --add-private-ssh-key." }
+					],
+					"manual": [
+						{
+							"note": "Leave --passwordless-sudo out to keep a password for sudo. Leave out --add-private-ssh-key and its path when you copied no key. For the keys of Febkosq8, add --add-febkosq8-public-ssh-keys --only-public-ssh-keys /root/99-proxmox-container-setup-key/public-keys.",
+							"runAs": "root",
+							"code": "(umask 022; pct exec '<containerId>' -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 FEBKOSQ8_STEP=1 sh -c '\n\tf=$(mktemp) && curl -fsSL \"$1\" -o \"$f\" && shift && sh \"$f\" \"$@\"\n\trc=$?; rm -f \"$f\"; exit \"$rc\"' sh \\\n\thttps://github.com/febkosq8/utils-scripts/releases/latest/download/create-user.sh \\\n\t--defaults --user '<userName>' --add-user-public-ssh-keys root --passwordless-sudo \\\n\t--add-private-ssh-key /root/99-proxmox-container-setup-key/id_ed25519 </dev/null)"
+						}
+					]
+				},
+				{
+					"title": "Remove the copied SSH keys",
+					"what": "Removes the folder with the keys from the container. The user has its own copy by now.",
+					"when": "Only when it was made. Also when create-user.sh fails or when you stop the setup.",
+					"files": [
+						{
+							"path": "/root/99-proxmox-container-setup-key/",
+							"action": "delete",
+							"what": "In the container: removes the folder and all keys in it."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "pct exec '<containerId>' -- rm -rf /root/99-proxmox-container-setup-key"
+						}
+					]
+				},
+				{
+					"title": "Run latest-git",
+					"what": "Starts latest-git.sh as root in the container. It installs the newest Git. Its own X-ray shows the details.",
+					"when": "Only with Git.",
+					"flags": ["--git", "--no-git", "--github-user", "--git-name", "--git-email", "--git-add-private-gpg-key"],
+					"effects": [
+						{ "kind": "other", "name": "latest-git.sh", "action": "Runs it without options of its own." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "(umask 022; pct exec '<containerId>' -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 FEBKOSQ8_STEP=1 sh -c '\n\tf=$(mktemp) && curl -fsSL \"$1\" -o \"$f\" && shift && sh \"$f\" \"$@\"\n\trc=$?; rm -f \"$f\"; exit \"$rc\"' sh \\\n\thttps://github.com/febkosq8/utils-scripts/releases/latest/download/latest-git.sh </dev/null)"
+						}
+					]
+				},
+				{
+					"title": "Copy the GPG key into the container",
+					"what": "Puts the private GPG key in a folder in the container, and then gives that folder to the user. git.sh takes the key from there.",
+					"why": "git.sh runs as the user, who cannot open the folder of root. The folder belongs to root until the key is in it, so the user cannot send the key somewhere else.",
+					"when": "Only with Git and a GPG key.",
+					"flags": ["--git-add-private-gpg-key"],
+					"files": [
+						{
+							"path": "/var/lib/99-proxmox-container-setup-gpg-key/",
+							"action": "create",
+							"temporary": true,
+							"what": "In the container: the folder, with mode 0700. It is removed right after git.sh. If the script cannot remove it, it shows the command for it."
+						},
+						{
+							"path": "/var/lib/99-proxmox-container-setup-gpg-key/key",
+							"action": "create",
+							"temporary": true,
+							"what": "In the container: the private GPG key, with mode 0600."
+						},
+						{
+							"path": "/var/lib/99-proxmox-container-setup-gpg-key/",
+							"action": "permissions",
+							"what": "In the container: makes the user the owner of the folder and the key."
+						},
+						{
+							"path": "/tmp/tmp.<random>/key",
+							"action": "delete",
+							"what": "On the host: removes the copy of the GPG key and its folder."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "id='<containerId>'\nuser='<userName>'\ndir=/var/lib/99-proxmox-container-setup-gpg-key\npct exec \"$id\" -- mkdir -m 700 \"$dir\" &&\n\tpct push \"$id\" /root/container-gpg-key.asc \"$dir/key\" --perms 0600 &&\n\tpct exec \"$id\" -- chown -R \"$user:\" \"$dir\" &&\n\trm -f /root/container-gpg-key.asc"
+						}
+					]
+				},
+				{
+					"title": "Let the user use sudo for one step",
+					"what": "Adds a rule that lets the user run everything with sudo without a password. It is added before each step that runs as the user, and removed right after it.",
+					"why": "Such a step can call sudo, and nobody is there to type a password.",
+					"when": "Only with --no-passwordless-sudo, for git, shell-profile, node and vscode-tunnel.",
+					"flags": ["--no-passwordless-sudo"],
+					"files": [
+						{
+							"path": "/etc/sudoers.d/99-proxmox-container-setup",
+							"action": "create",
+							"temporary": true,
+							"what": "In the container: the rule, with mode 0440. It is removed after the step, also when the step fails or you stop the setup. If the script cannot remove it, it shows the command for it."
+						}
+					],
+					"manual": [
+						{
+							"note": "While this file is there, every program of the user can become root. Remove it again after the step, as the step 'Remove the GPG key and the sudo rule' shows.",
+							"runAs": "root",
+							"code": "pct exec '<containerId>' -- sh -c 'printf \"%s ALL=(ALL:ALL) NOPASSWD: ALL\\n\" \"$1\" >\"$2\" && chmod 440 \"$2\" &&\n\tvisudo -cf \"$2\" || rm -f \"$2\"' sh '<userName>' /etc/sudoers.d/99-proxmox-container-setup"
+						}
+					]
+				},
+				{
+					"title": "Run git",
+					"what": "Starts git.sh as the user in the container. It sets the name, the email and the signing for commits. Its own X-ray shows the details.",
+					"when": "Only with Git.",
+					"flags": ["--git", "--no-git", "--github-user", "--git-name", "--git-email", "--git-add-private-gpg-key", "--git-use-github-ssh", "--no-git-use-github-ssh"],
+					"effects": [
+						{ "kind": "other", "name": "git.sh", "action": "Runs it with --defaults, --git-name and --git-email. It gets --git-use-github-ssh when you chose that, which is the default with a private SSH key, and --git-add-private-gpg-key with the copied GPG key." }
+					],
+					"manual": [
+						{
+							"note": "Leave out --git-use-github-ssh when GitHub does not know the SSH key of the user. With a GPG key, add --git-add-private-gpg-key /var/lib/99-proxmox-container-setup-gpg-key/key.",
+							"runAs": "root",
+							"code": "user='<userName>'\n(umask 022; pct exec '<containerId>' -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 runuser -u \"$user\" -- \\\n\tenv HOME=\"/home/$user\" USER=\"$user\" LOGNAME=\"$user\" SHELL=/bin/bash FEBKOSQ8_STEP=1 sh -c '\n\tcd \"$HOME\" && f=$(mktemp) && curl -fsSL \"$1\" -o \"$f\" && shift && sh \"$f\" \"$@\"\n\trc=$?; rm -f \"$f\"; exit \"$rc\"' sh \\\n\thttps://github.com/febkosq8/utils-scripts/releases/latest/download/git.sh \\\n\t--defaults --git-name '<gitName>' --git-email '<gitEmail>' --git-use-github-ssh </dev/null)"
+						}
+					]
+				},
+				{
+					"title": "Remove the GPG key and the sudo rule",
+					"what": "Removes the temporary files that git.sh needed. The sudo rule is removed in the same way after each other step that runs as the user.",
+					"when": "Only when they were made.",
+					"files": [
+						{
+							"path": "/var/lib/99-proxmox-container-setup-gpg-key/",
+							"action": "delete",
+							"what": "In the container: removes the folder and the GPG key in it. The key is in the keyring of the user by now."
+						},
+						{
+							"path": "/etc/sudoers.d/99-proxmox-container-setup",
+							"action": "delete",
+							"what": "In the container: sudo asks for a password again."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "pct exec '<containerId>' -- rm -rf /var/lib/99-proxmox-container-setup-gpg-key /etc/sudoers.d/99-proxmox-container-setup"
+						}
+					]
+				},
+				{
+					"title": "Run tailscale",
+					"what": "Starts tailscale.sh as root in the container. It installs Tailscale. You sign in later, with the to-do script. Its own X-ray shows the details.",
+					"why": "It runs before the firewall, which then allows SSH over Tailscale.",
+					"when": "Only with Tailscale.",
+					"flags": ["--tailscale", "--tailscale-routes", "--tailscale-exit-node", "--tailscale-accept-routes"],
+					"effects": [
+						{ "kind": "other", "name": "tailscale.sh", "action": "Runs it with --defaults and --tailscale-sign-in-later, and with --tailscale-routes, --tailscale-exit-node and --tailscale-accept-routes if you chose them." }
+					],
+					"manual": [
+						{
+							"note": "To share networks, add --tailscale-routes with the ranges.",
+							"runAs": "root",
+							"code": "(umask 022; pct exec '<containerId>' -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 FEBKOSQ8_STEP=1 sh -c '\n\tf=$(mktemp) && curl -fsSL \"$1\" -o \"$f\" && shift && sh \"$f\" \"$@\"\n\trc=$?; rm -f \"$f\"; exit \"$rc\"' sh \\\n\thttps://github.com/febkosq8/utils-scripts/releases/latest/download/tailscale.sh \\\n\t--defaults --tailscale-sign-in-later </dev/null)"
+						}
+					]
+				},
+				{
+					"title": "Run harden-ssh",
+					"what": "Starts harden-ssh.sh as root in the container. It sets the SSH port, lets only your user log in, and turns root login and password login off unless you chose them. From the host, 'pct enter' always works. Its own X-ray shows the details.",
+					"when": "Unless you skip it.",
+					"flags": ["--skip", "--ssh-port", "--ssh-allow-root-login", "--ssh-allow-password-login", "--ssh-max-login-tries", "--ssh-block-forwarding", "--ssh-allow-x11-forwarding"],
+					"effects": [
+						{ "kind": "other", "name": "harden-ssh.sh", "action": "Runs it with --defaults, --user and --ssh-port. Without another choice, the port is the one of the host. The other SSH options go in only when you chose them." }
+					],
+					"manual": [
+						{
+							"note": "The user must have an SSH key first. If you lock yourself out, 'pct enter <containerId>' on the host still opens a shell.",
+							"runAs": "root",
+							"code": "(umask 022; pct exec '<containerId>' -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 FEBKOSQ8_STEP=1 sh -c '\n\tf=$(mktemp) && curl -fsSL \"$1\" -o \"$f\" && shift && sh \"$f\" \"$@\"\n\trc=$?; rm -f \"$f\"; exit \"$rc\"' sh \\\n\thttps://github.com/febkosq8/utils-scripts/releases/latest/download/harden-ssh.sh \\\n\t--defaults --ssh-port '<sshPort>' --user '<userName>' </dev/null)"
+						}
+					]
+				},
+				{
+					"title": "Run firewall",
+					"what": "Starts firewall.sh as root in the container. It blocks what comes in, except SSH and the ports that you open. Its own X-ray shows the details.",
+					"why": "It runs after harden-ssh, as it reads the SSH port.",
+					"when": "Unless you skip it.",
+					"flags": ["--skip", "--firewall-allow-ports", "--firewall-interface", "--firewall-forward-tailscale"],
+					"effects": [
+						{ "kind": "other", "name": "firewall.sh", "action": "Runs it with --defaults, and with --firewall-allow-ports, --firewall-interface and --firewall-forward-tailscale if you chose them." }
+					],
+					"manual": [
+						{
+							"note": "To open more ports, add --firewall-allow-ports with the ports, such as 80,443.",
+							"runAs": "root",
+							"code": "(umask 022; pct exec '<containerId>' -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 FEBKOSQ8_STEP=1 sh -c '\n\tf=$(mktemp) && curl -fsSL \"$1\" -o \"$f\" && shift && sh \"$f\" \"$@\"\n\trc=$?; rm -f \"$f\"; exit \"$rc\"' sh \\\n\thttps://github.com/febkosq8/utils-scripts/releases/latest/download/firewall.sh \\\n\t--defaults </dev/null)"
+						}
+					]
+				},
+				{
+					"title": "Run fail2ban",
+					"what": "Starts fail2ban.sh as root in the container. It bans addresses with many failed SSH logins, but never the Proxmox host unless you turn that off. Its own X-ray shows the details.",
+					"when": "Unless you skip it.",
+					"flags": ["--skip", "--fail2ban-never-ban", "--no-fail2ban-never-ban-host", "--fail2ban-ban-after-failed-logins", "--fail2ban-ban-duration"],
+					"effects": [
+						{ "kind": "other", "name": "fail2ban.sh", "action": "Runs it with --defaults, and with --fail2ban-never-ban for each address of the host and each one that you gave. The other options go in only when you chose them." }
+					],
+					"manual": [
+						{
+							"note": "Use the address of the Proxmox host, so that it can always log in.",
+							"runAs": "root",
+							"code": "(umask 022; pct exec '<containerId>' -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 FEBKOSQ8_STEP=1 sh -c '\n\tf=$(mktemp) && curl -fsSL \"$1\" -o \"$f\" && shift && sh \"$f\" \"$@\"\n\trc=$?; rm -f \"$f\"; exit \"$rc\"' sh \\\n\thttps://github.com/febkosq8/utils-scripts/releases/latest/download/fail2ban.sh \\\n\t--defaults --fail2ban-never-ban '<hostAddress>' </dev/null)"
+						}
+					]
+				},
+				{
+					"title": "Run shell-profile",
+					"what": "Starts shell-profile.sh as the user in the container. It adds handy settings for the shell. Its own X-ray shows the details.",
+					"why": "It runs before node, as both write to the same files.",
+					"when": "Unless you skip it.",
+					"flags": ["--skip", "--zsh", "--no-zsh"],
+					"effects": [
+						{ "kind": "other", "name": "shell-profile.sh", "action": "Runs it with --defaults, and with --default-zsh unless you turned zsh off." }
+					],
+					"manual": [
+						{
+							"note": "Leave out --default-zsh to keep Bash.",
+							"runAs": "root",
+							"code": "user='<userName>'\n(umask 022; pct exec '<containerId>' -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 runuser -u \"$user\" -- \\\n\tenv HOME=\"/home/$user\" USER=\"$user\" LOGNAME=\"$user\" SHELL=/bin/bash FEBKOSQ8_STEP=1 sh -c '\n\tcd \"$HOME\" && f=$(mktemp) && curl -fsSL \"$1\" -o \"$f\" && shift && sh \"$f\" \"$@\"\n\trc=$?; rm -f \"$f\"; exit \"$rc\"' sh \\\n\thttps://github.com/febkosq8/utils-scripts/releases/latest/download/shell-profile.sh \\\n\t--defaults --default-zsh </dev/null)"
+						}
+					]
+				},
+				{
+					"title": "Run docker",
+					"what": "Starts docker.sh as root in the container. It installs Docker. By default the user can use it without sudo, which gives that user the power of root. Its own X-ray shows the details.",
+					"when": "Only with Docker.",
+					"flags": ["--docker", "--docker-without-sudo", "--no-docker-without-sudo"],
+					"effects": [
+						{ "kind": "other", "name": "docker.sh", "action": "Runs it with --defaults, and with --user unless you turned Docker without sudo off." }
+					],
+					"manual": [
+						{
+							"note": "Leave out --user and the name if the user must type sudo for Docker.",
+							"runAs": "root",
+							"code": "(umask 022; pct exec '<containerId>' -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 FEBKOSQ8_STEP=1 sh -c '\n\tf=$(mktemp) && curl -fsSL \"$1\" -o \"$f\" && shift && sh \"$f\" \"$@\"\n\trc=$?; rm -f \"$f\"; exit \"$rc\"' sh \\\n\thttps://github.com/febkosq8/utils-scripts/releases/latest/download/docker.sh \\\n\t--defaults --user '<userName>' </dev/null)"
+						}
+					]
+				},
+				{
+					"title": "Run node",
+					"what": "Starts node.sh as the user in the container. It installs Node.js with nvm. Its own X-ray shows the details.",
+					"when": "Only with Node.js.",
+					"flags": ["--node", "--node-version", "--pnpm", "--no-pnpm", "--pm2"],
+					"effects": [
+						{ "kind": "other", "name": "node.sh", "action": "Runs it with --defaults, with --pnpm unless you turned that off, and with --node-version and --pm2 if you chose them." }
+					],
+					"manual": [
+						{
+							"note": "For PM2, add --pm2.",
+							"runAs": "root",
+							"code": "user='<userName>'\n(umask 022; pct exec '<containerId>' -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 runuser -u \"$user\" -- \\\n\tenv HOME=\"/home/$user\" USER=\"$user\" LOGNAME=\"$user\" SHELL=/bin/bash FEBKOSQ8_STEP=1 sh -c '\n\tcd \"$HOME\" && f=$(mktemp) && curl -fsSL \"$1\" -o \"$f\" && shift && sh \"$f\" \"$@\"\n\trc=$?; rm -f \"$f\"; exit \"$rc\"' sh \\\n\thttps://github.com/febkosq8/utils-scripts/releases/latest/download/node.sh \\\n\t--defaults --pnpm </dev/null)"
+						}
+					]
+				},
+				{
+					"title": "Run cloudflared",
+					"what": "Starts cloudflared.sh as root in the container. It installs the program for Cloudflare Tunnel. You sign in later yourself. Its own X-ray shows the details.",
+					"when": "Only with Cloudflared.",
+					"flags": ["--cloudflared"],
+					"effects": [
+						{ "kind": "other", "name": "cloudflared.sh", "action": "Runs it without options of its own." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "(umask 022; pct exec '<containerId>' -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 FEBKOSQ8_STEP=1 sh -c '\n\tf=$(mktemp) && curl -fsSL \"$1\" -o \"$f\" && shift && sh \"$f\" \"$@\"\n\trc=$?; rm -f \"$f\"; exit \"$rc\"' sh \\\n\thttps://github.com/febkosq8/utils-scripts/releases/latest/download/cloudflared.sh </dev/null)"
+						}
+					]
+				},
+				{
+					"title": "Run vscode-tunnel",
+					"what": "Starts vscode-tunnel.sh as the user in the container. It installs the program for a VS Code Tunnel. You sign in later, with the to-do script. Its own X-ray shows the details.",
+					"when": "Only with the VS Code Tunnel.",
+					"flags": ["--vscode-tunnel"],
+					"effects": [
+						{ "kind": "other", "name": "vscode-tunnel.sh", "action": "Runs it with --vscode-tunnel-sign-in-later." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "user='<userName>'\n(umask 022; pct exec '<containerId>' -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 runuser -u \"$user\" -- \\\n\tenv HOME=\"/home/$user\" USER=\"$user\" LOGNAME=\"$user\" SHELL=/bin/bash FEBKOSQ8_STEP=1 sh -c '\n\tcd \"$HOME\" && f=$(mktemp) && curl -fsSL \"$1\" -o \"$f\" && shift && sh \"$f\" \"$@\"\n\trc=$?; rm -f \"$f\"; exit \"$rc\"' sh \\\n\thttps://github.com/febkosq8/utils-scripts/releases/latest/download/vscode-tunnel.sh \\\n\t--vscode-tunnel-sign-in-later </dev/null)"
+						}
+					]
+				},
+				{
+					"title": "Run login-messages",
+					"what": "Starts login-messages.sh as root in the container. It shows a banner before an SSH login and a summary after it. Its own X-ray shows the details.",
+					"when": "Unless you skip it.",
+					"flags": ["--skip"],
+					"effects": [
+						{ "kind": "other", "name": "login-messages.sh", "action": "Runs it without options of its own." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "(umask 022; pct exec '<containerId>' -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 FEBKOSQ8_STEP=1 sh -c '\n\tf=$(mktemp) && curl -fsSL \"$1\" -o \"$f\" && shift && sh \"$f\" \"$@\"\n\trc=$?; rm -f \"$f\"; exit \"$rc\"' sh \\\n\thttps://github.com/febkosq8/utils-scripts/releases/latest/download/login-messages.sh </dev/null)"
+						}
+					]
+				},
+				{
+					"title": "Run quiet-messages",
+					"what": "Starts quiet-messages.sh as root in the container. It hides the system's own welcome text. Its own X-ray shows the details.",
+					"when": "Unless you skip it.",
+					"flags": ["--skip"],
+					"effects": [
+						{ "kind": "other", "name": "quiet-messages.sh", "action": "Runs it without options of its own." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "(umask 022; pct exec '<containerId>' -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 FEBKOSQ8_STEP=1 sh -c '\n\tf=$(mktemp) && curl -fsSL \"$1\" -o \"$f\" && shift && sh \"$f\" \"$@\"\n\trc=$?; rm -f \"$f\"; exit \"$rc\"' sh \\\n\thttps://github.com/febkosq8/utils-scripts/releases/latest/download/quiet-messages.sh </dev/null)"
+						}
+					]
+				},
+				{
+					"title": "Run auto-updates",
+					"what": "Starts auto-updates.sh as root in the container. It installs updates every day. The container can then restart by itself when an update needs it, unless you turn that off. Its own X-ray shows the details.",
+					"why": "It runs late, so that its updates do not get in the way of the other steps.",
+					"when": "Unless you skip it.",
+					"flags": ["--skip", "--auto-updates-reboot-at", "--auto-updates-reboot-after", "--auto-updates-no-reboot"],
+					"effects": [
+						{ "kind": "other", "name": "auto-updates.sh", "action": "Runs it with --defaults, and with the restart option that you chose. On Arch Linux it always gets --auto-updates-no-reboot." }
+					],
+					"manual": [
+						{
+							"note": "To never restart, add --auto-updates-no-reboot.",
+							"runAs": "root",
+							"code": "(umask 022; pct exec '<containerId>' -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 FEBKOSQ8_STEP=1 sh -c '\n\tf=$(mktemp) && curl -fsSL \"$1\" -o \"$f\" && shift && sh \"$f\" \"$@\"\n\trc=$?; rm -f \"$f\"; exit \"$rc\"' sh \\\n\thttps://github.com/febkosq8/utils-scripts/releases/latest/download/auto-updates.sh \\\n\t--defaults </dev/null)"
+						}
+					]
+				},
+				{
+					"title": "Update every package",
+					"what": "Installs all updates in the container. On Ubuntu and Debian it also removes packages that nothing needs anymore, and keeps settings files that were changed. When this fails, the setup goes on and shows the command for later.",
+					"why": "The steps before it can add packages and sources.",
+					"when": "Not with --no-system-update. Without updates, leave this step out.",
+					"flags": ["--no-system-update"],
+					"files": [
+						{
+							"path": "/var/run/reboot-required",
+							"action": "create",
+							"temporary": true,
+							"what": "In the container: an empty file that says that a restart is needed. It is gone after the restart.",
+							"why": "Only Ubuntu always makes this file itself when an update needs it.",
+							"when": "On every system except Ubuntu, when the update worked."
+						}
+					],
+					"effects": [
+						{ "kind": "package", "name": "All packages", "action": "Updates them in the container." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"systems": ["apt"],
+							"code": "pct exec '<containerId>' -- env DEBIAN_FRONTEND=noninteractive sh -c 'for part in update full-upgrade autoremove; do\n\tapt-get -y -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \"$part\" || exit 1\ndone'"
+						},
+						{
+							"runAs": "root",
+							"systems": ["dnf"],
+							"code": "pct exec '<containerId>' -- dnf upgrade --refresh -y"
+						},
+						{
+							"runAs": "root",
+							"systems": ["pacman"],
+							"code": "pct exec '<containerId>' -- pacman -Syu --noconfirm"
+						}
+					]
+				},
+				{
+					"title": "Clean up the container",
+					"what": "Reads the versions of the scripts for the note, and removes the temporary files that are still there.",
+					"files": [
+						{
+							"path": "/root/.febkosq8-script-versions",
+							"action": "delete",
+							"what": "In the container: removes the list of versions."
+						},
+						{
+							"path": "/home/<userName>/.febkosq8-script-versions",
+							"action": "delete",
+							"what": "In the container: removes the same list of the user."
+						}
+					],
+					"manual": [
+						{
+							"note": "This removes every temporary file that the setup can have left. It is safe when they are not there.",
+							"runAs": "root",
+							"code": "pct exec '<containerId>' -- rm -rf /root/99-proxmox-container-setup-key /var/lib/99-proxmox-container-setup-gpg-key \\\n\t/etc/sudoers.d/99-proxmox-container-setup /root/.febkosq8-script-versions '/home/<userName>/.febkosq8-script-versions'"
+						}
+					]
+				},
+				{
+					"title": "Restart the container",
+					"what": "Restarts the new container to finish the updates, and waits up to 2 minutes until its network works again. When that fails, the setup still finishes and shows the command for it.",
+					"when": "On Ubuntu only when an update needs it. On the other systems always when the full update worked. With --no-system-update there is no full update, so then only when something else asked for a restart.",
+					"flags": ["--no-system-update"],
+					"effects": [
+						{ "kind": "service", "name": "Container <containerId>", "action": "Restarts it." }
+					],
+					"manual": [
+						{
+							"note": "On Debian, Fedora, Rocky Linux and Arch Linux, use only 'pct reboot <containerId>'.",
+							"runAs": "root",
+							"code": "id='<containerId>'\nif pct exec \"$id\" -- test -f /var/run/reboot-required; then pct reboot \"$id\"; fi"
+						}
+					]
+				},
+				{
+					"title": "Make the to-do script",
+					"what": "Writes a small script on the host for what only you can do, such as a sign-in or a password. At the end you see the one line that starts it. It has no password, key or sign-in link in it.",
+					"why": "The setup never has to wait for you.",
+					"when": "Only when something is left: with --tailscale, --vscode-tunnel, --no-passwordless-sudo or --ssh-allow-password-login. With --no-state-file it is not made, and you see the commands instead.",
+					"flags": ["--tailscale", "--vscode-tunnel", "--no-passwordless-sudo", "--ssh-allow-password-login", "--ssh-allow-root-login", "--state-dir", "--no-state-file"],
+					"files": [
+						{
+							"path": "/root/.local/state/febkosq8-utils-scripts/",
+							"action": "create",
+							"what": "On the host: the folder, which only root can open.",
+							"when": "Only when it is missing."
+						},
+						{
+							"path": "/root/.local/state/febkosq8-utils-scripts/to-do-<containerId>.sh",
+							"action": "create",
+							"what": "On the host: the script, with mode 0700. It stays until all is done, and then removes itself. With --state-dir it is in that folder, when only root can change that."
+						},
+						{
+							"path": "/root/.local/state/febkosq8-utils-scripts/to-do-<containerId>.sh.<random>",
+							"action": "create",
+							"temporary": true,
+							"what": "On the host: the same script until it is complete."
+						}
+					]
+				},
+				{
+					"title": "Finish",
+					"what": "Writes the note again, now with the SSH command, and removes the work folder on the host. Then it shows the address, the SSH command and what is left for you.",
+					"files": [
+						{
+							"path": "/etc/pve/lxc/<containerId>.conf",
+							"action": "modify",
+							"what": "On the host: gets the final note."
+						},
+						{
+							"path": "/tmp/tmp.<random>/",
+							"action": "delete",
+							"what": "On the host: removes the work folder."
+						}
+					],
+					"manual": [
+						{
+							"note": "Try the login from your own computer. This shows the address of the container. It also removes the public key file that you made above.",
+							"runAs": "root",
+							"code": "pct exec '<containerId>' -- ip -4 -br addr show dev eth0\nrm -f /root/container-keys.pub"
+						}
+					]
+				},
+				{
+					"title": "Stop halfway",
+					"what": "Before the container is made, nothing stays except a template that was downloaded. After that, the container stays with everything that was done in it, and the script never removes it by itself. It removes the temporary files, writes in the note where the setup stopped, and shows the command that removes the container.",
+					"when": "Only when a step fails, or when you press Ctrl-C or close the terminal.",
+					"files": [
+						{
+							"path": "/root/99-proxmox-container-setup-key/",
+							"action": "delete",
+							"what": "In the container: removes the SSH keys, if they are there. After a power cut, a kill -9 or when the container does not answer, they stay."
+						},
+						{
+							"path": "/var/lib/99-proxmox-container-setup-gpg-key/",
+							"action": "delete",
+							"what": "In the container: removes the GPG key, if it is there. It can stay for the same reasons."
+						},
+						{
+							"path": "/etc/sudoers.d/99-proxmox-container-setup",
+							"action": "delete",
+							"what": "In the container: removes the sudo rule, if it is there. It can stay for the same reasons, and then the user needs no password for sudo."
+						},
+						{
+							"path": "/root/.febkosq8-script-versions",
+							"action": "delete",
+							"what": "In the container: removes the list of versions."
+						},
+						{
+							"path": "/home/<userName>/.febkosq8-script-versions",
+							"action": "delete",
+							"what": "In the container: removes the same list of the user, if it is there."
+						},
+						{
+							"path": "/etc/pve/lxc/<containerId>.conf",
+							"action": "modify",
+							"what": "On the host: the note now says that the setup stopped, and at which step."
+						},
+						{
+							"path": "/tmp/tmp.<random>/",
+							"action": "delete",
+							"what": "On the host: removes the work folder and the copies of the keys. After a power cut or a kill -9 they stay until the host cleans /tmp."
+						}
+					],
+					"manual": [
+						{
+							"note": "The last line deletes the container with everything in it, and that cannot be undone. So first look at the name and make sure that it is the right one.",
+							"runAs": "root",
+							"code": "id='<containerId>'\nif pct config \"$id\" | grep -Fx 'hostname: <hostName>'; then pct destroy \"$id\" --force; fi"
+						}
+					]
+				},
+				{
+					"title": "To-do script: start",
+					"what": "You start this script yourself on the host. It checks that it runs as root, that the container is still the same one and that it is running. If not, it does nothing. Then it does each item below. One that is done already is left out.",
+					"when": "Only when you run the to-do script.",
+					"files": [
+						{
+							"path": "/root/.local/state/febkosq8-utils-scripts/<dateAndTime>_UTC-to-do-<containerId>.log",
+							"action": "create",
+							"what": "On the host: the state file of this run. What you type and the sign-in link are not in it. The last 10 are kept. With sudo it is in the home folder of the user who called sudo, and with --state-dir in that folder."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "sh '/root/.local/state/febkosq8-utils-scripts/to-do-<containerId>.sh'"
+						}
+					]
+				},
+				{
+					"title": "To-do script: sign in to Tailscale",
+					"what": "Shows a link, and you sign in with your browser. Then it turns on Tailscale DNS and automatic updates, and the shared networks or the exit node that you chose. You approve those in the admin console of Tailscale. From then on, your Tailscale devices can reach the container.",
+					"when": "Only when you run the to-do script, with --tailscale.",
+					"flags": ["--tailscale", "--tailscale-routes", "--tailscale-exit-node", "--tailscale-accept-routes"],
+					"files": [
+						{
+							"path": "/var/lib/tailscale/",
+							"action": "modify",
+							"what": "In the container: Tailscale keeps its sign-in and settings here."
+						}
+					],
+					"effects": [
+						{ "kind": "setting", "name": "tailscale set", "action": "Sets --accept-dns=true and --auto-update=true. With your options also --accept-routes=true, --advertise-routes and --advertise-exit-node=true.", "why": "They are set after the sign-in, as the first sign-in puts every setting back to its default." }
+					],
+					"manual": [
+						{
+							"note": "To share networks, run 'tailscale set --advertise-routes=<networkRange>' in the same way, and approve them in the admin console.",
+							"runAs": "root",
+							"code": "id='<containerId>'\npct exec \"$id\" -- tailscale status >/dev/null 2>&1 || pct exec \"$id\" -- tailscale up\npct exec \"$id\" -- tailscale set --accept-dns=true &&\n\tpct exec \"$id\" -- tailscale set --auto-update=true"
+						}
+					]
+				},
+				{
+					"title": "To-do script: sign in for the VS Code Tunnel",
+					"what": "You sign in with GitHub or Microsoft, and answer the licence question of Microsoft. Then the tunnel starts, also after each restart. Whoever gets into that account can open the container as your user.",
+					"when": "Only when you run the to-do script, with --vscode-tunnel, and the tunnel does not run yet.",
+					"flags": ["--vscode-tunnel"],
+					"files": [
+						{
+							"path": "/home/<userName>/.vscode/cli/",
+							"action": "modify",
+							"what": "In the container: the program keeps its sign-in and the name of the tunnel here."
+						},
+						{
+							"path": "/home/<userName>/.config/systemd/user/code-tunnel.service",
+							"action": "create",
+							"what": "In the container: the service that runs the tunnel. The program makes it."
+						},
+						{
+							"path": "/home/<userName>/.config/systemd/user/default.target.wants/code-tunnel.service",
+							"action": "create",
+							"what": "In the container: the link that starts the service with the container."
+						}
+					],
+					"effects": [
+						{ "kind": "service", "name": "code-tunnel", "action": "Starts it as the user." }
+					],
+					"manual": [
+						{
+							"note": "The name of the tunnel has up to 20 characters. It is never done as root, as the tunnel would then give root to whoever opens it.",
+							"runAs": "root",
+							"code": "id='<containerId>'\nuser='<userName>'\nuser_id=$(pct exec \"$id\" -- id -u \"$user\") &&\n\tpct exec \"$id\" -- runuser -u \"$user\" -- env HOME=\"/home/$user\" XDG_RUNTIME_DIR=\"/run/user/$user_id\" \\\n\t\tDBUS_SESSION_BUS_ADDRESS=\"unix:path=/run/user/$user_id/bus\" VSCODE_CLI_USE_FILE_KEYCHAIN=1 \\\n\t\tsh -c '~/.local/bin/code tunnel user login && ~/.local/bin/code tunnel service install --name \"$1\"' sh '<tunnelName>'"
+						}
+					]
+				},
+				{
+					"title": "To-do script: choose passwords",
+					"what": "Asks you for a new password for the user, and for root when root can log in with a password. What you type is not shown and not saved in a log.",
+					"when": "Only when you run the to-do script, and the account has no password yet. For the user with --no-passwordless-sudo or --ssh-allow-password-login. For root with --ssh-allow-root-login and --ssh-allow-password-login together.",
+					"flags": ["--no-passwordless-sudo", "--ssh-allow-password-login", "--ssh-allow-root-login"],
+					"files": [
+						{
+							"path": "/etc/shadow",
+							"action": "modify",
+							"what": "In the container: passwd saves the password here, in a form that cannot be read back."
+						}
+					],
+					"effects": [
+						{ "kind": "user", "name": "<userName>", "action": "Gets a password." },
+						{ "kind": "user", "name": "root", "action": "Gets a password, only when root can log in with one." }
+					],
+					"manual": [
+						{
+							"note": "With password logins, anyone who can reach the SSH port can try passwords, so choose a long one. For root, use root in place of the user name.",
+							"runAs": "root",
+							"code": "pct exec '<containerId>' -- passwd '<userName>'"
+						}
+					]
+				},
+				{
+					"title": "To-do script: remove itself",
+					"what": "Removes the to-do script when every item is done. When something is left, the script stays and you can run it again.",
+					"when": "Only when you run the to-do script and all is done.",
+					"files": [
+						{
+							"path": "/root/.local/state/febkosq8-utils-scripts/to-do-<containerId>.sh",
+							"action": "delete",
+							"what": "On the host: removes it."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "rm -f '/root/.local/state/febkosq8-utils-scripts/to-do-<containerId>.sh'"
+						}
+					]
+				}
+			]
+		},
+		{
+			"id": "set-up-again",
+			"title": "Set up an existing container again",
+			"flags": ["--setup-again"],
+			"steps": [
+				{
+					"title": "Check the host and the container",
+					"what": "Looks if it runs as root on a Proxmox host, and if the container is on this host. Then it asks if the container must be set up again. With --setup-again it does not ask. Options for a new container, such as --memory, do not work here. VMs and containers on another node do not work either. When something is wrong, nothing is changed.",
+					"when": "Also without --setup-again, when you give the ID of a container that is there already.",
+					"flags": ["--id", "--setup-again", "--user"],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "pct config '<containerId>'\npct status '<containerId>'"
+						}
+					]
+				},
+				{
+					"title": "Start the container",
+					"what": "Asks if the container may start, starts it, and waits up to 2 minutes for its network. When it cannot ask, it shows the command and stops. The container keeps running after this, also when a later step fails.",
+					"when": "Only when the container is stopped.",
+					"effects": [
+						{ "kind": "service", "name": "Container <containerId>", "action": "Starts it." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "id='<containerId>'\n[ \"$(pct status \"$id\")\" = 'status: running' ] || pct start \"$id\""
+						}
+					]
+				},
+				{
+					"title": "Run setup-machine.sh in the container",
+					"what": "Starts the script of Machine setup as root inside the container. You choose the steps there. Its own X-ray shows the details. By hand, write --no-system-update behind setup-machine.sh when no installed package may be updated. The container must have curl. The settings of the container in Proxmox, its note and an old to-do script stay as they are. When you stop it, what was done in the container stays.",
+					"flags": ["--user", "--defaults", "--verbose", "--state-dir", "--no-state-file", "--no-system-update"],
+					"files": [
+						{
+							"path": "/tmp/tmp.<random>",
+							"action": "create",
+							"temporary": true,
+							"what": "In the container: the downloaded script. It is removed when the script ends."
+						}
+					],
+					"effects": [
+						{ "kind": "download", "name": "https://github.com/febkosq8/utils-scripts/releases/latest/download/setup-machine.sh", "action": "Downloads it in the container." },
+						{ "kind": "other", "name": "setup-machine.sh", "action": "Runs it with --user, --no-system-update, --defaults, --verbose, --state-dir and --no-state-file if you gave them. Its state files are in the container, in /root/.local/state/febkosq8-utils-scripts or in the folder of --state-dir." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "(umask 022; pct exec '<containerId>' -- env -u LC_ALL -u LANGUAGE -u SUDO_USER LANG=C.UTF-8 sh -c '\n\tf=$(mktemp) && curl -fsSL \"$1\" -o \"$f\" && shift && sh \"$f\" \"$@\"\n\trc=$?; rm -f \"$f\"; exit \"$rc\"' sh \\\n\thttps://github.com/febkosq8/utils-scripts/releases/latest/download/setup-machine.sh)"
+						}
+					]
+				}
+			]
+		}
+	]
+}

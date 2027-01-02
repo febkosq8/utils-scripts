@@ -1,7 +1,7 @@
 import type { Script, ScriptFolder } from "../interfaces/Options.ts";
 
-const FILES_ADDRESS = "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/";
-const LOAD_TIMEOUT_MS = 4000;
+export const FILES_ADDRESS = "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/";
+export const LOAD_TIMEOUT_MS = 4000;
 
 // Every options.json in the repository is built into the site, so a new one shows up by itself.
 const builtFolders = import.meta.glob<ScriptFolder>("../../../scripts/**/options.json", {

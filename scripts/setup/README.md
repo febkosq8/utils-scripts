@@ -61,9 +61,9 @@ Code that several scripts need is in [`shared/`](./shared). A script first downl
 
 Unless you give `--no-state-file`, each run writes a state file with everything it printed, the shared files it loaded, the options and answers it got, and its exit code. Use it to see what went wrong. The times are in UTC.
 
-- Where: `~/.local/state/febkosq8-utils-scripts/`, unless you give `--state-dir`. With `sudo` it is in your own home folder too, and the files are yours.
-- Name: `<scriptName>-<dateAndTime>_UTC.log`, such as `firewall-25-Dec-2026_17-05-04_UTC.log`.
-- Kept: the last 10 runs of each script. Older ones are deleted.
+- Where: `~/.local/state/febkosq8-utils-scripts/`, unless you give `--state-dir`. With `sudo` it is in your own home folder too, and the files are yours. Without root, it is in `$XDG_STATE_HOME` instead of `~/.local/state` when that is set.
+- Name: `<dateAndTime>_UTC-<scriptName>.log`, such as `25-Dec-2026_17-05-04_UTC-firewall.log`. Files of older versions have the script name first, and keep that name.
+- Kept: the last 10 runs of each script, with old and new names together. Older ones are deleted.
 
 ### Answers of the last run
 
@@ -100,6 +100,31 @@ To set up a new machine, or to bring an old one in line, use [Machine setup](#ma
 
 On Arch, run [Base system](#base-system) first, also when you come back later. It updates the package list, which the other scripts need.
 
+## Without package updates
+
+Some machines must not get package updates from a script. On a UniFi gateway, for example, an update of the system's packages can break UniFi OS. For those, [Machine setup](#machine-setup), [Base system](#base-system) and the [Proxmox container](./proxmox/README.md#proxmox-container) have `--no-system-update`:
+
+```sh
+# Add the missing basic tools and update nothing
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/base-system.sh | sudo sh -s -- --no-system-update
+```
+
+- No installed package gets another version, and none is removed. Reading the package lists still happens.
+- Missing packages are still installed. When one needs an update or a removal of another package, it is left out, and a line says so. A step that cannot do without it then stops.
+- On Arch nothing new is installed, as Arch supports a new package only together with a full update.
+
+In Machine setup it holds for every step, with these exceptions:
+
+| Step | What still happens |
+| --- | --- |
+| `latest-git` | It updates Git and what Git needs, as that is its only job. On Arch it stops instead |
+| `tailscale`, `docker` | When the program is not there yet, its own installer runs. That can also update or remove a package |
+| `auto-updates` | It updates nothing now, but turns on updates for every day |
+| `node`, `vscode-tunnel` | They update Node.js, npm packages and the VS Code program of your user, which are not system packages |
+
+> [!WARNING]
+> These scripts are not made for UniFi OS, and `--no-system-update` does not make every step safe there. UniFi manages the firewall, the network and SSH of a gateway itself. So leave out `firewall`, `fail2ban`, `docker` and `tailscale`, which change firewall or network rules, `harden-ssh` and `login-messages`, which change the SSH server and can lock you out, and `latest-git` and `auto-updates`, which update packages.
+
 ## Machine Setup
 
 **Interactive mode** - shows what is set up here, and asks which steps to run.
@@ -130,6 +155,11 @@ curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/se
 curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/setup-machine.sh | sudo sh -s -- --uninstall node,docker
 ```
 
+```sh
+# Update no packages that are installed already
+curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/setup-machine.sh | sudo sh -s -- --no-system-update
+```
+
 Sets up a machine with the newest version of these scripts. The machine can be new, or set up already, also by hand or with an older version. It works on `apt`, `dnf` and `pacman` systems. It looks at what is set up, and runs the script of each ticked step in the order above.
 
 The steps are in a list with groups, such as System and Network and security. Each row has its box, the name of the step and its current state. The line below the step you are on says what it does, with a note about this machine if there is one. In a low window the list scrolls. The keys are `[Up/Down] Move`, `[Space] Select`, `[Enter] Accept`, `[A] Select all`, `[C] Clear all selection` and `[$] Back`.
@@ -146,7 +176,8 @@ After a run from the list, you choose `Quit` or `Back to the menu`. The menu loo
 | `--steps <stepName>,<stepName>` | Runs only these steps, without the list. A step has the name of its script without `.sh`. You can repeat it. | The steps that start ticked |
 | `--uninstall <stepName>,<stepName>` | Uninstalls what these steps set up, without the list. It runs after the steps of `--steps`. You can repeat it. | `<none>` |
 | `--delete-data <stepName>,<stepName>` | Also deletes the data of these steps, for good. It works for `tailscale`, `node`, `docker`, `cloudflared` and `vscode-tunnel`, and each one must be in `--uninstall` too. You can repeat it. | `<none>` |
-| `--user <userName>` | The user for the steps that do not run as root. | The user who called `sudo`, or the only normal user |
+| `--user <userName>` | The user for the steps that do not run as root. | The user who called `sudo`, or the only normal user, or root when there is none. With more than one, it asks, or stops when it cannot ask |
+| `--no-system-update` | Updates and removes no installed packages. Some steps are an exception, see [Without package updates](#without-package-updates). | Off |
 
 The steps `git`, `shell-profile`, `node` and `vscode-tunnel` run as your user, the others as root. It does not run on a Proxmox host. Run it inside each container or VM.
 
@@ -175,17 +206,17 @@ When one of these is set up but not ticked, the script asks if it must be uninst
 
 | Step | What goes | What stays |
 | --- | --- | --- |
-| `latest-git` | The package source of the newest Git | Git, in the version it has |
+| `latest-git` | The package source of the newest Git. On Ubuntu also when you added it yourself | Git, in the version it has, and on Ubuntu `software-properties-common` and `unattended-upgrades` |
 | `tailscale` | Tailscale and its network forwarding file. Not when the firewall allows SSH over Tailscale only, or not at all | *Asked:* the sign-in on this machine |
 | `fail2ban` | Fail2Ban and our settings | Your own settings files |
 | `shell-profile` | Our settings in `.bashrc` and `.zshrc`, and the zsh plugins from GitHub | Your own lines, zsh and your default shell |
-| `node` | nvm, all its Node.js versions and global packages, PM2 at boot, and the lines in `.bashrc` and `.zshrc` that load them | A Node.js from another source. *Asked:* the packages in the folder of pnpm |
-| `docker` | Docker and its package source. All containers stop | *Asked:* images, containers and volumes |
+| `node` | nvm, all its Node.js versions and global packages, PM2 at boot, and the lines in `.bashrc`, `.zshrc`, `.profile` and `.bash_profile` that load them | A Node.js from another source. *Asked:* the packages in the folder of pnpm |
+| `docker` | Docker and its package source. All containers stop | The group `docker` and who is in it. *Asked:* images, containers and volumes |
 | `cloudflared` | cloudflared, its service with the token in it, and its package source | *Asked:* the sign-in and the tunnel settings, in `~/.cloudflared` and `/etc/cloudflared` |
 | `login-messages` | The banner and the login summary | A copy of the banner, and an `/etc/ssh/sshrc` of your own |
-| `vscode-tunnel` | The tunnel service, its sign-in and the program | *Asked:* the settings in `~/.vscode/cli` |
+| `vscode-tunnel` | The tunnel service, its sign-in and the program | The services of your user still start with the computer. *Asked:* the settings in `~/.vscode/cli` |
 | `remote-desktop` | xRDP, its firewall rule and our `.xsession` files | The desktop, and a copy of each `.xsession` |
-| `quiet-messages` | The `#` in front of the lines that show the welcome text. The package news of Ubuntu is on again | Everything else in these files |
+| `quiet-messages` | The `# fus:` in front of the lines that show the welcome text. The package news of Ubuntu is on again | Everything else in these files, also a welcome text that you or a version before 1.6.1 turned off |
 | `auto-updates` | Our settings and update times. Security updates then do not install by themselves anymore, unless the system has its own settings for that | The package that installs the updates |
 
 The steps `base-system`, `create-user`, `git`, `harden-ssh` and `firewall` have no uninstall, as removing them could lock you out or open the machine. Without a tick, they stay as they are.
@@ -217,11 +248,12 @@ curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ba
 curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/base-system.sh | sudo sh -s -- --defaults
 ```
 
-Updates every installed package, installs `sudo`, `vim`, `ping`, `curl`, `wget`, `gnupg`, `htop`, `unzip`, `jq`, `rsync`, `tmux` and `dig`, and turns on time sync. Containers skip time sync, because their host does it. If time sync was turned off on purpose, the script asks before it turns it on, and `--defaults` leaves it off. Another time program, such as `chrony`, stays as it is. On RHEL-like systems it also adds EPEL, the extra package source of the Fedora project, as `htop` comes from there. If your system does not offer one of `htop`, `unzip`, `jq`, `rsync`, `tmux` or `dig`, the script shows a warning and goes on without it.
+Updates every installed package, installs `sudo`, `vim`, `ping`, `curl`, `wget`, `gnupg`, `htop`, `unzip`, `jq`, `rsync`, `tmux` and `dig`, and turns on time sync. Containers skip time sync, because their host does it. If time sync was turned off on purpose, the script asks before it turns it on, and `--defaults` leaves it off. Another time program, such as `chrony`, stays as it is. On RHEL-like systems it also adds EPEL, the extra package source of the Fedora project, as `htop` comes from there. On `dnf` systems it does not install `curl`, as that is there already. If your system does not offer one of `htop`, `unzip`, `jq`, `rsync`, `tmux` or `dig`, the script shows a warning and goes on without it.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `--timezone <area>/<city>` | The time zone. | The current one |
+| `--no-system-update` | Updates and removes no installed packages, and only adds the tools that are missing. See [Without package updates](#without-package-updates). | Off |
 
 ## Create User
 
@@ -320,7 +352,7 @@ Installs the newest Git from a source that your system trusts:
 
 | System | Where Git comes from |
 | --- | --- |
-| Ubuntu | The Git team's own package source, which the script adds |
+| Ubuntu | The Git team's own package source, which the script adds. For that it installs `software-properties-common`, which also brings `unattended-upgrades`. That can install security updates by itself |
 | Debian | Debian's own backports, which the script adds if they have a newer Git |
 | Kali, Fedora | The system's own packages |
 | Rocky Linux and other RHEL-like systems | The system's own packages, which can be behind the newest release |
@@ -480,9 +512,9 @@ Root logins and password logins are off by default, also when you run the script
 
 A user whom `DenyUsers` refuses by name stays out. For other lines that refuse users and that this run would drop, such as `AllowGroups`, `--defaults` stops and names them, and the questions start with no user ticked.
 
-The script stops before changing anything if a user has no SSH key, or if a firewall on the system blocks the port. A key with an end date, or one that only runs a command, does not count. With `--ssh-allow-password-login`, a user with a password needs no key.
+The script stops before changing anything if a user has no SSH key, if a firewall on the system blocks the port, or if another program uses the port already, on IPv4 or IPv6. A key with an end date, or one that only runs a command, does not count. With `--ssh-allow-password-login`, a user with a password needs no key.
 
-It also stops, with the old settings in place, if other SSH settings would keep a user out or let in more users, and names the lines to look at. If SSH does not come back on the new port, or if you stop the script before that, it puts the old settings back, also after a reset.
+It also stops, with the old settings in place, if other SSH settings would keep a user out or let in more users, and names the lines to look at. If SSH does not come back on the new port, on every address where it should listen, or if you stop the script before that, it puts the old settings back, also after a reset. A port that it allowed in SELinux goes again too. The dated copy of `sshd_config` stays. If the SSH socket of systemd does not follow the new port, as on Debian, the script turns it off, and SSH runs as a normal service.
 
 If you changed `/etc/ssh/sshd_config` by hand, your lines can clash with the new settings. The script then shows them in a table and asks if it should put the default file back. A reset removes all of them, also a `Match` block or a `ListenAddress` that you want to keep. The port, users, login tries and forwarding are carried over. Without your `ListenAddress`, SSH may listen on every address, so the script warns about that. Files of others in `/etc/ssh/sshd_config.d` never change.
 
@@ -518,10 +550,10 @@ Installs UFW, blocks incoming traffic and allows SSH. It reads the port from SSH
 | Option | Meaning | Default |
 | --- | --- | --- |
 | `--firewall-interface <interfaceName>` | Allow SSH on this interface instead. Repeat it for more. | What is open now. If UFW is off and has no SSH rule: the main network interface, and `tailscale0` if Tailscale is installed |
-| `--firewall-allow-ports <port>,<port>` | Also opens these ports, such as `80,443,51820/udp`. A port is TCP, or UDP with `/udp` behind it. They open on the same interfaces as SSH. | The ports of an earlier run |
+| `--firewall-allow-ports <port>,<port>` | Also opens these ports, such as `80,443,51820/udp`. A port is TCP, or UDP with `/udp` behind it. They open on the same interfaces as SSH, or on the main one when SSH has none. | The ports of an earlier run |
 | `--firewall-forward-tailscale` | Adds an allow rule that lets Tailscale devices through the firewall. Only needed when Tailscale's own firewall rules are off and this device shares networks or is an exit node. Only then does the script ask about it. | As it is now, or else off |
 
-Running it again keeps what is open now, also with `--defaults`. If you moved SSH to another port, run it again. The new port opens on the same interfaces, and the old one closes. Your own UFW rules always stay, and the script names them. An SSH rule of your own for some addresses only stays the only one, unless you tick an interface.
+Running it again keeps what is open now, also with `--defaults`. If you moved SSH to another port, run it again. The new port opens on the same interfaces, and the old one closes. Your own UFW rules always stay, and the script names them. Only the rule `allow SSH`, which the UFW package of Fedora and EPEL brings, goes right after a fresh install. Outgoing traffic is allowed, unless you set it to deny or reject. Incoming traffic that you set to reject becomes deny, with a warning. An SSH rule of your own for some addresses only stays the only one, unless you tick an interface.
 
 To change what is open:
 
@@ -667,7 +699,7 @@ curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/no
 curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/node.sh | sh -s -- --pnpm --pm2
 ```
 
-Installs nvm and Node.js for your user. The version is the default one you have now in nvm, or else the newest long-term version. A marked block in `~/.bashrc`, and in `~/.zshrc` when zsh is installed, loads nvm. Running the script again replaces only that block. Each run also updates npm to the newest version that works with this Node.js version, and nvm if it is older than the one this script installs. If Node.js needs the system package `libatomic` and it is missing, the script installs it with `sudo`.
+Installs nvm and Node.js for your user. The version is the default one you have now in nvm, or else the newest long-term version. A marked block in `~/.bashrc`, and in `~/.zshrc` when zsh is installed or that file is there, loads nvm. Running the script again replaces only that block. Each run also updates npm to the newest version that works with this Node.js version, and nvm if it is older than the one this script installs. If Node.js needs the system package `libatomic` and it is missing, the script installs it with `sudo`. `--pm2` needs `sudo` too, and so does `--uninstall` when PM2 starts at boot. Without it, the script stops.
 
 > [!IMPORTANT]
 > If you use zsh, run this after [Shell Profile](#shell-profile).
@@ -727,7 +759,7 @@ curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/lo
 curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/login-messages.sh | sudo sh -s -- --verbose
 ```
 
-Shows a [warning banner](./login-banner.txt) before login, and a [summary](./login-summary.sh) of the system and its recent alerts after login. The script keeps a dated copy of a banner or an `/etc/ssh/sshrc` that it replaces. If a user may not read a log, the summary says so for that log.
+Shows a [warning banner](./login-banner.txt) before login, and a [summary](./login-summary.sh) of the system and its recent alerts after login. The script keeps a dated copy of a banner or an `/etc/ssh/sshrc` that it replaces. If a user may not read a log, the summary says so for that log. For each alert it names a command to look at it: a short one such as `ssh-review` when you have the settings of [Shell Profile](#shell-profile), or else one that the system has.
 
 | Option | Meaning | Default |
 | --- | --- | --- |
@@ -761,7 +793,7 @@ You sign in with GitHub or Microsoft, and answer Microsoft's licence question yo
 | --- | --- | --- |
 | `--vscode-tunnel-sign-in-later` | Only installs the program. Shows the commands that sign in and start the tunnel later. | Off |
 | `--uninstall` | Removes the tunnel instead, and asks if its settings stay. See [Machine Setup](#machine-setup) for what stays. | Off |
-| `--delete-data` | With `--uninstall`: also deletes the settings in `~/.vscode/cli`. | Off |
+| `--delete-data` | With `--uninstall`: also deletes the settings in `~/.vscode/cli`, or in the folder that `VSCODE_CLI_DATA_DIR` names. That one stays when it has other files in it. | Off |
 
 > [!WARNING]
 > Whoever gets into your GitHub or Microsoft account can open this computer as your user through the tunnel.
@@ -821,7 +853,7 @@ Hides the welcome text of the system at SSH login, such as `Welcome to Ubuntu`. 
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--uninstall` | Shows the welcome text and the news again instead. | Off |
+| `--uninstall` | Shows the welcome text and the news again instead. See [Machine Setup](#machine-setup) for what stays. | Off |
 
 ## Automatic Updates
 
@@ -853,7 +885,7 @@ curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/au
 curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/auto-updates.sh | sudo sh -s -- --auto-updates-no-reboot
 ```
 
-Installs updates every day at 03:00, in the system's time zone. It starts at a random moment up to 15 minutes later, so not all your systems start at the same time. If the system was off then, it updates when it is on again. Running this script starts no update.
+Installs updates every day at 03:00, in the system's time zone. It starts at a random moment up to 15 minutes later, so not all your systems start at the same time. On `apt` systems, the package list is updated at 02:00. If the system was off then, it updates when it is on again. Running this script starts no update.
 
 What is set on the system already stays, also when you set it by hand: the update time, the restart, only security updates, and packages that are not removed. An option wins.
 
@@ -875,8 +907,8 @@ It never restarts when no update needs it. Each system uses its own way:
 
 | System | What installs the updates | Settings |
 | --- | --- | --- |
-| `apt` | `unattended-upgrades` | `/etc/apt/apt.conf.d/52auto-updates` |
-| `dnf` | `dnf-automatic` | `/etc/dnf/automatic.conf`. Mail settings stay. The script keeps a dated copy of a file you made |
+| `apt` | `unattended-upgrades` | `/etc/apt/apt.conf.d/52auto-updates`. The script keeps a dated copy of a file that is not from it |
+| `dnf` | `dnf-automatic` | `/etc/dnf/automatic.conf`. Mail settings stay. The script keeps a dated copy of a file that is not from it, also of the one that came with the package |
 | `pacman` | A service of this script, `auto-updates` | `/etc/systemd/system/auto-updates.service` |
 
 On `apt` systems, only the system's own packages update by themselves. Packages from added sources, such as Docker, Cloudflared or the Git team's Git, do not. For those, run `sudo apt update && sudo apt upgrade` now and then.

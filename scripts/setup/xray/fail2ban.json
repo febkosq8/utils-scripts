@@ -1,0 +1,309 @@
+{
+	"$schema": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
+	"schemaVersion": 1,
+	"script": "fail2ban",
+	"scriptVersion": "1.10.1",
+	"shared": true,
+	"runs": [
+		{
+			"id": "set-up",
+			"title": "Set up",
+			"steps": [
+				{
+					"title": "Read the settings of now",
+					"what": "Reads the port from SSH, and what Fail2Ban uses now if it is there already. Those values are the defaults of the questions. A time window that you set yourself stays.",
+					"why": "A rerun must not take your own numbers away. Fail2Ban must watch the port that SSH really uses.",
+					"flags": [
+						"--fail2ban-never-ban",
+						"--fail2ban-ban-after-failed-logins",
+						"--fail2ban-ban-duration",
+						"--defaults"
+					],
+					"files": [
+						{
+							"path": "/run/sshd/",
+							"action": "create",
+							"what": "An empty folder. It is gone after a restart.",
+							"why": "sshd does not show its settings without it.",
+							"when": "When it is not there yet."
+						}
+					],
+					"manual": [
+						{
+							"note": "Shows the SSH port.",
+							"runAs": "root",
+							"code": "mkdir -p /run/sshd\nsshd -T | grep -i '^port '"
+						}
+					]
+				},
+				{
+					"title": "Add the package source EPEL",
+					"what": "Adds EPEL, the extra package source of the Fedora project. If that fails, the script stops.",
+					"why": "RHEL-like systems have Fail2Ban only there.",
+					"when": "Only on RHEL-like systems such as Rocky Linux, when EPEL is not there yet. Not on Fedora.",
+					"systems": [
+						"dnf"
+					],
+					"files": [
+						{
+							"path": "/etc/yum.repos.d/epel*.repo",
+							"action": "create",
+							"what": "The package epel-release puts its package sources here."
+						},
+						{
+							"path": "/etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-<majorVersion>",
+							"action": "create",
+							"what": "The key that the packages of EPEL are checked with. It comes with the same package."
+						}
+					],
+					"effects": [
+						{
+							"kind": "package",
+							"name": "epel-release",
+							"action": "Installs it from the system, or else from dl.fedoraproject.org."
+						}
+					],
+					"manual": [
+						{
+							"note": "The second dnf command is for a system that does not have the package itself, such as RHEL.",
+							"systems": [
+								"dnf"
+							],
+							"runAs": "root",
+							"code": "if grep -Eq '^ID=\"?fedora\"?$' /etc/os-release; then\n\techo 'Fedora does not need EPEL.'\nelse\n\tdnf install -y epel-release ||\n\t\tdnf install -y \"https://dl.fedoraproject.org/pub/epel/epel-release-latest-$(rpm -E %rhel).noarch.rpm\"\nfi"
+						}
+					]
+				},
+				{
+					"title": "Install Fail2Ban",
+					"what": "Installs Fail2Ban, the firewall tool it bans with, and the part that reads the system log. On apt it updates the package list first.",
+					"why": "On dnf it takes fail2ban-server, as the package fail2ban also brings firewalld, which clashes with UFW.",
+					"files": [
+						{
+							"path": "/etc/fail2ban/",
+							"action": "create",
+							"what": "The settings that come with the package. The script does not change these files."
+						},
+						{
+							"path": "/var/lib/apt/lists/",
+							"action": "modify",
+							"what": "Gets the newest list of packages, on apt systems."
+						}
+					],
+					"effects": [
+						{
+							"kind": "package",
+							"name": "fail2ban, nftables, python3-systemd",
+							"action": "Installs them. On dnf the first is fail2ban-server, and on pacman the last is python-systemd."
+						},
+						{
+							"kind": "service",
+							"name": "fail2ban",
+							"action": "The package of Debian and Ubuntu starts it at once, with the settings of the package."
+						}
+					],
+					"manual": [
+						{
+							"systems": [
+								"apt"
+							],
+							"runAs": "root",
+							"code": "apt-get update\napt-get install -y fail2ban nftables python3-systemd"
+						},
+						{
+							"systems": [
+								"dnf"
+							],
+							"runAs": "root",
+							"code": "dnf install -y fail2ban-server nftables python3-systemd"
+						},
+						{
+							"systems": [
+								"pacman"
+							],
+							"runAs": "root",
+							"code": "pacman -S --needed --noconfirm fail2ban nftables python-systemd"
+						}
+					]
+				},
+				{
+					"title": "Write the SSH rules of Fail2Ban",
+					"what": "Saves which SSH port to watch, how many wrong logins are allowed, how long a ban lasts and who is never banned. Then Fail2Ban checks the settings. If it does not accept them, the old file comes back and the script stops. Without an old file, the new one is deleted.",
+					"why": "By default an address is banned for 1 hour after 3 wrong logins within 10 minutes. This computer and Tailscale devices are never banned, so you have a way in.",
+					"flags": [
+						"--fail2ban-never-ban",
+						"--fail2ban-ban-after-failed-logins",
+						"--fail2ban-ban-duration"
+					],
+					"files": [
+						{
+							"path": "/etc/fail2ban/jail.d/zz-sshd.local",
+							"action": "create",
+							"backup": "/etc/fail2ban/jail.d/zz-sshd.local.<utcTime>.bak",
+							"what": "Writes the whole file again, also when only the time of the run is new. A copy is saved first, only of a file that is not from these scripts.",
+							"why": "A file of its own leaves the files of the package and yours as they are. Its name sorts last, so it wins from them."
+						},
+						{
+							"path": "/tmp/<randomName>/previous",
+							"action": "create",
+							"temporary": true,
+							"what": "A copy of the old file, to put back when the new one is not accepted.",
+							"when": "When there is an old file."
+						}
+					],
+					"manual": [
+						{
+							"note": "Put your own address in ignoreip if you can. An address that is banned cannot log in over SSH until the ban ends. Values here that you set in another file before are replaced, so copy them from there. A file that you make this way is yours, so an uninstall with the script leaves it.",
+							"runAs": "root",
+							"code": "file=/etc/fail2ban/jail.d/zz-sshd.local\nold=$(mktemp)\n[ ! -f \"$file\" ] || cp \"$file\" \"$old\"\n[ ! -f \"$file\" ] || grep -Eqs '^(#|//) (fus: |Written by )' \"$file\" ||\n\tcp -p \"$file\" \"$file.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\"\nmkdir -p /run/sshd\nports=$(sshd -T | awk 'tolower($1) == \"port\" { print $2 }' | sort -u | paste -sd, -)\ncat >\"$file\" <<EOF\n[sshd]\nenabled = true\nport = ${ports:-ssh}\nbackend = systemd\nignoreip = 127.0.0.1/8 ::1 100.64.0.0/10\nbantime = 1h\nfindtime = 10m\nmaxretry = 3\nbanaction = nftables-multiport\nEOF\nif fail2ban-client -t; then\n\techo 'The settings are right.'\nelif [ -s \"$old\" ]; then\n\tcp \"$old\" \"$file\"\n\techo 'Not accepted. The old settings are back.'\nelse\n\trm -f \"$file\"\n\techo 'Not accepted. The new file is deleted.'\nfi\nrm -f \"$old\""
+						}
+					]
+				},
+				{
+					"title": "Start Fail2Ban",
+					"what": "Starts it with the new settings, now and at each boot. Then it waits up to 15 seconds until Fail2Ban watches SSH, and stops with an error if it does not.",
+					"files": [
+						{
+							"path": "/etc/systemd/system/multi-user.target.wants/fail2ban.service",
+							"action": "create",
+							"what": "A link that starts Fail2Ban at boot. systemctl enable makes it, or the package did already."
+						},
+						{
+							"path": "/var/lib/fail2ban/fail2ban.sqlite3",
+							"action": "create",
+							"what": "The list of bans. Fail2Ban makes it and keeps it, so a ban also counts after a restart."
+						},
+						{
+							"path": "/var/log/fail2ban.log",
+							"action": "create",
+							"what": "The log of Fail2Ban, which it writes itself."
+						},
+						{
+							"path": "/run/fail2ban/",
+							"action": "create",
+							"what": "The files of the running program. They are gone when it stops."
+						}
+					],
+					"effects": [
+						{
+							"kind": "service",
+							"name": "fail2ban",
+							"action": "Turns it on at boot and restarts it.",
+							"why": "It reads its settings only at the start."
+						},
+						{
+							"kind": "firewall",
+							"name": "nftables table f2b-table",
+							"action": "Fail2Ban adds a rule here that blocks a banned address on the SSH port. It makes the table at the first ban."
+						}
+					],
+					"manual": [
+						{
+							"note": "The last command shows the watched logins. Right after the start it can fail once. Then run it again.",
+							"runAs": "root",
+							"code": "fail2ban-client -t && systemctl enable fail2ban && systemctl restart fail2ban\nsleep 3\nfail2ban-client status sshd"
+						},
+						{
+							"note": "To take a ban away again:",
+							"runAs": "root",
+							"code": "fail2ban-client set sshd unbanip '<address>'"
+						}
+					]
+				}
+			]
+		},
+		{
+			"id": "uninstall",
+			"title": "Uninstall",
+			"flags": [
+				"--uninstall"
+			],
+			"steps": [
+				{
+					"title": "Stop Fail2Ban",
+					"what": "Stops it now and at boot. All bans end, and wrong logins are not banned anymore.",
+					"when": "When the service is there.",
+					"files": [
+						{
+							"path": "/etc/systemd/system/multi-user.target.wants/fail2ban.service",
+							"action": "delete",
+							"what": "Removes the link that starts Fail2Ban at boot. systemctl disable does it."
+						}
+					],
+					"effects": [
+						{
+							"kind": "service",
+							"name": "fail2ban",
+							"action": "Stops it and turns it off at boot."
+						},
+						{
+							"kind": "firewall",
+							"name": "nftables table f2b-table",
+							"action": "Fail2Ban takes its bans out when it stops."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "systemctl disable --now fail2ban"
+						}
+					]
+				},
+				{
+					"title": "Remove the packages",
+					"what": "Removes Fail2Ban. If the program is still there after that, such as one you installed in another way, the script stops and says where it is. The tools nftables and python3-systemd stay, and so does EPEL. The list of old bans, the log and, on apt, the settings of the package stay too.",
+					"effects": [
+						{
+							"kind": "package",
+							"name": "fail2ban, fail2ban-server",
+							"action": "Removes those that are installed.",
+							"why": "On dnf, fail2ban only brings the others along."
+						}
+					],
+					"manual": [
+						{
+							"systems": [
+								"apt"
+							],
+							"runAs": "root",
+							"code": "apt-get remove -y fail2ban"
+						},
+						{
+							"note": "The extra setting keeps packages that came along with it, such as a firewall that you use now.",
+							"systems": [
+								"dnf"
+							],
+							"runAs": "root",
+							"code": "dnf --setopt=clean_requirements_on_remove=False remove -y fail2ban fail2ban-server"
+						},
+						{
+							"systems": [
+								"pacman"
+							],
+							"runAs": "root",
+							"code": "pacman -R --noconfirm fail2ban"
+						}
+					]
+				},
+				{
+					"title": "Delete the settings of this script",
+					"what": "Deletes only the file that this script made. Your own settings files, such as jail.local, stay.",
+					"files": [
+						{
+							"path": "/etc/fail2ban/jail.d/zz-sshd.local",
+							"action": "delete",
+							"what": "Deletes the SSH rules.",
+							"when": "Only when this script wrote the file. One of your own stays, and so does a copy that the set up saved."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "file=/etc/fail2ban/jail.d/zz-sshd.local\nif grep -Eqs '^# (fus: |Written by )' \"$file\"; then\n\trm -f \"$file\"\nelse\n\techo \"$file is missing or not from the script. If you made it by hand, delete it yourself.\"\nfi"
+						}
+					]
+				}
+			]
+		}
+	]
+}

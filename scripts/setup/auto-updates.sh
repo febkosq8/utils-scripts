@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.11.0'
+version='1.11.1'
 title='Automatic updates setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Turns on daily automatic updates at 03:00, server time. The system restarts 20 minutes after the update, only when an update needs it.'
@@ -208,19 +208,6 @@ settings_pacman() {
     debug "In force in '$arch_service': restart '$restart_now', time $(quoted "$time_now")."
 }
 
-# Usage: save_copy FILE. Saves a copy of a FILE that this script did not write, before it is replaced.
-save_copy() {
-    if [ ! -f "$1" ]; then
-        debug "There is no '$1' yet, so no copy is saved."
-    elif is_managed "$1"; then
-        debug "'$1' is from an earlier run of this script, so no copy of it is saved."
-    else
-        backup="$1.$(state_stamp).bak"
-        run cp -p "$1" "$backup"
-        warn "Old '$1' saved as '$backup'."
-    fi
-}
-
 # Usage: read_timer TIMER TIME. Sets $timer_lines to the OnCalendar and RandomizedDelaySec lines for TIMER, and $updates_when to words for
 # them. When a file in /etc sets the time of TIMER, that time and its delay stay. Else it is every day at TIME.
 read_timer() {
@@ -245,7 +232,7 @@ RandomizedDelaySec=${timer_delay:-15min}"
 # Usage: set_timer TIMER TIME.
 set_timer() {
     read_timer "$1" "$2"
-    save_copy "/etc/systemd/system/$1.d/override.conf"
+    save_own "/etc/systemd/system/$1.d/override.conf"
     run mkdir -p "/etc/systemd/system/$1.d"
     show_write "/etc/systemd/system/$1.d/override.conf"
     cat > "/etc/systemd/system/$1.d/override.conf" <<EOF
@@ -289,12 +276,12 @@ updates_apt() {
     debug "System ID: $(quoted "$os_id"). Updates next to the security ones come from: $origins"
     origins="Unattended-Upgrade::$origins;"
     [ "$security_only" -eq 0 ] || origins='// Only security updates, as this system had it that way.'
-    if [ -f /etc/apt/apt.conf.d/52auto-updates ]; then debug "The settings file of an earlier run is replaced."; else debug "There is no settings file of an earlier run."; fi
 
     # This file is read after the packaged settings, so those stay untouched.
     # Automatic-Reboot-Time goes to the shutdown command as it is, after the updates are in.
-    show_write /etc/apt/apt.conf.d/52auto-updates
-    cat > /etc/apt/apt.conf.d/52auto-updates <<EOF
+    work_dir=$(mktemp -d)
+    trap 'state_rc=$?; rm -rf "$work_dir"; state_end "$state_rc"' 0
+    cat > "$work_dir/settings" <<EOF
 $(fus_header 'automatic updates' //)
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
@@ -304,8 +291,15 @@ Unattended-Upgrade::Remove-Unused-Kernel-Packages "$unused_kernels";
 Unattended-Upgrade::Automatic-Reboot "$reboot";
 Unattended-Upgrade::Automatic-Reboot-Time "${reboot_when:-+20}";
 EOF
-    show_read apt-config dump
-    apt-config dump >/dev/null || fail "Apt did not accept /etc/apt/apt.conf.d/52auto-updates."
+    # Before it is in place, as apt does not work at all with a file that it refuses.
+    show_read apt-config -c "$work_dir/settings" dump
+    if ! apt-config -c "$work_dir/settings" dump >/dev/null; then
+        [ -f /etc/apt/apt.conf.d/52auto-updates ] ||
+            fail "Apt did not accept the new settings, so '/etc/apt/apt.conf.d/52auto-updates' was not made. Apt works as before."
+        fail "Apt did not accept the new settings, so '/etc/apt/apt.conf.d/52auto-updates' is as it was before this run."
+    fi
+    save_own /etc/apt/apt.conf.d/52auto-updates
+    run install -m 644 "$work_dir/settings" /etc/apt/apt.conf.d/52auto-updates
 
     set_timer apt-daily.timer 02:00
     set_timer apt-daily-upgrade.timer 03:00
@@ -318,7 +312,7 @@ EOF
 updates_dnf() {
     log "Installing dnf-automatic."
     # Fedora with dnf 5 installs dnf5-plugin-automatic for this name.
-    run dnf install -y dnf-automatic </dev/null
+    install_packages dnf-automatic
     timer=dnf-automatic.timer
     if systemctl cat dnf5-automatic.timer >/dev/null 2>&1; then
         timer=dnf5-automatic.timer
@@ -328,7 +322,7 @@ updates_dnf() {
     fi
     debug "Timer of dnf-automatic on this system: '$timer'. Restart when needed: $reboot."
 
-    save_copy "$dnf_file"
+    save_own "$dnf_file"
     show_write "$dnf_file"
     upgrade_type=default
     [ "$security_only" -eq 0 ] || upgrade_type=security
@@ -354,7 +348,7 @@ updates_pacman() {
     # In a service file, $$ stands for one $.
     [ "$reboot" = false ] || update="/bin/sh -c 'kernel=/usr/lib/modules/\$\$(uname -r)/kernel; had=0; [ ! -d \"\$\$kernel\" ] || had=1; $update || exit 1; [ \"\$\$had\" = 0 ] || [ -d \"\$\$kernel\" ] || shutdown -r $reboot_when'"
     read_timer auto-updates.timer 03:00
-    save_copy "$arch_service"
+    save_own "$arch_service"
     show_write "$arch_service"
     cat > "$arch_service" <<EOF
 $(fus_header 'automatic updates')
@@ -367,7 +361,7 @@ After=network-online.target
 Type=oneshot
 ExecStart=$update
 EOF
-    save_copy /etc/systemd/system/auto-updates.timer
+    save_own /etc/systemd/system/auto-updates.timer
     show_write /etc/systemd/system/auto-updates.timer
     cat > /etc/systemd/system/auto-updates.timer <<EOF
 $(fus_header 'time of automatic updates')

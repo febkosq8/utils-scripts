@@ -38,7 +38,7 @@ test_case "login-messages --uninstall: an own sshrc stays, and so does everythin
 echo mine > "$ssh_folder/sshrc"
 run_script own-file login-messages.sh --uninstall
 check own-file "the own sshrc stays" equals mine "$(cat "$ssh_folder/sshrc")"
-touch "$ssh_folder/sshd_config.d/10-login-messages.conf"
+echo '# fus: login messages' > "$ssh_folder/sshd_config.d/10-login-messages.conf"
 fake sshd 'exit 1'
 run_script refused login-messages.sh --uninstall
 check refused "exit code 1" has_exit_code 1
@@ -48,13 +48,14 @@ check refused "SSH is not reloaded" not called_like "try-reload-or-restart"
 #@ quiet-messages
 reset_system
 printf '%s\n' '# pam_motd.so shows the text' 'session optional pam_motd.so motd=x' '-session optional pam_motd.so' \
-    > "$etc_folder/pam.d/sshd"
+    '#session optional pam_motd.so noupdate' > "$etc_folder/pam.d/sshd"
 cp "$etc_folder/pam.d/sshd" "$test_folder/pam-before"
 test_case "quiet-messages --uninstall"
 run_script made quiet-messages.sh
 check made "the text is off" not file_has "$etc_folder/pam.d/sshd" "^-*session"
 run_script removed quiet-messages.sh --uninstall
 check removed "exit code 0" has_exit_code 0
+check removed "a warning about the line that you turned off" shows "WARN.*turned off by hand or by an earlier version"
 check removed "the file is as it was before" cmp "$test_folder/pam-before" "$etc_folder/pam.d/sshd"
 check removed "the news is on again" called "pro config set apt_news=true"
 

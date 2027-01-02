@@ -1,0 +1,282 @@
+{
+	"$schema": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
+	"schemaVersion": 1,
+	"script": "shell-profile",
+	"scriptVersion": "1.9.0",
+	"shared": true,
+	"runs": [
+		{
+			"id": "set-up",
+			"title": "Set up",
+			"steps": [
+				{
+					"title": "Check the machine",
+					"what": "Looks if it runs without sudo. If not, it stops and changes nothing.",
+					"why": "It changes the files of your own user."
+				},
+				{
+					"title": "Ask what to set up",
+					"what": "Asks if your own lines in the shell files stay, if you also want zsh, and if zsh must be your default shell. If you had our zsh settings and now say no to zsh, it asks if they must go.",
+					"when": "Only on a terminal, without --defaults, and for what no option gave. It asks about your own lines only the first time.",
+					"flags": ["--zsh", "--default-zsh", "--bash-clear-old-settings", "--zsh-clear-old-settings", "--defaults"],
+					"files": [
+						{
+							"path": "/tmp/<randomName>",
+							"action": "create",
+							"temporary": true,
+							"what": "A folder for downloads and for new texts before they are put in place. It is there for the whole run."
+						},
+						{
+							"path": "/tmp/<randomName>/line",
+							"action": "create",
+							"temporary": true,
+							"what": "A pipe for the keys that you press.",
+							"when": "Only when it asks."
+						}
+					]
+				},
+				{
+					"title": "Download the shell settings",
+					"what": "Gets the settings for Bash, and those for zsh when you want it.",
+					"files": [
+						{ "path": "/tmp/<randomName>/bashrc.bash", "action": "create", "temporary": true, "what": "The settings for Bash." },
+						{ "path": "/tmp/<randomName>/zshrc.zsh", "action": "create", "temporary": true, "what": "The settings for zsh.", "when": "Only with zsh." }
+					],
+					"effects": [
+						{ "kind": "download", "name": "https://github.com/febkosq8/utils-scripts/releases/latest/download/bashrc.bash", "action": "Downloads it." },
+						{ "kind": "download", "name": "https://github.com/febkosq8/utils-scripts/releases/latest/download/zshrc.zsh", "action": "Downloads it with zsh." }
+					]
+				},
+				{
+					"title": "Install zsh and its two plugins",
+					"what": "Installs zsh, a plugin that suggests commands as you type, and one that gives commands colors. It uses sudo. When the three do not install together, it tries each one alone.",
+					"when": "Only when you want zsh.",
+					"flags": ["--zsh", "--default-zsh", "--zsh-clear-old-settings"],
+					"effects": [
+						{ "kind": "package", "name": "zsh", "action": "Installs it." },
+						{ "kind": "package", "name": "zsh-autosuggestions", "action": "Installs it, when the system has it." },
+						{ "kind": "package", "name": "zsh-syntax-highlighting", "action": "Installs it, when the system has it." }
+					],
+					"manual": [
+						{
+							"systems": ["apt"],
+							"runAs": "root",
+							"code": "apt-get update\napt-get install -y zsh zsh-autosuggestions zsh-syntax-highlighting"
+						},
+						{
+							"note": "Some RHEL-like systems do not have the plugins. Each one is tried alone, and the next step gets what is missing.",
+							"systems": ["dnf"],
+							"runAs": "root",
+							"code": "dnf install -y zsh\nfor plugin in zsh-autosuggestions zsh-syntax-highlighting; do dnf install -y \"$plugin\"; done"
+						},
+						{
+							"systems": ["pacman"],
+							"runAs": "root",
+							"code": "pacman -S --needed zsh zsh-autosuggestions zsh-syntax-highlighting"
+						}
+					]
+				},
+				{
+					"title": "Get a missing plugin from GitHub",
+					"what": "Downloads one fixed version of the plugin from its makers, and uses it only when its full commit number is right. Without it, zsh still works. When a later run finds a package for the plugin, the copy from GitHub is removed.",
+					"when": "Only with zsh, and only for a plugin that the system has no package for. It needs git.",
+					"flags": ["--zsh", "--default-zsh", "--zsh-clear-old-settings"],
+					"files": [
+						{ "path": "/tmp/<randomName>/<pluginName>", "action": "create", "temporary": true, "what": "The download, before it is checked." },
+						{ "path": "~/.local/share/febkosq8-utils-scripts/zsh-plugins", "action": "create", "what": "The folder for the plugins.", "when": "When it is missing." },
+						{ "path": "~/.local/share/febkosq8-utils-scripts/zsh-plugins/<pluginName>.new", "action": "create", "temporary": true, "what": "The new plugin while it is copied. It then takes the place of the old one." },
+						{ "path": "~/.local/share/febkosq8-utils-scripts/zsh-plugins/<pluginName>", "action": "create", "what": "The plugin. An older version in this folder is replaced." },
+						{ "path": "~/.local/share/febkosq8-utils-scripts/zsh-plugins/<pluginName>/commit", "action": "create", "what": "The commit number, so the next run knows which version is there." },
+						{ "path": "~/.local/share/febkosq8-utils-scripts/zsh-plugins/<pluginName>", "action": "delete", "what": "The copy from GitHub.", "when": "When a package has the plugin now." }
+					],
+					"effects": [
+						{ "kind": "download", "name": "https://github.com/zsh-users/zsh-autosuggestions", "action": "Downloads version v0.7.1, when there is no package." },
+						{ "kind": "download", "name": "https://github.com/zsh-users/zsh-syntax-highlighting", "action": "Downloads version 0.8.0, when there is no package." }
+					],
+					"manual": [
+						{
+							"note": "For a plugin that your system has no package for. Git gets exactly this commit or nothing.",
+							"runAs": "user",
+							"code": "get_plugin() {\n  new=$(mktemp -d) folder=$HOME/.local/share/febkosq8-utils-scripts/zsh-plugins\n  git init -q \"$new\" && git -C \"$new\" fetch -q --depth 1 \"https://github.com/zsh-users/$1\" \"$2\" && git -C \"$new\" checkout -q FETCH_HEAD\n  if [ \"$(git -C \"$new\" rev-parse HEAD)\" = \"$2\" ]; then\n    rm -rf \"$new/.git\" \"$folder/$1\"\n    mkdir -p \"$folder\"\n    cp -R \"$new\" \"$folder/$1\" && echo \"$2\" >\"$folder/$1/commit\"\n    chmod -R u=rwX,go=rX \"$folder/$1\"\n  fi\n  rm -rf \"$new\"\n}\nget_plugin zsh-autosuggestions e52ee8ca55bcc56a17c828767a3f98f22a68d4eb\nget_plugin zsh-syntax-highlighting db085e4661f6aafd24e5acb5b2e17e4dd5dddf3e"
+						}
+					]
+				},
+				{
+					"title": "Clear your own old lines",
+					"what": "Takes your own lines out of the shell file. What stays is the file that the system gives a new user, and our blocks. Your old lines are still in the saved copy.",
+					"when": "Only when you said that your lines must go, or with one of the two options. Without questions they stay.",
+					"flags": ["--bash-clear-old-settings", "--zsh-clear-old-settings"],
+					"files": [
+						{
+							"path": "~/.bashrc",
+							"action": "modify",
+							"backup": "~/.bashrc.<utcTime>.bak",
+							"what": "Takes your own lines out.",
+							"when": "With --bash-clear-old-settings, or after a no to keeping them."
+						},
+						{
+							"path": "~/.zshrc",
+							"action": "modify",
+							"backup": "~/.zshrc.<utcTime>.bak",
+							"what": "Takes your own lines out.",
+							"when": "With --zsh-clear-old-settings, or after a no to keeping them."
+						},
+						{ "path": "/tmp/<randomName>/default", "action": "create", "temporary": true, "what": "The file for a new user, to compare your lines with." },
+						{ "path": "/tmp/<randomName>/marked", "action": "create", "temporary": true, "what": "Your file, to check that the lines around our block match up." },
+						{ "path": "/tmp/<randomName>/new", "action": "create", "temporary": true, "what": "The new text, before it is put in place." }
+					],
+					"manual": [
+						{
+							"note": "This clears your own settings in ~/.bashrc, and keeps a copy. For zsh, use .zshrc in the first line.",
+							"runAs": "user",
+							"code": "name=.bashrc\nold=\"$HOME/$name.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\"\nif cp -p \"$HOME/$name\" \"$old\"; then\n  {\n    cat \"/etc/skel/$name\" 2>/dev/null\n    sed -n '/^# fus: .* settings - start$/,/^# fus: .* settings - end$/p' \"$old\"\n  } >\"$HOME/$name\"\nfi"
+						}
+					]
+				},
+				{
+					"title": "Put the settings in the shell files",
+					"what": "Adds our settings as a block with a start and an end line. A block that is there is replaced in the same place, and the rest of the file stays. The settings: longer history, Vim as the editor, English UTF-8 text, GPG passwords in the terminal, and short commands such as aup, which updates all packages. Bash then saves each command at once, so all open terminals share the history.",
+					"why": "The two lines show what is ours, so a later run changes only that part.",
+					"files": [
+						{
+							"path": "~/.bashrc",
+							"action": "modify",
+							"backup": "~/.bashrc.<utcTime>.bak",
+							"what": "Adds or replaces our block. It makes the file when it is missing. A copy is saved only when a block that is there changes, and once per run.",
+							"when": "On each run."
+						},
+						{
+							"path": "~/.zshrc",
+							"action": "modify",
+							"backup": "~/.zshrc.<utcTime>.bak",
+							"what": "The same for zsh, with a prompt that shows the git branch.",
+							"when": "Only with zsh."
+						},
+						{ "path": "/tmp/<randomName>/stamped", "action": "create", "temporary": true, "what": "Our settings with the version and the time of this run." },
+						{ "path": "/tmp/<randomName>/marked", "action": "create", "temporary": true, "what": "Your file, to check that the lines around our block match up." },
+						{ "path": "/tmp/<randomName>/new", "action": "create", "temporary": true, "what": "The new text, before it is put in place." },
+						{
+							"path": "~/.bash_history",
+							"action": "modify",
+							"what": "Bash saves your commands here. With our settings it does so after each command, and keeps up to 10000.",
+							"when": "Later, each time you use Bash."
+						},
+						{
+							"path": "~/.zsh_history",
+							"action": "create",
+							"what": "zsh saves your commands here, up to 10000.",
+							"when": "Later, when you use zsh."
+						},
+						{
+							"path": "~/.zcompdump",
+							"action": "create",
+							"what": "zsh keeps its list of completions here.",
+							"when": "Later, when you use zsh. The name can have more behind it."
+						}
+					],
+					"manual": [
+						{
+							"note": "For zsh, use name=.zshrc and source=zshrc.zsh in the first line. It stops when the lines around the block do not match up. If you have a block of an old version with <--Febkosq8 in it, remove that one yourself first.",
+							"runAs": "user",
+							"code": "name=.bashrc source=bashrc.bash\nfile=$HOME/$name dir=$(mktemp -d)\ncurl -fsSL \"https://github.com/febkosq8/utils-scripts/releases/latest/download/$source\" -o \"$dir/block\"\ntouch \"$file\"\nif [ \"$(tail -n 1 \"$dir/block\")\" = \"# fus: $name settings - end\" ] &&\n  awk -v block=\"$dir/block\" -v mark=\"# fus: $name settings - \" '\n    function add() { while ((getline line <block) > 0) print line; added = 1 }\n    $0 == mark \"start\" { if (inside) bad = 1; inside = 1; if (!added) add() }\n    !inside { print; last = $0 }\n    $0 == mark \"end\" { if (!inside) bad = 1; inside = 0 }\n    END { if (!added) { if (last != \"\") print \"\"; add() }; exit bad || inside }' \"$file\" >\"$dir/new\"; then\n  cp -p \"$file\" \"$file.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\" && cat \"$dir/new\" >\"$file\"\nelse\n  echo \"Nothing was changed in '$file'.\"\nfi\nrm -rf \"$dir\""
+						}
+					]
+				},
+				{
+					"title": "Keep nvm and pnpm working",
+					"what": "Adds the block of the Node.js script, which loads nvm and pnpm.",
+					"when": "Only when our old block or the lines that you cleared loaded them, or when .bashrc has that block and .zshrc does not.",
+					"files": [
+						{ "path": "~/.bashrc", "action": "modify", "what": "Adds the block at the end." },
+						{ "path": "~/.zshrc", "action": "modify", "what": "Adds the block at the end.", "when": "Only with zsh." },
+						{ "path": "/tmp/<randomName>/node-block", "action": "create", "temporary": true, "what": "The block, before it is put in place." }
+					],
+					"manual": [
+						{
+							"note": "For zsh, use .zshrc in the first line. Nothing changes when the block is there already.",
+							"runAs": "user",
+							"code": "file=$HOME/.bashrc\ngrep -qxF '# fus: node settings - start' \"$file\" || cat >>\"$file\" <<'EOF'\n\n# fus: node settings - start\nexport NVM_DIR=\"$HOME/.nvm\"\n[ -s \"$NVM_DIR/nvm.sh\" ] && . \"$NVM_DIR/nvm.sh\"\n[ -s \"$NVM_DIR/bash_completion\" ] && . \"$NVM_DIR/bash_completion\"\nexport PNPM_HOME=\"$HOME/.local/share/pnpm\"\ncase \":$PATH:\" in\n  *\":$PNPM_HOME/bin:\"*) ;;\n  *) export PATH=\"$PNPM_HOME/bin:$PATH\" ;;\nesac\n# fus: node settings - end\nEOF"
+						}
+					]
+				},
+				{
+					"title": "Take the zsh settings out",
+					"what": "Removes our block from .zshrc and the plugins from GitHub. zsh itself stays. When zsh is your default shell, new logins start without our settings.",
+					"when": "Only when you said no to zsh and then yes to removing its settings.",
+					"files": [
+						{ "path": "~/.zshrc", "action": "modify", "backup": "~/.zshrc.<utcTime>.bak", "what": "Takes our block out. The rest stays." },
+						{ "path": "~/.local/share/febkosq8-utils-scripts/zsh-plugins", "action": "delete", "what": "The plugins from GitHub.", "when": "When the folder is there." },
+						{ "path": "/tmp/<randomName>/marked", "action": "create", "temporary": true, "what": "Your file, to check that the lines around our block match up." },
+						{ "path": "/tmp/<randomName>/new", "action": "create", "temporary": true, "what": "The new text, before it is put in place." }
+					],
+					"manual": [
+						{
+							"note": "It changes nothing when the end line of the block is missing.",
+							"runAs": "user",
+							"code": "file=$HOME/.zshrc new=$(mktemp)\nif grep -qsxF '# fus: .zshrc settings - start' \"$file\" &&\n  awk -v mark='# fus: .zshrc settings - ' '\n    $0 == mark \"start\" { if (inside) bad = 1; inside = 1 }\n    !inside { print }\n    $0 == mark \"end\" { if (!inside) bad = 1; inside = 0 }\n    END { exit bad || inside }' \"$file\" >\"$new\"; then\n  cp -p \"$file\" \"$file.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\" && cat \"$new\" >\"$file\"\nfi\nrm -f \"$new\"\nrm -rf ~/.local/share/febkosq8-utils-scripts/zsh-plugins"
+						}
+					]
+				},
+				{
+					"title": "Make zsh your default shell",
+					"what": "A new login then starts zsh by itself. It uses sudo.",
+					"when": "Only when you said yes to it, or with the option.",
+					"flags": ["--default-zsh"],
+					"files": [
+						{ "path": "/etc/passwd", "action": "modify", "backup": "/etc/passwd-", "what": "Changes the shell in the line of your user. The system keeps the version before it as the copy." }
+					],
+					"effects": [
+						{ "kind": "user", "name": "<userName>", "action": "Gets zsh as the login shell." }
+					],
+					"manual": [
+						{
+							"note": "It changes the shell only when zsh is really there. With a shell that is not there, you could not log in anymore.",
+							"runAs": "user",
+							"code": "zsh_path=$(command -v zsh) && sudo usermod -s \"$zsh_path\" \"$(id -un)\""
+						}
+					]
+				}
+			]
+		},
+		{
+			"id": "uninstall",
+			"title": "Uninstall",
+			"flags": ["--uninstall"],
+			"steps": [
+				{
+					"title": "Take our settings out of the shell files",
+					"what": "Removes our block from both files. Your own lines stay, and so does the block of the Node.js script. zsh and your default shell stay too. The script does not put back lines that you once cleared. They are in the saved copy.",
+					"when": "Only in a file that has our block.",
+					"files": [
+						{ "path": "~/.bashrc", "action": "modify", "backup": "~/.bashrc.<utcTime>.bak", "what": "Takes our block out. The rest stays." },
+						{ "path": "~/.zshrc", "action": "modify", "backup": "~/.zshrc.<utcTime>.bak", "what": "Takes our block out. The rest stays." },
+						{ "path": "/tmp/<randomName>", "action": "create", "temporary": true, "what": "A folder for the new texts." },
+						{ "path": "/tmp/<randomName>/marked", "action": "create", "temporary": true, "what": "Your file, to check that the lines around our block match up." },
+						{ "path": "/tmp/<randomName>/new", "action": "create", "temporary": true, "what": "The new text, before it is put in place." }
+					],
+					"manual": [
+						{
+							"note": "It changes nothing in a file where the end line of the block is missing.",
+							"runAs": "user",
+							"code": "for name in .bashrc .zshrc; do\n  file=$HOME/$name new=$(mktemp)\n  if grep -qsxF \"# fus: $name settings - start\" \"$file\" &&\n    awk -v mark=\"# fus: $name settings - \" '\n      $0 == mark \"start\" { if (inside) bad = 1; inside = 1 }\n      !inside { print }\n      $0 == mark \"end\" { if (!inside) bad = 1; inside = 0 }\n      END { exit bad || inside }' \"$file\" >\"$new\"; then\n    cp -p \"$file\" \"$file.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\" && cat \"$new\" >\"$file\"\n  fi\n  rm -f \"$new\"\ndone"
+						}
+					]
+				},
+				{
+					"title": "Remove the zsh plugins from GitHub",
+					"what": "Deletes the plugins that the script downloaded. Plugins from a package stay.",
+					"when": "Only when the folder is there.",
+					"files": [
+						{ "path": "~/.local/share/febkosq8-utils-scripts/zsh-plugins", "action": "delete", "what": "The whole folder." }
+					],
+					"manual": [
+						{
+							"runAs": "user",
+							"code": "rm -rf ~/.local/share/febkosq8-utils-scripts/zsh-plugins"
+						}
+					]
+				}
+			]
+		}
+	]
+}

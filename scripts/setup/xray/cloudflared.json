@@ -1,0 +1,233 @@
+{
+	"$schema": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
+	"schemaVersion": 1,
+	"script": "cloudflared",
+	"scriptVersion": "1.6.1",
+	"shared": true,
+	"runs": [
+		{
+			"id": "set-up",
+			"title": "Set up",
+			"steps": [
+				{
+					"title": "Check the machine",
+					"what": "Looks if it runs as root and if the system has apt, dnf or pacman. If not, it stops and changes nothing."
+				},
+				{
+					"title": "Add the package source of Cloudflare",
+					"what": "Tells the system where to get cloudflared, so it updates together with your other packages.",
+					"why": "These systems do not have the package themselves. Arch does.",
+					"systems": ["apt", "dnf"],
+					"files": [
+						{
+							"path": "/tmp/<randomName>/key",
+							"action": "create",
+							"temporary": true,
+							"what": "The download of the key.",
+							"when": "On apt systems."
+						},
+						{
+							"path": "/usr/share/keyrings/cloudflare-main.gpg",
+							"action": "create",
+							"what": "The key that signs the packages of Cloudflare.",
+							"when": "On apt systems."
+						},
+						{
+							"path": "/etc/apt/sources.list.d/cloudflared.list",
+							"action": "create",
+							"backup": "/etc/apt/sources.list.d/cloudflared.list.<utcTime>.bak",
+							"what": "The package source. The whole file is written again. A copy is saved first, only of a file that is not from these scripts.",
+							"when": "On apt systems."
+						},
+						{
+							"path": "/tmp/<randomName>/repo",
+							"action": "create",
+							"temporary": true,
+							"what": "The download of the package source.",
+							"when": "On dnf systems."
+						},
+						{
+							"path": "/tmp/<randomName>/marked",
+							"action": "create",
+							"temporary": true,
+							"what": "The same text with our lines above it.",
+							"when": "On dnf systems."
+						},
+						{
+							"path": "/etc/yum.repos.d/cloudflared.repo",
+							"action": "create",
+							"backup": "/etc/yum.repos.d/cloudflared.repo.<utcTime>.bak",
+							"what": "The package source. The whole file is written again. A copy is saved first, only of a file that is not from these scripts.",
+							"when": "On dnf systems."
+						}
+					],
+					"effects": [
+						{ "kind": "download", "name": "https://pkg.cloudflare.com/cloudflare-main.gpg", "action": "Downloads the key on apt systems." },
+						{ "kind": "download", "name": "https://pkg.cloudflare.com/cloudflared.repo", "action": "Downloads the package source on dnf systems." }
+					],
+					"manual": [
+						{
+							"systems": ["apt"],
+							"runAs": "root",
+							"code": "key=$(mktemp)\nif curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg -o \"$key\"; then\n  install -D -m 644 \"$key\" /usr/share/keyrings/cloudflare-main.gpg\n  file=/etc/apt/sources.list.d/cloudflared.list\n  [ ! -f \"$file\" ] || grep -Eqs '^(#|//) (fus: |Written by )' \"$file\" ||\n    cp -p \"$file\" \"$file.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\"\n  echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' >\"$file\"\nfi\nrm -f \"$key\""
+						},
+						{
+							"systems": ["dnf"],
+							"runAs": "root",
+							"code": "repo=$(mktemp)\nfile=/etc/yum.repos.d/cloudflared.repo\nif curl -fsSL https://pkg.cloudflare.com/cloudflared.repo -o \"$repo\"; then\n  [ ! -f \"$file\" ] || grep -Eqs '^(#|//) (fus: |Written by )' \"$file\" ||\n    cp -p \"$file\" \"$file.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\"\n  install -m 644 \"$repo\" \"$file\"\nfi\nrm -f \"$repo\""
+						}
+					]
+				},
+				{
+					"title": "Install cloudflared",
+					"what": "Installs the program, or updates it. It makes no tunnel and starts nothing. To sign in yourself after that, run cloudflared tunnel login.",
+					"files": [
+						{
+							"path": "/usr/local/bin/cloudflared",
+							"action": "create",
+							"what": "A link to /usr/bin/cloudflared. The package makes it.",
+							"when": "On apt and dnf systems."
+						},
+						{
+							"path": "/usr/local/etc/cloudflared/.installedFromPackageManager",
+							"action": "create",
+							"what": "An empty file, in a folder of its own. The package makes it, so cloudflared leaves its updates to the system.",
+							"when": "On apt and dnf systems."
+						}
+					],
+					"effects": [
+						{ "kind": "package", "name": "cloudflared", "action": "Installs it." }
+					],
+					"manual": [
+						{
+							"systems": ["apt"],
+							"runAs": "root",
+							"code": "apt-get update\napt-get install -y cloudflared"
+						},
+						{
+							"systems": ["dnf"],
+							"runAs": "root",
+							"code": "dnf install -y cloudflared"
+						},
+						{
+							"systems": ["pacman"],
+							"runAs": "root",
+							"code": "pacman -S --needed cloudflared"
+						}
+					]
+				}
+			]
+		},
+		{
+			"id": "uninstall",
+			"title": "Uninstall",
+			"flags": ["--uninstall"],
+			"steps": [
+				{
+					"title": "Ask if the data stays",
+					"what": "Asks if the sign-in and the tunnel settings must stay. Yes is the default, also when the script cannot ask.",
+					"when": "Only when one of the folders with them is there, and not with --delete-data.",
+					"flags": ["--delete-data", "--defaults"],
+					"files": [
+						{
+							"path": "/tmp/<randomName>/line",
+							"action": "create",
+							"temporary": true,
+							"what": "A pipe for the keys that you press.",
+							"when": "Only when it asks."
+						}
+					]
+				},
+				{
+					"title": "Remove the tunnel service",
+					"what": "Stops the tunnels of this machine and removes their service. If you are connected through a tunnel, your connection ends. A tunnel with a token needs that token again later.",
+					"when": "Only when you made the service yourself with cloudflared service install. The set up never makes one.",
+					"files": [
+						{ "path": "/etc/systemd/system/cloudflared.service", "action": "delete", "what": "The service. It can have the token of the tunnel in it." },
+						{ "path": "/etc/systemd/system/cloudflared-update.service", "action": "delete", "what": "The service that updates cloudflared.", "when": "When it is there." },
+						{ "path": "/etc/systemd/system/cloudflared-update.timer", "action": "delete", "what": "The timer for that update.", "when": "When it is there." },
+						{ "path": "/etc/systemd/system/multi-user.target.wants/cloudflared.service", "action": "delete", "what": "The link that starts the tunnel at boot." },
+						{ "path": "/etc/systemd/system/timers.target.wants/cloudflared-update.timer", "action": "delete", "what": "The link that starts the timer at boot.", "when": "When it is there." }
+					],
+					"effects": [
+						{ "kind": "service", "name": "cloudflared", "action": "Stops it and removes it. If cloudflared cannot do that itself, the service is only stopped and turned off at boot." }
+					],
+					"manual": [
+						{
+							"note": "The tunnels of this machine stop.",
+							"runAs": "root",
+							"code": "if systemctl cat cloudflared.service >/dev/null 2>&1; then\n  cloudflared service uninstall || systemctl disable --now cloudflared.service\nfi"
+						}
+					]
+				},
+				{
+					"title": "Remove the package",
+					"what": "Removes cloudflared. Then it looks if the command is really gone, and stops if it is not.",
+					"files": [
+						{ "path": "/usr/local/bin/cloudflared", "action": "delete", "what": "The link of the package. The package removes it itself.", "when": "On apt and dnf systems." },
+						{ "path": "/usr/local/etc/cloudflared/.installedFromPackageManager", "action": "delete", "what": "The mark of the package. The package removes it itself.", "when": "On apt and dnf systems." }
+					],
+					"effects": [
+						{ "kind": "package", "name": "cloudflared", "action": "Removes it." }
+					],
+					"manual": [
+						{
+							"systems": ["apt"],
+							"runAs": "root",
+							"code": "apt-get remove -y cloudflared"
+						},
+						{
+							"systems": ["dnf"],
+							"runAs": "root",
+							"code": "dnf --setopt=clean_requirements_on_remove=False remove -y cloudflared"
+						},
+						{
+							"systems": ["pacman"],
+							"runAs": "root",
+							"code": "pacman -R --noconfirm cloudflared"
+						}
+					]
+				},
+				{
+					"title": "Remove the package source",
+					"what": "Removes the files that told the system where to get cloudflared.",
+					"files": [
+						{ "path": "/etc/apt/sources.list.d/cloudflared.list", "action": "delete", "backup": "/etc/apt/sources.list.d/cloudflared.list.<utcTime>.bak", "what": "The package source for apt. A copy is saved first, only of a file that is not from these scripts.", "when": "When it is there." },
+						{ "path": "/usr/share/keyrings/cloudflare-main.gpg", "action": "delete", "what": "The key for apt.", "when": "When it is there." },
+						{ "path": "/etc/yum.repos.d/cloudflared.repo", "action": "delete", "backup": "/etc/yum.repos.d/cloudflared.repo.<utcTime>.bak", "what": "The package source for dnf. A copy is saved first, only of a file that is not from these scripts.", "when": "When it is there." }
+					],
+					"manual": [
+						{
+							"systems": ["apt", "dnf"],
+							"runAs": "root",
+							"code": "for file in /etc/apt/sources.list.d/cloudflared.list /etc/yum.repos.d/cloudflared.repo; do\n  [ ! -f \"$file\" ] || grep -Eqs '^(#|//) (fus: |Written by )' \"$file\" ||\n    cp -p \"$file\" \"$file.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\"\n  rm -f \"$file\"\ndone\nrm -f /usr/share/keyrings/cloudflare-main.gpg"
+						}
+					]
+				},
+				{
+					"title": "Delete the sign-in and the tunnel settings",
+					"what": "Deletes them for good. A folder that is a link or has something mounted in it stays.",
+					"when": "Only with --delete-data, or when you said that they must not stay.",
+					"flags": ["--delete-data"],
+					"files": [
+						{ "path": "/etc/cloudflared", "action": "delete", "what": "The settings of the tunnel service." },
+						{ "path": "/root/.cloudflared", "action": "delete", "what": "The sign-in and the tunnels of root." },
+						{ "path": "/home/<userName>/.cloudflared", "action": "delete", "what": "The same of the user who called sudo. It is deleted as that user, not as root.", "when": "Only when the script was started with sudo." }
+					],
+					"manual": [
+						{
+							"note": "This deletes the sign-in and the keys of your tunnels for good. There is no way back.",
+							"runAs": "root",
+							"code": "for folder in /etc/cloudflared /root/.cloudflared; do\n  if [ -L \"$folder\" ] || grep -qsF -e \" $folder \" -e \" $folder/\" /proc/self/mounts; then\n    echo \"'$folder' is a link or has something mounted in it. It stays.\"\n  else\n    rm -rf \"$folder\"\n  fi\ndone"
+						},
+						{
+							"note": "The same for your own user. This is for good too.",
+							"runAs": "user",
+							"code": "folder=$HOME/.cloudflared\nif [ -L \"$folder\" ] || grep -qsF -e \" $folder \" -e \" $folder/\" /proc/self/mounts; then\n  echo \"'$folder' is a link or has something mounted in it. It stays.\"\nelse\n  rm -rf \"$folder\"\nfi"
+						}
+					]
+				}
+			]
+		}
+	]
+}

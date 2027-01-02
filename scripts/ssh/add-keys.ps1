@@ -6,7 +6,7 @@ param()
 
 $ErrorActionPreference = 'Stop'
 
-$scriptVersion = '1.0.0'
+$scriptVersion = '1.0.1'
 $keysUrl = 'https://github.com/febkosq8/utils-scripts/releases/latest/download/ssh-keys.pub'
 $sshDirectory = Join-Path $HOME '.ssh'
 $authorizedKeysPath = Join-Path $sshDirectory 'authorized_keys'
@@ -54,6 +54,13 @@ function New-TextSet {
 }
 
 try {
+    # The new file would take the place of the link, and the file that it leads to would not get the keys. So the user decides.
+    # Get-Item also finds a link that leads nowhere, and Test-Path does not.
+    $keysItem = Get-Item -LiteralPath $authorizedKeysPath -Force -ErrorAction SilentlyContinue
+    if ($keysItem -and $keysItem.LinkType -in 'SymbolicLink', 'Junction') {
+        throw "'$authorizedKeysPath' is a link to '$($keysItem.Target)'. Nothing is changed. Replace the link with a normal file, and run this again."
+    }
+
     Write-Host 'Downloading Febkosq8 public SSH keys.'
     Invoke-WebRequest -UseBasicParsing -Uri $keysUrl -OutFile $downloadPath
 

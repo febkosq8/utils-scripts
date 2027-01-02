@@ -110,6 +110,26 @@ check closed-port "exit code 1" has_exit_code 1
 check closed-port "the settings file is as it was before" cmp "$ssh_settings" "$test_folder/old-settings"
 check closed-port "the output says the old settings are back" shows "old settings are back"
 
+rm "$test_folder/flag.ssh-port-closed"
+# Another program has the port on IPv4. With flag.late it takes it only after the new settings are written, so the first look misses it.
+fake ss '
+    [ ! -f "$TEST_FOLDER/flag.late" ] || grep -q 3333 "$TEST_FOLDER/root/etc/ssh/sshd_config.d/00-harden-ssh.conf" || exit 0
+    echo "LISTEN 0 128 0.0.0.0:3333 0.0.0.0:* users:((\"nginx\",pid=5,fd=3))"
+    [ ! -f "$TEST_FOLDER/flag.late" ] || echo "LISTEN 0 128 [::]:3333 [::]:* users:((\"sshd\",pid=77,fd=3))"'
+test_case "a port that another program has on IPv4 only"
+run_script taken-port harden-ssh.sh --ssh-port 3333 --user me
+check taken-port "exit code 1" has_exit_code 1
+check taken-port "the error names the program and its address" \
+    shows "ERROR.*port '3333' already: 'nginx', on '0\.0\.0\.0'\. Nothing was changed"
+check taken-port "SSH does not restart" not called_like restart
+touch "$test_folder/flag.late"
+run_script taken-late harden-ssh.sh --ssh-port 3333 --user me
+check taken-late "taken right before the restart: exit code 1" has_exit_code 1
+check taken-late "taken right before the restart: the old settings are back" shows "ERROR.*on '0\.0\.0\.0'\. The old settings are back"
+check none "the settings file is as it was before" cmp "$ssh_settings" "$test_folder/old-settings"
+rm "$test_folder/bin/ss" "$test_folder/bin/ss.fake" "$test_folder/flag.late"
+touch "$test_folder/flag.ssh-port-closed"
+
 # The fake sleep is only called while the script waits for the port.
 for signal in HUP TERM QUIT; do
     test_case "stopped with $signal while SSH is away: old settings come back"
@@ -145,6 +165,22 @@ check socket-and-selinux "the SSH socket restarts" called_like "restart ssh.sock
 test_case "SELinux port added"
 check socket-and-selinux "SELinux allows SSH on TCP port 2222" called "semanage port -a -t ssh_port_t -p tcp 2222"
 
+test_case "SELinux port taken out again with the old settings"
+fake semanage '
+    echo "semanage $*" >> "$TEST_FOLDER/calls"
+    case $2 in
+        -l) echo "ssh_port_t   tcp   $(cat "$TEST_FOLDER/selinux-ports")" ;;
+        -a) echo "$7, 2222, 22" > "$TEST_FOLDER/selinux-ports" ;;
+    esac'
+echo '2222, 22' > "$test_folder/selinux-ports"
+touch "$test_folder/flag.ssh-port-closed"
+run_script selinux-undo harden-ssh.sh --ssh-port 3333 --user me
+check selinux-undo "exit code 1" has_exit_code 1
+check selinux-undo "the port of this run goes" called "semanage port -d -t ssh_port_t -p tcp 3333"
+echo '3333, 2222, 22' > "$test_folder/selinux-ports"
+run_script selinux-own-port harden-ssh.sh --ssh-port 3333 --user me
+check selinux-own-port "a port that was there before stays" not called_like "semanage port -d"
+
 #@ harden-ssh
 # As on Debian: the socket listens on port 22, whatever the SSH settings say. At first it is on, and the service is not.
 reset_system
@@ -154,6 +190,7 @@ fake systemctl '
     echo "systemctl $*" >> "$TEST_FOLDER/calls"
     case "$*" in
         "show -p Listen ssh.socket") echo "Listen=[::]:22 (Stream)" ;;
+        "show -p MainPID ssh.service") echo MainPID=77 ;;
         "is-enabled --quiet ssh.socket"|"is-active --quiet ssh.socket") [ -f "$TEST_FOLDER/flag.ssh-socket" ] ;;
         "is-enabled --quiet ssh.service") [ -f "$TEST_FOLDER/flag.ssh-service" ] ;;
         "enable --quiet ssh.socket") touch "$TEST_FOLDER/flag.ssh-socket" ;;
@@ -162,7 +199,7 @@ fake systemctl '
         "disable --quiet ssh.service") rm "$TEST_FOLDER/flag.ssh-service" ;;
     esac'
 # Nothing opens the new port while the socket is on.
-fake ss '[ -f "$TEST_FOLDER/flag.ssh-socket" ] || [ -f "$TEST_FOLDER/flag.ssh-port-closed" ] || echo LISTEN'
+fake ss '[ -f "$TEST_FOLDER/flag.ssh-socket" ] || . "$STORE/bin/ss.fake"'
 touch "$socket_flag"
 
 # Usage: check_socket_back RUN.
@@ -760,12 +797,12 @@ test_case "--state-dir puts the file there"
 run_script own-folder firewall.sh --state-dir "$own_state_folder"
 check own-folder "exit code 0" has_exit_code 0
 check own-folder "the start shows the path of the file" \
-    grep -Eq "^State file : $own_state_folder/firewall-$file_name_pattern$" "$runs/own-folder/output"
+    grep -Eq "^State file : $own_state_folder/$file_name_pattern-firewall\.log$" "$runs/own-folder/output"
 check own-folder "that file is there" test -f "$runs/own-folder/state_file"
 check own-folder "nothing else is in the folder" equals 1 "$(ls -A "$own_state_folder" | grep -c .)"
 check own-folder "the folder has mode 0700" equals 0700 "$(file_mode "$own_state_folder")"
 check own-folder "the default folder is not made" not test -e "$state_folder"
-check own-folder "the end shows the path too" shows "State file: $own_state_folder/firewall-"
+check own-folder "the end shows the path too" shows "State file: $own_state_folder/.*-firewall\.log"
 
 test_case "--no-state-file leaves nothing"
 run_script no-file firewall.sh --no-state-file
@@ -817,19 +854,33 @@ check open-folder "the file has mode 0600" equals 0600 "$(file_mode "$(newest_st
 reset_system
 test_case "state: 11th file leaves the 10 newest by time"
 mkdir -p "$state_folder"
-for day in 01 02 03 04 05 06 07 08 09 10; do
-    old_state_file="$state_folder/firewall-$day-Jan-2020_00-00-00_UTC.log"
-    : > "$old_state_file"
-    touch -t "202001${day}0000" "$old_state_file"
+# Half of the names have the form of older versions, with the script first. They count for the same 10.
+for day in 01 02 03 04 05; do
+    : > "$state_folder/firewall-$day-Jan-2020_00-00-00_UTC.log"
+    touch -t "202001${day}0000" "$state_folder/firewall-$day-Jan-2020_00-00-00_UTC.log"
+done
+for day in 06 07 08 09 10; do
+    : > "$state_folder/$day-Jan-2020_00-00-00_UTC-firewall.log"
+    touch -t "202001${day}0000" "$state_folder/$day-Jan-2020_00-00-00_UTC-firewall.log"
 done
 # The oldest by its name, and one of the newest by its time.
 touch -t 202001200000 "$state_folder/firewall-01-Jan-2020_00-00-00_UTC.log"
+# Older than all of them, but not of this script.
+other_files="firewall-answers.txt my-firewall-01-Jan-2019_00-00-00_UTC.log 01-Jan-2019_00-00-00_UTC-my-firewall.log
+01-Jan-2019_00-00-00_UTC-firewall-more.log"
+for file_name in $other_files; do
+    : > "$state_folder/$file_name"
+    touch -t 201901010000 "$state_folder/$file_name"
+done
 run_function eleventh firewall.sh 'load_lines= shared_files='$'\n''state_start'
 check eleventh "exit code 0" has_exit_code 0
-check eleventh "10 state files are left" equals 10 "$(count_state_files "$state_folder" firewall)"
+check eleventh "6 files with the new name are left" equals 6 "$(count_state_files "$state_folder" firewall)"
+check eleventh "4 files with the old name are left" equals 4 "$(ls "$state_folder" | grep -Ec "^firewall-$file_name_pattern\.log$")"
 check eleventh "the one with the oldest time is gone" not test -e "$state_folder/firewall-02-Jan-2020_00-00-00_UTC.log"
 check eleventh "the one with only an old name stays" test -e "$state_folder/firewall-01-Jan-2020_00-00-00_UTC.log"
-check eleventh "a newer one stays" test -e "$state_folder/firewall-10-Jan-2020_00-00-00_UTC.log"
+for file_name in $other_files; do
+    check eleventh "a file that is not of this script stays: $file_name" test -e "$state_folder/$file_name"
+done
 
 #@ firewall
 reset_system
@@ -1238,6 +1289,15 @@ check back "exit code 0" has_exit_code 0
 check back "the first answer stays and the new ones count" \
     has_settings "$fail2ban_settings" 'ignoreip = 127.0.0.1/8 ::1 100.64.0.0/10 192.0.2.8' 'maxretry = 6' 'bantime = 3h'
 
+if [ "$is_bsd" = 0 ]; then
+    test_case "ask: fail2ban, started in the background by sudo"
+    LIKE_SUDO=1 answer_script background fail2ban.sh '192.0.2.9|$|192.0.2.10|7|4h'
+    check background "exit code 0" has_exit_code 0
+    check background "the answers are in the settings" \
+        has_settings "$fail2ban_settings" 'ignoreip = 127.0.0.1/8 ::1 100.64.0.0/10 192.0.2.10' 'maxretry = 7' 'bantime = 4h'
+    check background "the terminal is as it was" shows "^TTY SAME$"
+fi
+
 #@ tailscale
 reset_system
 fake tailscale 'echo "tailscale $*" >> "$TEST_FOLDER/calls"; [ "$1" != status ]'
@@ -1274,6 +1334,14 @@ check sign-in-later "Tailscale is only asked for its status" \
 check sign-in-later "the command for later has every setting, after the sign-in" \
     grep -qF "$later_command" "$runs/sign-in-later/output"
 check sign-in-later "no word about firewall.sh" not shows "firewall.sh"
+
+test_case "tailscale: a forwarding file of your own gets one copy"
+forwarding_file=$test_folder/root/etc/sysctl.d/99-tailscale.conf
+echo '# mine' > "$forwarding_file"
+run_script own-forwarding tailscale.sh --defaults --tailscale-exit-node
+run_script own-forwarding-again tailscale.sh --defaults --tailscale-exit-node
+check own-forwarding "the log says where" shows "WARN.*Old '.*/99-tailscale.conf' saved as '.*_UTC.bak'"
+check own-forwarding-again "the copy has your text" equals '# mine' "$(cat "$forwarding_file".*_UTC.bak)"
 
 #@ tailscale
 reset_system
@@ -1495,6 +1563,20 @@ check rerun "exit code 0" has_exit_code 0
 check rerun "only the time of the last sync is new" only_time_moved "$authorized_keys" "$test_folder/keys-before"
 check rerun "all 4 keys are there" equals 4 "$(grep -c "^ssh-.* AAAA" "$authorized_keys")"
 check rerun "the file has mode 0600" equals 0600 "$(file_mode "$authorized_keys")"
+
+test_case "add-keys: a signal leaves no file behind"
+mkdir "$test_folder/temporary"
+cp "$authorized_keys" "$test_folder/keys-before"
+# Right before the new file takes the place of the old one, and then during the download.
+fake mv 'kill -TERM "$PPID"; exit 1'
+TMPDIR=$test_folder/temporary run_script stopped-at-end add-keys.sh
+rm "$test_folder/bin/mv" "$test_folder/bin/mv.fake"
+fake curl 'kill -TERM $$'
+TMPDIR=$test_folder/temporary run_script stopped-at-start add-keys.sh
+for run_name in stopped-at-end stopped-at-start; do check "$run_name" "$run_name: exit code 143" has_exit_code 143; done
+check none "the SSH folder has only the key file" equals authorized_keys "$(ls -A "$test_folder/root/home/me/.ssh")"
+check none "the key file is as before" cmp "$test_folder/keys-before" "$authorized_keys"
+check none "no temporary file is left" equals '' "$(ls -A "$test_folder/temporary")"
 
 #@ add-keys
 # The folder that the link leads to can refuse a chmod (flag.no-chmod) or a new file (flag.no-new-file).

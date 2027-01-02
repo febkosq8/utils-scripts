@@ -110,12 +110,12 @@ def area(title, scripts, rows, cases, stops, empty, seconds):
 
 
 def checks(files, findings, wrong, fine, seconds):
-    """The page of Checks. findings are (file, output of ShellCheck), wrong is what is not right with the areas."""
+    """The page of Checks. findings are (file, output of ShellCheck), wrong is what is not right with the areas and the X-ray files."""
     page = head(not (findings or wrong), "Checks", f"{len(files) - len(findings)} files", len(findings), seconds)
     for path, output in findings:
         page += f"\n### {FAILED} {link(path, 'blob', '/' + path)}\n\n" + block(output)
     if wrong:
-        page += f"\n### {FAILED} Areas and cases\n\n" + "".join(f"- {plain(w)}\n" for w in wrong)
+        page += f"\n### {FAILED} Areas, cases and X-ray files\n\n" + "".join(f"- {plain(w)}\n" for w in wrong)
     else:
         page += f"\n{PASSED} {fine}\n"
     bad = [path for path, _ in findings]

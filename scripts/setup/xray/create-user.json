@@ -1,0 +1,398 @@
+{
+	"$schema": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
+	"schemaVersion": 1,
+	"script": "create-user",
+	"scriptVersion": "1.13.1",
+	"shared": true,
+	"runs": [
+		{
+			"id": "set-up",
+			"title": "Set up",
+			"steps": [
+				{
+					"title": "Read the public SSH keys",
+					"what": "Reads the keys that may log in as the user, from the places you choose: a GitHub account, a web page, another user of this system or Febkosq8. Then it shows them in one list, where you can take a key out. With only options it shows them and does not ask. If a place cannot be read, the script stops and nothing changes. Whoever owns the GitHub account or the web page decides who can log in, so check it first.",
+					"when": "Only when you choose a place for keys.",
+					"flags": [
+						"--add-github-user-public-ssh-keys",
+						"--github-user",
+						"--add-url-public-ssh-keys",
+						"--add-user-public-ssh-keys",
+						"--add-febkosq8-public-ssh-keys",
+						"--only-public-ssh-keys"
+					],
+					"files": [
+						{
+							"path": "/tmp/<randomName>/",
+							"action": "create",
+							"temporary": true,
+							"what": "Folders with the downloaded keys, and with the new list of keys before it is used."
+						}
+					],
+					"effects": [
+						{
+							"kind": "download",
+							"name": "https://github.com/<githubName>.keys",
+							"action": "Reads the public keys of the account."
+						},
+						{
+							"kind": "download",
+							"name": "https://<webAddress>",
+							"action": "Reads the public keys on the page. Only over https, at most 64 KB."
+						},
+						{
+							"kind": "download",
+							"name": "https://github.com/febkosq8/utils-scripts/releases/latest/download/ssh-keys.pub",
+							"action": "Reads the public keys of Febkosq8, only when you choose that."
+						}
+					],
+					"manual": [
+						{
+							"note": "From GitHub. Look at the list before you go on. Each key in it can log in later.",
+							"runAs": "root",
+							"code": "curl -fsS --proto '=https' 'https://github.com/<githubName>.keys' -o /root/new-keys.pub &&\n\tssh-keygen -l -f /root/new-keys.pub"
+						},
+						{
+							"note": "From a web page. To take the keys of Febkosq8, use the address of ssh-keys.pub above. That lets Febkosq8 log in.",
+							"runAs": "root",
+							"code": "curl -fsSL --proto '=https' --proto-redir '=https' --max-filesize 65536 '<urlToPublicKeys>' -o /root/new-keys.pub &&\n\tssh-keygen -l -f /root/new-keys.pub"
+						},
+						{
+							"note": "From another user of this system. Lines that start with options, such as from=, are left out here. The script copies those too, except for keys with an end date or a fixed command.",
+							"runAs": "root",
+							"code": "home=$(getent passwd '<existingUserName>' | cut -d: -f6)\ngrep -E '^(ssh-(ed25519|rsa)|ecdsa-|sk-)' \"$home/.ssh/authorized_keys\" >/root/new-keys.pub &&\n\tssh-keygen -l -f /root/new-keys.pub"
+						}
+					]
+				},
+				{
+					"title": "Look for private SSH keys",
+					"what": "Looks in the ~/.ssh of root and of each login user for private keys, and offers to copy them to the new user. It shows the path and the public part, never the private key. When it has to suggest a GitHub account, it also asks GitHub for each key without a passphrase whose it is, and then looks in the Git settings of root and the login users.",
+					"when": "Only when it asks questions. The check of a key also runs for each key that an option gives.",
+					"flags": [
+						"--add-private-ssh-key"
+					],
+					"files": [
+						{
+							"path": "/tmp/<randomName>/new/key",
+							"action": "create",
+							"temporary": true,
+							"what": "A copy of each private key that it looks at, one after the other. Only root can read it, and it is deleted right after.",
+							"why": "ssh-keygen does not read a key that others can read, and the key itself must stay as it is."
+						},
+						{
+							"path": "/tmp/<randomName>/private/<keyName>/",
+							"action": "create",
+							"temporary": true,
+							"what": "A copy of each chosen key until the end of the run. If the user has a key with that name already, a copy of it is next to it, to compare the two."
+						},
+						{
+							"path": "/tmp/<randomName>/<number>",
+							"action": "create",
+							"temporary": true,
+							"what": "The answer of GitHub for each key.",
+							"when": "Only when GitHub is asked."
+						}
+					],
+					"effects": [
+						{
+							"kind": "other",
+							"name": "ssh git@github.com",
+							"action": "Signs in to GitHub once with each key, only to read the account name. Nothing is added to known_hosts."
+						}
+					],
+					"manual": [
+						{
+							"note": "Shows the files in the .ssh folders. A private key has a name such as id_ed25519, without .pub.",
+							"runAs": "root",
+							"code": "ls -l /root/.ssh /home/*/.ssh"
+						}
+					]
+				},
+				{
+					"title": "Create the user",
+					"what": "Makes the user with a home folder and bash as the shell. A user who is there already stays as it is, with the same ID, home folder and shell. The new user has no password yet.",
+					"when": "Only when the user is not there yet.",
+					"flags": [
+						"--user"
+					],
+					"files": [
+						{
+							"path": "/home/<userName>/",
+							"action": "create",
+							"what": "The home folder, with the start files from /etc/skel, such as .bashrc."
+						},
+						{
+							"path": "/etc/passwd",
+							"action": "modify",
+							"what": "useradd adds the user.",
+							"backup": "/etc/passwd-"
+						},
+						{
+							"path": "/etc/shadow",
+							"action": "modify",
+							"what": "useradd adds the user, with the password locked.",
+							"backup": "/etc/shadow-"
+						},
+						{
+							"path": "/etc/group",
+							"action": "modify",
+							"what": "useradd adds a group with the same name.",
+							"backup": "/etc/group-"
+						},
+						{
+							"path": "/etc/gshadow",
+							"action": "modify",
+							"what": "useradd adds the same group.",
+							"backup": "/etc/gshadow-"
+						},
+						{
+							"path": "/etc/subuid",
+							"action": "modify",
+							"what": "useradd gives the user a range of IDs for containers.",
+							"backup": "/etc/subuid-"
+						},
+						{
+							"path": "/etc/subgid",
+							"action": "modify",
+							"what": "The same for groups.",
+							"backup": "/etc/subgid-"
+						},
+						{
+							"path": "/var/spool/mail/<userName>",
+							"action": "create",
+							"what": "An empty mailbox. useradd makes it.",
+							"when": "On systems that are set to do so, such as Fedora."
+						}
+					],
+					"effects": [
+						{
+							"kind": "user",
+							"name": "<userName>",
+							"action": "Creates it."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "id '<userName>' 2>/dev/null || useradd --create-home --shell /bin/bash '<userName>'"
+						}
+					]
+				},
+				{
+					"title": "Set the full name",
+					"what": "Saves the full name of the person with the account. A room or phone number behind the name stays.",
+					"when": "Only with --full-name, and when the name is another one.",
+					"flags": [
+						"--full-name"
+					],
+					"files": [
+						{
+							"path": "/etc/passwd",
+							"action": "modify",
+							"what": "usermod changes the name in the line of the user.",
+							"backup": "/etc/passwd-"
+						}
+					],
+					"effects": [
+						{
+							"kind": "user",
+							"name": "<userName>",
+							"action": "Sets the full name."
+						}
+					],
+					"manual": [
+						{
+							"note": "This also removes a room or phone number. To see what is there now, run: getent passwd <userName>",
+							"runAs": "root",
+							"code": "usermod -c '<fullName>' '<userName>'"
+						}
+					]
+				},
+				{
+					"title": "Let the user read the system logs",
+					"what": "Adds the user to the groups systemd-journal and adm. A group that your system does not have is skipped.",
+					"why": "The summary at login needs the logs, and you can look up problems without sudo.",
+					"files": [
+						{
+							"path": "/etc/group",
+							"action": "modify",
+							"what": "usermod adds the user to the two groups.",
+							"backup": "/etc/group-"
+						},
+						{
+							"path": "/etc/gshadow",
+							"action": "modify",
+							"what": "The same.",
+							"backup": "/etc/gshadow-"
+						}
+					],
+					"effects": [
+						{
+							"kind": "user",
+							"name": "<userName>",
+							"action": "Adds it to systemd-journal and adm. That counts from the next login."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "for group in systemd-journal adm; do\n\t! getent group \"$group\" >/dev/null || usermod -aG \"$group\" '<userName>'\ndone"
+						}
+					]
+				},
+				{
+					"title": "Save the public SSH keys",
+					"what": "Writes the list of keys that can log in as the user. The keys of the script are in one block, and each has a line with the place it came from. Your other lines stay, but a key that a chosen place has too can move into the block. A key that its place no longer has goes out of the file, and so does a key that you untick. The script warns or asks before that. If no key is left, the user can be locked out.",
+					"why": "Without a key here, the user cannot log in once password logins are off.",
+					"when": "Only when you chose a place for keys. Without one, only the time of the last run in the block changes, if the block is there.",
+					"flags": [
+						"--add-github-user-public-ssh-keys",
+						"--github-user",
+						"--add-url-public-ssh-keys",
+						"--add-user-public-ssh-keys",
+						"--add-febkosq8-public-ssh-keys",
+						"--only-public-ssh-keys"
+					],
+					"files": [
+						{
+							"path": "/home/<userName>/.ssh/",
+							"action": "create",
+							"what": "The folder for the keys. Only the user can open it. A folder that is there gets the same permissions."
+						},
+						{
+							"path": "/home/<userName>/.ssh/authorized_keys",
+							"action": "modify",
+							"what": "Replaces the file with the new list. Only the user can read it. If it is a link, the file behind it gets the keys. There is no backup.",
+							"why": "The user writes it and not root, so a planted link cannot lead to a system file."
+						},
+						{
+							"path": "/home/<userName>/.ssh/authorized_keys.<randomName>",
+							"action": "create",
+							"temporary": true,
+							"what": "The new list until it is complete. Then it takes the place of the old file in one go."
+						}
+					],
+					"manual": [
+						{
+							"note": "Adds the keys from /root/new-keys.pub, and removes none. A key that is there already, also one with options in front, is skipped. The keys go on lines of your own, without the block of the script.",
+							"runAs": "root",
+							"code": "user='<userName>'\nrunuser -u \"$user\" -- sh -c '\n\tumask 077\n\tmkdir -p \"$1\" && chmod 700 \"$1\" && cd \"$1\" && touch authorized_keys && chmod 600 authorized_keys || exit 1\n\t[ -z \"$(tail -c 1 authorized_keys)\" ] || echo >>authorized_keys\n\twhile read -r type key note; do\n\t\tcase $type in ssh-ed25519 | ssh-rsa | ecdsa-sha2-* | sk-*) ;; *) continue ;; esac\n\t\tgrep -qF -e \"$type $key\" authorized_keys || echo \"$type $key $note\" >>authorized_keys\n\tdone' sh \"$(getent passwd \"$user\" | cut -d: -f6)/.ssh\" </root/new-keys.pub\nssh-keygen -l -f \"$(getent passwd \"$user\" | cut -d: -f6)/.ssh/authorized_keys\"\nrm -f /root/new-keys.pub"
+						}
+					]
+				},
+				{
+					"title": "Copy the private SSH keys",
+					"what": "Gives the user a copy of each chosen private key, so the user can sign in to other places, such as GitHub. It does not let anyone log in here. If another key has that name, the script stops before any change. Root of this system can always read the key.",
+					"when": "Only when you choose a private key.",
+					"flags": [
+						"--add-private-ssh-key"
+					],
+					"files": [
+						{
+							"path": "/home/<userName>/.ssh/id_<keyType>",
+							"action": "create",
+							"what": "The private key. Only the user can read it. It never replaces a file. The type is ed25519, ecdsa, rsa, ed25519_sk or ecdsa_sk."
+						},
+						{
+							"path": "/home/<userName>/.ssh/id_<keyType>.pub",
+							"action": "create",
+							"what": "The public part of the key.",
+							"when": "When it is not there yet and can be read. It cannot for some keys with a passphrase."
+						},
+						{
+							"path": "/home/<userName>/.ssh/id_<keyType>",
+							"action": "permissions",
+							"what": "Takes the rights of others away.",
+							"why": "ssh refuses a key that others can read.",
+							"when": "Only when the same key is there already and others can read it."
+						}
+					],
+					"manual": [
+						{
+							"note": "Use the usual name of the type, such as id_ed25519. If that file is there already, nothing is copied.",
+							"runAs": "root",
+							"code": "user='<userName>'\nname='id_<keyType>'\nrunuser -u \"$user\" -- sh -c 'umask 077; mkdir -p \"$1\" && chmod 700 \"$1\" && cd \"$1\" && set -C && cat >\"$2\"' \\\n\tsh \"$(getent passwd \"$user\" | cut -d: -f6)/.ssh\" \"$name\" <'<pathToPrivateKey>'"
+						},
+						{
+							"note": "Makes the public part. If the key has a passphrase, this asks for it.",
+							"runAs": "user",
+							"code": "name='id_<keyType>'\nssh-keygen -y -f ~/.ssh/\"$name\" >~/.ssh/\"$name.pub\""
+						}
+					]
+				},
+				{
+					"title": "Let the user use sudo",
+					"what": "Gives the user a rule to run every command as root. By default sudo asks for the password of the user. With sudo without a password, any program of this user can become root. The rule is checked before it is put in place. If it is wrong, nothing changes, as a broken rule can stop sudo for all.",
+					"why": "The admin group has another name on each system, so the user gets a rule of its own.",
+					"when": "For a new user, and for one who can run every command already. For another user only when you say yes or give --passwordless-sudo. If not, only the time of the last run in the file changes, if it is there.",
+					"flags": [
+						"--passwordless-sudo",
+						"--no-passwordless-sudo"
+					],
+					"files": [
+						{
+							"path": "/etc/sudoers.d/90-<userName>",
+							"action": "create",
+							"what": "Writes the whole file again. Only root can change it. Rules in other files stay, and one of those can still win. The script then says so."
+						},
+						{
+							"path": "/tmp/<randomName>/sudoers",
+							"action": "create",
+							"temporary": true,
+							"what": "The new rule, until visudo has checked it."
+						}
+					],
+					"manual": [
+						{
+							"note": "sudo asks for the password. Keep your root session open until you have tried it. The last command shows what the user can do.",
+							"runAs": "root",
+							"code": "rule=$(mktemp)\necho '<userName> ALL=(ALL:ALL) ALL' >\"$rule\"\nvisudo -cf \"$rule\" && install -m 440 -o root -g root \"$rule\" '/etc/sudoers.d/90-<userName>'\nrm -f \"$rule\"\nsudo -l -U '<userName>'"
+						},
+						{
+							"note": "The same without a password. Any program of this user can then become root.",
+							"runAs": "root",
+							"code": "rule=$(mktemp)\necho '<userName> ALL=(ALL:ALL) NOPASSWD: ALL' >\"$rule\"\nvisudo -cf \"$rule\" && install -m 440 -o root -g root \"$rule\" '/etc/sudoers.d/90-<userName>'\nrm -f \"$rule\"\nsudo -l -U '<userName>'"
+						}
+					]
+				},
+				{
+					"title": "Choose a password",
+					"what": "Asks for a password for the user. You type it into the program passwd, and it is not in the log. Without questions you only get a warning with the command.",
+					"why": "sudo asks for it. Without one, the user cannot use sudo.",
+					"when": "Only when sudo asks for a password and the user has none.",
+					"files": [
+						{
+							"path": "/etc/shadow",
+							"action": "modify",
+							"what": "passwd saves the password here, in a form that cannot be read back."
+						}
+					],
+					"effects": [
+						{
+							"kind": "user",
+							"name": "<userName>",
+							"action": "Sets the password."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "passwd '<userName>'"
+						}
+					]
+				},
+				{
+					"title": "Warn about what can keep the user out",
+					"what": "Warns if the user has no SSH key that opens a login, or if the rules of harden-ssh.sh do not let the user in yet. It also reminds you to try the new login before you remove any other user. This step only reads.",
+					"manual": [
+						{
+							"note": "From your own computer, in a new terminal. Keep the old session open until this works.",
+							"runAs": "user",
+							"code": "ssh -t -p '<sshPort>' '<userName>@<serverAddress>' 'sudo -v && echo It works'"
+						}
+					]
+				}
+			]
+		}
+	]
+}

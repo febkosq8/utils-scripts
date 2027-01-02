@@ -108,8 +108,16 @@
           "valueName": "<userName>",
           "group": "Setup",
           "description": "The user for the steps that do not run as root.",
-          "default": "the user who called sudo, or the only normal user",
+          "default": "the user who called sudo, or the only normal user, or root when there is none",
           "example": "alex"
+        },
+        {
+          "flag": "--no-system-update",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "Updates and removes no installed packages. Missing ones are still installed, but not on Arch. For a machine where an update can break something, such as a UniFi gateway.",
+          "default": false,
+          "warning": "latest-git still updates Git, auto-updates turns on updates for every day, and the installers of tailscale and docker can update a package. On a UniFi gateway, leave those out, and also firewall, fail2ban, harden-ssh and login-messages, as UniFi manages its firewall and SSH itself."
         },
         {
           "flag": "--defaults",
@@ -166,6 +174,7 @@
         "Works on systems that use systemd and apt, dnf or pacman.",
         "If time sync was turned off on purpose, the script asks before it turns it on, and --defaults leaves it off. Another time program, such as chrony, stays as it is.",
         "On RHEL-like systems it also adds EPEL, the extra package source of the Fedora project, as htop comes from there.",
+        "On dnf systems it does not install curl, as that is there already.",
         "If your system does not offer one of htop, unzip, jq, rsync, tmux or dig, the script shows a warning and goes on without it.",
         "If you are logged in as root and sudo is missing, leave the word sudo out."
       ],
@@ -184,6 +193,13 @@
               "error": "A time zone has no spaces. Use _ instead, as in America/New_York."
             }
           ]
+        },
+        {
+          "flag": "--no-system-update",
+          "type": "boolean",
+          "group": "Setup",
+          "description": "Updates and removes no installed packages, and only adds the tools that are missing. On Arch it adds none. For a machine where an update can break something, such as a UniFi gateway.",
+          "default": false
         },
         {
           "flag": "--defaults",
@@ -479,6 +495,7 @@
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/latest-git.sh | sudo sh -s -- {args}",
       "notes": [
         "On Ubuntu it adds the Git team's own package source, and on Debian the backports of Debian if they have a newer Git. Other systems use their own packages.",
+        "On Ubuntu it also installs software-properties-common, which brings unattended-upgrades. That can install security updates by itself.",
         "On RHEL-like systems, the newest Git can be behind the newest release.",
         "On Arch it updates the whole system, because Arch does not support updating one package alone."
       ],
@@ -487,7 +504,7 @@
           "flag": "--uninstall",
           "type": "boolean",
           "group": "Run",
-          "description": "Removes the package source of the newest Git instead. Git itself stays, in the version it has.",
+          "description": "Removes the package source of the newest Git instead, on Ubuntu also when you added it yourself. Git itself stays, in the version it has.",
           "default": false
         },
         {
@@ -809,9 +826,10 @@
       "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/harden-ssh.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/harden-ssh.sh | sudo sh -s -- {args}",
       "notes": [
-        "The script stops before changing anything if a user has no SSH key, or if a firewall on the system blocks the port. A key with an end date, or one that only runs a command, does not count. With --ssh-allow-password-login, a user with a password needs no key.",
+        "The script stops before changing anything if a user has no SSH key, if a firewall on the system blocks the port, or if another program uses the port already, on IPv4 or IPv6. A key with an end date, or one that only runs a command, does not count. With --ssh-allow-password-login, a user with a password needs no key.",
         "It also stops, with the old settings in place, if other SSH settings would keep a user out or let in more users.",
-        "If SSH does not come back on the new port, or if you stop the script before that, it puts the old settings back, also after a reset.",
+        "If SSH does not come back on the new port, or if you stop the script before that, it puts the old settings back, also after a reset. A port that it allowed in SELinux goes again too. The dated copy of sshd_config stays.",
+        "If the SSH socket of systemd does not follow the new port, as on Debian, the script turns it off, and SSH runs as a normal service.",
         "It warns if you can log in now and cannot after this. With --defaults it stops, and names the lines, if this run would drop lines such as AllowGroups that refuse users.",
         "If lines in your /etc/ssh/sshd_config can clash with the new settings, the script shows them and asks if it should put the default file back.",
         "If your cloud provider has its own firewall, open the port there first. The script cannot see that one.",
@@ -957,7 +975,8 @@
       "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/firewall.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/firewall.sh | sudo sh -s -- {args}",
       "notes": [
-        "Running it again keeps what is open now, unless you untick an interface or name only the ones you want with --firewall-interface. If the SSH port changed, the old one is closed. Your own UFW rules always stay.",
+        "Running it again keeps what is open now, unless you untick an interface or name only the ones you want with --firewall-interface. If the SSH port changed, the old one is closed. Your own UFW rules always stay. Only the rule 'allow SSH', which the UFW package of Fedora and EPEL brings, goes right after a fresh install.",
+        "Outgoing traffic is allowed, unless you set it to deny or reject. Incoming traffic that you set to reject becomes deny, with a warning.",
         "If UFW is off, the script names the programs that would lose their port and asks before it turns UFW on. With --defaults it turns UFW on and shows them as a warning. It never turns UFW on if that would close an SSH login of now. It stops and names the rule to remove or the option to use.",
         "Allow any other service you use, such as the Proxmox dashboard, before you run this.",
         "UFW does not block ports that Docker containers publish.",
@@ -979,7 +998,7 @@
           "type": "string",
           "valueName": "<port>,<port>",
           "group": "Firewall",
-          "description": "Also opens these ports, on the same interfaces as SSH. A port is TCP, or UDP with /udp behind it. To close one again, name only the ports to keep.",
+          "description": "Also opens these ports, on the same interfaces as SSH, or on the main one when SSH has none. A port is TCP, or UDP with /udp behind it. To close one again, name only the ports to keep.",
           "default": "the ports of an earlier run",
           "example": "80,443,51820/udp",
           "checks": [
@@ -1288,7 +1307,7 @@
           "flag": "--uninstall",
           "type": "boolean",
           "group": "Run",
-          "description": "Removes Docker instead. Images, containers and volumes stay, unless you say no when the script asks.",
+          "description": "Removes Docker instead. Images, containers and volumes stay, unless you say no when the script asks. The group docker and who is in it stay too.",
           "default": false,
           "warning": "All containers stop."
         },
@@ -1344,7 +1363,7 @@
     {
       "id": "nodejs",
       "name": "Node.js",
-      "description": "Installs nvm and Node.js for your user. The version is the default one you have now in nvm, or else the newest long-term version. A marked block in ~/.bashrc, and in ~/.zshrc when zsh is installed, loads nvm. Running the script again replaces only that block.",
+      "description": "Installs nvm and Node.js for your user. The version is the default one you have now in nvm, or else the newest long-term version. A marked block in ~/.bashrc, and in ~/.zshrc when zsh is installed or that file is there, loads nvm. Running the script again replaces only that block.",
       "path": "scripts/setup/node.sh",
       "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/node.sh",
       "platforms": [
@@ -1357,7 +1376,7 @@
       "notes": [
         "Run it as your own user, without sudo.",
         "Run it after Shell Profile if you use zsh.",
-        "If Node.js needs the system package libatomic and it is missing, the script installs it with sudo.",
+        "If Node.js needs the system package libatomic and it is missing, the script installs it with sudo. --pm2 needs sudo too, and so does --uninstall when PM2 starts at boot.",
         "If Node.js is here from another source, such as apt, the script names it and asks before it installs a second one. With --defaults it only warns. pnpm from its own installer stays as it is.",
         "On an update, your global npm packages come along in their newest versions. Only those whose files match the npm registry do. Linked packages and those from git or a file are named, so you can add them again yourself.",
         "If pnpm came from npm, or PM2 starts at boot, the script asks if it must be updated. After a no, it asks if it must be uninstalled."
@@ -1403,7 +1422,7 @@
           "flag": "--uninstall",
           "type": "boolean",
           "group": "Run",
-          "description": "Removes nvm instead, with all its Node.js versions, PM2, and their lines in ~/.bashrc and ~/.zshrc. A Node.js from another source stays.",
+          "description": "Removes nvm instead, with all its Node.js versions, PM2, and their lines in ~/.bashrc, ~/.zshrc, ~/.profile and ~/.bash_profile. A Node.js from another source stays.",
           "default": false,
           "warning": "This deletes your global npm packages and stops the apps in PM2."
         },
@@ -1529,7 +1548,7 @@
     {
       "id": "login-messages",
       "name": "Login messages",
-      "description": "Shows a warning banner before login, and a summary of the system and its recent alerts after login. The script keeps a dated copy of a banner or an /etc/ssh/sshrc that it replaces.",
+      "description": "Shows a warning banner before login, and a summary of the system and its recent alerts after login. The script keeps a dated copy of a banner or an /etc/ssh/sshrc that it replaces. For each alert, the summary names a command to look at it: a short one such as ssh-review when you have the settings of Shell profile, or else one that the system has.",
       "path": "scripts/setup/login-messages.sh",
       "url": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/scripts/setup/login-messages.sh",
       "platforms": [
@@ -1608,7 +1627,7 @@
           "flag": "--uninstall",
           "type": "boolean",
           "group": "Run",
-          "description": "Removes the tunnel instead: its service, its sign-in and the program.",
+          "description": "Removes the tunnel instead: its service, its sign-in and the program. The services of your user still start with the computer.",
           "default": false,
           "warning": "If you are connected through the tunnel, this ends your connection."
         },
@@ -1616,7 +1635,7 @@
           "flag": "--delete-data",
           "type": "boolean",
           "group": "Run",
-          "description": "Also deletes the settings of the tunnel in ~/.vscode/cli.",
+          "description": "Also deletes the settings of the tunnel in ~/.vscode/cli, or in the folder that VSCODE_CLI_DATA_DIR names. That one stays when it has other files in it.",
           "default": false,
           "requires": [
             "--uninstall"
@@ -1723,7 +1742,7 @@
           "flag": "--uninstall",
           "type": "boolean",
           "group": "Run",
-          "description": "Removes xRDP, its firewall rule and the .xsession files of this script instead. The desktop itself stays.",
+          "description": "Removes xRDP and its firewall rule instead. The .xsession files of this script get a name that ends in .bak. The desktop itself stays.",
           "default": false,
           "warning": "Open remote sessions end."
         },
@@ -1786,7 +1805,7 @@
           "flag": "--uninstall",
           "type": "boolean",
           "group": "Run",
-          "description": "Shows the welcome text and the package news again instead.",
+          "description": "Shows the welcome text and the package news again instead. A welcome text that you or a version before 1.6.1 turned off stays off.",
           "default": false
         },
         {
@@ -1834,7 +1853,7 @@
       "baseCommand": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/auto-updates.sh | sudo sh -s --",
       "commandTemplate": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/auto-updates.sh | sudo sh -s -- {args}",
       "notes": [
-        "If the system was off at 03:00, it updates when it is on again. Running this script starts no update.",
+        "If the system was off at 03:00, it updates when it is on again. Running this script starts no update. On apt systems, the package list is updated at 02:00.",
         "What is set on the system already stays, also when you set it by hand: the update time, the restart, only security updates, and packages that are not removed. An option wins.",
         "Unless you set something else, the system restarts by itself 20 minutes after the update has finished, only when an update needs it. All apps then stop for a short time. To stop a planned restart, run sudo shutdown -c.",
         "An update that runs in the day, such as after the system was off at night, also restarts the system in the day. With --auto-updates-reboot-at, it waits for the next time you gave.",

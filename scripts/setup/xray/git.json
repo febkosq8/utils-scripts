@@ -1,0 +1,425 @@
+{
+	"$schema": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
+	"schemaVersion": 1,
+	"script": "git",
+	"scriptVersion": "1.14.0",
+	"shared": true,
+	"runs": [
+		{
+			"id": "set-up",
+			"title": "Set up",
+			"steps": [
+				{
+					"title": "Look for your GitHub account",
+					"what": "Looks for a GitHub name to suggest. It first looks in your Git settings. Without one there, it asks GitHub for each private SSH key in your ~/.ssh whose key it is, by signing in with it once. A key with a passphrase is left out. The keys stay on this machine.",
+					"why": "You then do not have to type your name and email.",
+					"when": "Only when it asks questions, and Git has no name or no email yet.",
+					"files": [
+						{
+							"path": "/tmp/<randomName>/new/key",
+							"action": "create",
+							"temporary": true,
+							"what": "A copy of each private key that it looks at, one after the other. Only you can read it, and it is deleted right after.",
+							"why": "ssh-keygen does not read a key that others can read, and the key itself must stay as it is."
+						},
+						{
+							"path": "/tmp/<randomName>/<number>",
+							"action": "create",
+							"temporary": true,
+							"what": "The answer of GitHub for each key."
+						}
+					],
+					"effects": [
+						{
+							"kind": "other",
+							"name": "ssh git@github.com",
+							"action": "Signs in to GitHub once with each key. GitHub shows that as a use of the key. Nothing is added to known_hosts."
+						}
+					],
+					"manual": [
+						{
+							"note": "GitHub answers with the name of the account. It gives no shell, so an error code at the end is normal. The first time, ssh asks if it may trust github.com. Compare the code it shows with the one in GitHub's documentation.",
+							"runAs": "user",
+							"code": "ssh -T git@github.com"
+						}
+					]
+				},
+				{
+					"title": "Read the GitHub profile",
+					"what": "Reads the public name and email of the account. When the account shows no email, it uses the private address that GitHub gives each account.",
+					"when": "With --github-user, unless you give both the name and the email. Or when you say yes to the question about your profile.",
+					"flags": [
+						"--github-user"
+					],
+					"files": [
+						{
+							"path": "/tmp/<randomName>/answer",
+							"action": "create",
+							"temporary": true,
+							"what": "The answer of GitHub."
+						}
+					],
+					"effects": [
+						{
+							"kind": "download",
+							"name": "https://api.github.com/users/<githubName>",
+							"action": "Reads the public profile."
+						}
+					],
+					"manual": [
+						{
+							"note": "Look for name, email and id. If email is null, use <id>+<githubName>@users.noreply.github.com instead.",
+							"runAs": "user",
+							"code": "curl -fsS --proto '=https' 'https://api.github.com/users/<githubName>'"
+						}
+					]
+				},
+				{
+					"title": "Look at your GPG keys",
+					"what": "Lists the private keys in your keyring, so you can choose the one that signs your commits. It only reads them.",
+					"flags": [
+						"--git-gpg-signing-key",
+						"--git-delete-gpg-key"
+					],
+					"when": "When GnuPG is installed, and the run asks for a key or an option names one.",
+					"files": [
+						{
+							"path": "~/.gnupg/",
+							"action": "create",
+							"what": "Your keyring folder, with an empty keyring and an empty list of whom you trust in it. gpg makes it at its first use.",
+							"when": "When it is not there yet."
+						}
+					],
+					"effects": [
+						{
+							"kind": "other",
+							"name": "gpg-agent",
+							"action": "gpg can start this helper, which keeps running in the background."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "user",
+							"code": "gpg --list-secret-keys --keyid-format long"
+						}
+					]
+				},
+				{
+					"title": "Install GnuPG",
+					"what": "Installs the program that reads and uses GPG keys. It uses sudo for that, which can ask for your password.",
+					"when": "Only when it is missing, and you give a file with a GPG key. That happens during the questions, as the next ones need what is in the key.",
+					"flags": [
+						"--git-add-private-gpg-key"
+					],
+					"files": [
+						{
+							"path": "/var/lib/apt/lists/",
+							"action": "modify",
+							"what": "Gets the newest list of packages, on apt systems."
+						}
+					],
+					"effects": [
+						{
+							"kind": "package",
+							"name": "gnupg",
+							"action": "Installs it. On dnf it is called gnupg2."
+						}
+					],
+					"manual": [
+						{
+							"systems": [
+								"apt"
+							],
+							"runAs": "root",
+							"code": "apt-get update\napt-get install -y gnupg"
+						},
+						{
+							"systems": [
+								"dnf"
+							],
+							"runAs": "root",
+							"code": "dnf install -y gnupg2"
+						},
+						{
+							"systems": [
+								"pacman"
+							],
+							"runAs": "root",
+							"code": "pacman -S --needed --noconfirm gnupg"
+						}
+					]
+				},
+				{
+					"title": "Check the GPG key in the file",
+					"what": "Looks if the file has exactly one private key, and if that key can sign. It also reads the name, the emails, the end date and if the key has a password. A key that cannot sign stops the run or is asked again. Your own keyring does not change yet.",
+					"when": "Only when you give a file with a GPG key.",
+					"flags": [
+						"--git-add-private-gpg-key"
+					],
+					"files": [
+						{
+							"path": "/tmp/<randomName>/",
+							"action": "create",
+							"temporary": true,
+							"what": "A second keyring that only you can open, with the key in it. It is deleted right after the check.",
+							"why": "gpg only shows all of this for a key that is in a keyring."
+						}
+					],
+					"effects": [
+						{
+							"kind": "other",
+							"name": "gpg-agent",
+							"action": "Starts one for this keyring, and stops it after the check."
+						}
+					],
+					"manual": [
+						{
+							"note": "Shows the keys in the file without importing them. The line must start with sec, and [S] or [SC] means that it can sign.",
+							"runAs": "user",
+							"code": "gpg --show-keys --keyid-format long '<pathToPrivateGpgKey>'"
+						}
+					]
+				},
+				{
+					"title": "Install Git",
+					"what": "Installs Git from the packages of your system. It uses sudo for that, which can ask for your password.",
+					"when": "Only when it is missing.",
+					"files": [
+						{
+							"path": "/var/lib/apt/lists/",
+							"action": "modify",
+							"what": "Gets the newest list of packages, on apt systems."
+						}
+					],
+					"effects": [
+						{
+							"kind": "package",
+							"name": "git",
+							"action": "Installs it."
+						}
+					],
+					"manual": [
+						{
+							"systems": [
+								"apt"
+							],
+							"runAs": "root",
+							"code": "apt-get update\napt-get install -y git"
+						},
+						{
+							"systems": [
+								"dnf"
+							],
+							"runAs": "root",
+							"code": "dnf install -y git"
+						},
+						{
+							"systems": [
+								"pacman"
+							],
+							"runAs": "root",
+							"code": "pacman -S --needed --noconfirm git"
+						}
+					]
+				},
+				{
+					"title": "Set your name and email",
+					"what": "Saves the name and email that go on your commits. It also makes git pull merge instead of rebase, unless you set pull.rebase yourself.",
+					"why": "Git does not commit without a name and an email.",
+					"flags": [
+						"--git-name",
+						"--git-email",
+						"--github-user"
+					],
+					"files": [
+						{
+							"path": "~/.gitconfig",
+							"action": "modify",
+							"what": "Sets user.name, user.email and pull.rebase. Your other lines stay. All later steps write to this file too. If you only have ~/.config/git/config, Git uses that one instead."
+						}
+					],
+					"effects": [
+						{
+							"kind": "setting",
+							"name": "user.name, user.email, pull.rebase",
+							"action": "Sets them for all repositories of this user."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "user",
+							"code": "git config --global user.name '<gitName>'\ngit config --global user.email '<gitEmail>'\ngit config --global pull.rebase >/dev/null || git config --global pull.rebase false"
+						}
+					]
+				},
+				{
+					"title": "Import the GPG key",
+					"what": "Puts the private key from your file into your keyring. A password on the key stays. The file itself stays where it is, so delete it yourself when you are done.",
+					"when": "Only when you give a file with a GPG key.",
+					"flags": [
+						"--git-add-private-gpg-key"
+					],
+					"files": [
+						{
+							"path": "~/.gnupg/pubring.kbx",
+							"action": "modify",
+							"what": "gpg adds the public part of the key. It makes the file when it is not there. On Fedora it is ~/.gnupg/public-keys.d/pubring.db."
+						},
+						{
+							"path": "~/.gnupg/private-keys-v1.d/<keygrip>.key",
+							"action": "create",
+							"what": "gpg saves each private part of the key in a file of its own."
+						},
+						{
+							"path": "~/.gnupg/trustdb.gpg",
+							"action": "create",
+							"what": "The list of whom you trust. gpg makes it.",
+							"when": "When it is not there yet."
+						}
+					],
+					"effects": [
+						{
+							"kind": "other",
+							"name": "gpg-agent",
+							"action": "gpg starts this helper, which keeps running in the background."
+						}
+					],
+					"manual": [
+						{
+							"note": "The second command shows if the key is there. You need its ID, behind the /, for the next step.",
+							"runAs": "user",
+							"code": "gpg --batch --import -- '<pathToPrivateGpgKey>'\ngpg --list-secret-keys --keyid-format long"
+						}
+					]
+				},
+				{
+					"title": "Sign your commits",
+					"what": "Makes Git sign every commit with the chosen key. A program for signing that you set yourself stays.",
+					"why": "GitHub shows a signed commit as Verified when it knows the key, and the email of the commit is in it.",
+					"when": "Only when a key is chosen. A key that Git signs with now stays when you leave the options out.",
+					"flags": [
+						"--git-gpg-signing-key",
+						"--git-add-private-gpg-key"
+					],
+					"files": [
+						{
+							"path": "~/.gitconfig",
+							"action": "modify",
+							"what": "Sets gpg.format, user.signingkey and commit.gpgsign. It sets gpg.program only when it is not set yet."
+						}
+					],
+					"effects": [
+						{
+							"kind": "setting",
+							"name": "commit.gpgsign",
+							"action": "Turns signing on for all repositories of this user."
+						}
+					],
+					"manual": [
+						{
+							"note": "The first command shows an error if the key cannot sign. It asks for the password of the key if there is one. Nothing is changed then.",
+							"runAs": "user",
+							"code": "key='<gpgKeyId>'\nif echo test | gpg --local-user \"$key\" --sign >/dev/null; then\n\tgit config --global gpg.format openpgp\n\tgit config --global gpg.program >/dev/null || git config --global gpg.program \"$(command -v gpg)\"\n\tgit config --global user.signingkey \"$key\"\n\tgit config --global commit.gpgsign true\nfi"
+						}
+					]
+				},
+				{
+					"title": "Stop signing",
+					"what": "Makes Git stop signing your commits. Old commits stay signed.",
+					"when": "Only when Git signs now, and you choose no key in the list. Also when this run deletes the key that Git signs with, and you choose no other one.",
+					"files": [
+						{
+							"path": "~/.gitconfig",
+							"action": "modify",
+							"what": "Sets commit.gpgsign to false."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "user",
+							"code": "git config --global commit.gpgsign false"
+						}
+					]
+				},
+				{
+					"title": "Delete GPG keys",
+					"what": "Deletes the chosen keys from your keyring, the public and the private part. Without a copy, such a key is gone for good.",
+					"when": "With --git-delete-gpg-key, or when you choose no key that signs and then say yes for a key.",
+					"flags": [
+						"--git-delete-gpg-key"
+					],
+					"files": [
+						{
+							"path": "~/.gnupg/private-keys-v1.d/<keygrip>.key",
+							"action": "delete",
+							"what": "gpg deletes each private part of the key."
+						},
+						{
+							"path": "~/.gnupg/pubring.kbx",
+							"action": "modify",
+							"what": "gpg takes the public part out. On Fedora it is ~/.gnupg/public-keys.d/pubring.db."
+						},
+						{
+							"path": "~/.gitconfig",
+							"action": "modify",
+							"what": "Removes user.signingkey.",
+							"when": "When it names the deleted key."
+						}
+					],
+					"manual": [
+						{
+							"note": "This deletes the key for good. First save a copy if you may need it: (umask 077; gpg --armor --export-secret-keys <gpgKeyId> > <pathToCopy>). gpg asks if you are sure.",
+							"runAs": "user",
+							"code": "gpg --delete-secret-and-public-key '<gpgKeyId>'"
+						},
+						{
+							"note": "Only when Git signed with this key.",
+							"runAs": "user",
+							"code": "git config --global --unset-all user.signingkey\ngit config --global commit.gpgsign false"
+						}
+					]
+				},
+				{
+					"title": "Use SSH for GitHub addresses",
+					"what": "Git then uses your SSH key for every GitHub address, also one that starts with https://. Without an SSH key that GitHub knows, no GitHub address works anymore, not even a public one.",
+					"when": "With --git-use-github-ssh, or when you say yes. If it is on already, it stays on unless you say no.",
+					"flags": [
+						"--git-use-github-ssh"
+					],
+					"files": [
+						{
+							"path": "~/.gitconfig",
+							"action": "modify",
+							"what": "Adds two lines under url.git@github.com:, for https:// and for http://. Your own short forms there stay."
+						}
+					],
+					"manual": [
+						{
+							"note": "First check that GitHub knows your key: ssh -T git@github.com",
+							"runAs": "user",
+							"code": "for address in https://github.com/ http://github.com/; do\n\tgit config --global --get-all url.git@github.com:.insteadOf | grep -Fxq \"$address\" ||\n\t\tgit config --global --add url.git@github.com:.insteadOf \"$address\"\ndone"
+						}
+					]
+				},
+				{
+					"title": "Stop using SSH for GitHub addresses",
+					"what": "Git then uses each GitHub address as it is written.",
+					"when": "Only when it is on, and you say no to keeping it.",
+					"files": [
+						{
+							"path": "~/.gitconfig",
+							"action": "modify",
+							"what": "Removes only the two lines of the step above. Your own short forms stay."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "user",
+							"code": "git config --global --unset-all url.git@github.com:.insteadOf '^https://github\\.com/$'\ngit config --global --unset-all url.git@github.com:.insteadOf '^http://github\\.com/$'"
+						}
+					]
+				}
+			]
+		}
+	]
+}

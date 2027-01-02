@@ -23,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 sys.dont_write_bytecode = True  # Keeps a __pycache__ folder out of the repository.
 import pages
+import xray
 from pages import clean
 
 TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -171,7 +172,7 @@ def shellcheck(path):
 
 
 def checks():
-    """The job Checks on GitHub: ShellCheck, the style of the tests, then check_steps."""
+    """The job Checks on GitHub: ShellCheck, the style of the tests, the X-ray files, then check_steps."""
     if not shutil.which("shellcheck"):
         print("--checks needs shellcheck", file=sys.stderr)
         return 2
@@ -186,13 +187,16 @@ def checks():
     if GITHUB:
         print("::endgroup::")
     log("ERROR" if findings else "SUCCESS", f"ShellCheck: {len(files) - len(findings)} files passed, {len(findings)} failed")
-    style = style_faults()
-    for text in style:
+    xray_faults, xray_fine = xray.find_faults(ROOT)
+    faults = style_faults() + xray_faults
+    for text in faults:
         log("ERROR", text)
         annotate(text)
+    if not xray_faults:
+        log("SUCCESS", xray_fine)
     wrong, fine = check_steps()
-    wrong = style + wrong
-    pages.checks(files, findings, wrong, fine, time.time() - t)
+    wrong = faults + wrong
+    pages.checks(files, findings, wrong, f"{fine} {xray_fine}", time.time() - t)
     return 1 if findings or wrong else 0
 
 

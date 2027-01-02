@@ -77,7 +77,7 @@ Give the ID of a container on this host, and the script asks if it should set it
 curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/proxmox-container.sh | sh -s -- --id <containerId>
 ```
 
-If the container is stopped, the script asks before it starts it. Only `--user`, `--setup-again`, `--defaults`, `--verbose`, `--state-dir` and `--no-state-file` work with an existing container. For a VM, run Machine setup inside the VM. For a container on another node, run the script on that node.
+If the container is stopped, the script asks before it starts it. Only `--user`, `--setup-again`, `--no-system-update`, `--defaults`, `--verbose`, `--state-dir` and `--no-state-file` work with an existing container. For a VM, run Machine setup inside the VM. For a container on another node, run the script on that node.
 
 The state files of that setup are inside the container. At the end the script shows their folder and the command that reads the newest one from the host.
 
@@ -116,10 +116,10 @@ The script updates the template list of Proxmox and offers every version of thes
 | System | What the setup does differently |
 | --- | --- |
 | Ubuntu, from 20.04 | Nothing |
-| Debian, from 11 | Always restarts at the end |
-| Fedora | Installs an SSH server first, as the template has none. Always restarts at the end |
+| Debian, from 11 | Restarts at the end when the full update worked |
+| Fedora | Installs an SSH server first, as the template has none. Restarts at the end when the full update worked |
 | Rocky Linux, from 9 | The same as Fedora |
-| Arch Linux | Turns off the Landlock sandbox of `pacman` if the host's kernel does not have Landlock on, as `pacman` cannot download without it. Makes the package keys first, then updates everything and starts the SSH server. Always restarts at the end. Has no restart settings for automatic updates, as those never restart a container there |
+| Arch Linux | Turns off the Landlock sandbox of `pacman` if the host's kernel does not have Landlock on, as `pacman` cannot download without it. Makes the package keys first, then updates everything and starts the SSH server. Restarts at the end when the full update worked. Has no restart settings for automatic updates, as those never restart a container there |
 
 Older versions are left out, as their SSH server cannot read the settings of Harden SSH. The restart at the end is there because only Ubuntu always says if an update needs one.
 
@@ -133,7 +133,7 @@ For a new container, your answers are saved on the host as the defaults for the 
 | --- | --- | --- |
 | `--verbose` | Shows more detail on screen, such as when each check starts and ends, here and in every step. The state files always have it. | Off |
 | `--state-dir <pathToStateFolder>` | Writes the state files to `<pathToStateFolder>`, on the host and inside the container. Shell profile, Git, Node.js and VS Code Tunnel run as the new user, so they always use that user's `~/.local/state/febkosq8-utils-scripts` instead. | `~/.local/state/febkosq8-utils-scripts` |
-| `--no-state-file` | Leaves no state files or other logs, on the host or inside the container. If a run fails, there is then nothing to look at afterwards. Cannot be used with `--state-dir`. | Off |
+| `--no-state-file` | Leaves no state files or other logs, on the host or inside the container. Proxmox itself still writes `/var/log/pveam.log`. If a run fails, there is then nothing to look at afterwards. Cannot be used with `--state-dir`. | Off |
 
 ### Setup options
 
@@ -190,6 +190,7 @@ For a new container, your answers are saved on the host as the defaults for the 
 | `--git-use-github-ssh` | Git uses SSH for every GitHub address. The user then needs an SSH key that GitHub knows, for example from `--add-private-ssh-key`. Needs `--git`. | On with `--git` and `--add-private-ssh-key`, or else off |
 | `--no-git-use-github-ssh` | Git uses each GitHub address as it is. | Off |
 | `--setup-again` | Sets up the existing container of `--id` again without asking first. Needed with `--defaults` or without a terminal. | Off |
+| `--no-system-update` | Skips the updates inside the container: no full update, and the scripts update and remove no installed packages, with [a few exceptions](../README.md#without-package-updates). Only `curl` and the SSH server, which the setup needs first, can still bring newer versions of what they need. Automatic updates are still turned on, unless you skip `auto-updates`. A new Arch Linux container needs a full update, so Arch is not in the list of systems then, and `--system archlinux` is refused. | Off |
 | `--defaults` | Skips the questions and uses the defaults. | Off |
 | `-h`, `--help` | Shows the script name, version and options, then stops. | Off |
 
@@ -217,7 +218,7 @@ With Git, the script also offers to copy a GPG key that signs the user's commits
 
 ### Steps
 
-The steps run in this order. Each one is the normal setup script. The ones that ask questions run with `--defaults`.
+The steps run in this order. Each one is the normal setup script. None of them asks a question.
 
 | # | Step | Runs | Why here |
 | --- | --- | --- | --- |
@@ -237,7 +238,7 @@ The steps run in this order. Each one is the normal setup script. The ones that 
 | 14 | [Login messages](../README.md#login-messages) | Unless skipped | |
 | 15 | [Quiet messages](../README.md#quiet-messages) | Unless skipped | |
 | 16 | [Automatic updates](../README.md#automatic-updates) | Unless skipped | Late, so its updates do not get in the way |
-| 17 | Full update of all packages | Always | After all scripts, so everything they installed is up to date |
+| 17 | Full update of all packages | Unless `--no-system-update` is given | After all scripts, so everything they installed is up to date |
 | 18 | Wrap-up: removes temporary files from the container, restarts it, and writes the script for [what is left to do](#what-is-left-to-do) | Always. The restart and the script only when needed | Last, as only the full update shows if a restart is needed |
 
 After the restart, the setup waits up to 2 minutes until the network works again. If the restart does not work, the setup still finishes, and the end shows the command to run for it.

@@ -4,6 +4,7 @@ A checkbox list is a question too: its answer is the raw keys, and Enter is adde
 that is only a $, or after a $ at the end of the keys for a list, as that goes back at once.
 A \\2 at the end of an answer also leaves out the Enter, for a yes/no question that must take the letter alone.
 A \\1 in an answer is a pause, until the status line has been drawn twice more.
+With LIKE_SUDO=1 the script starts in the background, see like-sudo.py. Only for Linux, as the scripts cannot see that on macOS.
 A run that hangs, asks before the start block or leaves answers over prints a line with TEST FAULT, which makes run.py fail the case.
 The output ends with TTY SAME when the terminal has the settings it had before the script, or else with a TTY CHANGED line for
 each setting that differs. With neither, the end of the output did not arrive. The output has no status line and no
@@ -14,6 +15,7 @@ pid, fd = pty.fork()
 if pid == 0:
     fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, int(os.environ.get("PTY_COLUMNS", 100)), 0, 0))
     os.environ.setdefault("TERM", "xterm")
+    os.environ["PYTHON"] = sys.executable
     # A test started in the background ignores Ctrl-C, and a shell cannot undo that.
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     # One setting per line, such as eol=<undef> or -echo. The system sets pendin by itself, so it does not count.
@@ -21,7 +23,11 @@ if pid == 0:
         trap : INT
         list_settings() { stty -a | sed "s/ = /=/g" | tr -s " ;\t" "\n" | grep -vx -e "-*pendin"; }
         settings_before=$(list_settings)
-        cat "$0" | dash -s -- "$@"
+        if [ -z "${LIKE_SUDO:-}" ]; then
+            cat "$0" | dash -s -- "$@"
+        else
+            cat "$0" | "$PYTHON" "$TESTS_FOLDER/lib/like-sudo.py" dash -s -- "$@"
+        fi
         exit_code=$?
         settings_after=$(list_settings)
         [ "$settings_before" != "$settings_after" ] || echo TTY SAME

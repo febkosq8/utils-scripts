@@ -1,0 +1,210 @@
+{
+	"$schema": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
+	"schemaVersion": 1,
+	"script": "login-messages",
+	"scriptVersion": "1.7.1",
+	"shared": true,
+	"runs": [
+		{
+			"id": "set-up",
+			"title": "Set up",
+			"steps": [
+				{
+					"title": "Check the machine",
+					"what": "Looks if it runs as root, if an SSH server is installed, and if the folder /etc/ssh/sshd_config.d is there. If not, it stops and changes nothing.",
+					"why": "An older SSH server does not read settings from that folder."
+				},
+				{
+					"title": "Download the two texts",
+					"what": "Gets the banner and the login summary. It checks that both have text in them and that the shell can read the summary. If not, it stops and changes nothing.",
+					"files": [
+						{
+							"path": "/tmp/<randomName>/login-banner.txt",
+							"action": "create",
+							"temporary": true,
+							"what": "The download of the banner."
+						},
+						{
+							"path": "/tmp/<randomName>/login-summary.sh",
+							"action": "create",
+							"temporary": true,
+							"what": "The download of the summary."
+						},
+						{
+							"path": "/tmp/<randomName>/sshrc",
+							"action": "create",
+							"temporary": true,
+							"what": "The summary with the version and the time of this run in it."
+						}
+					],
+					"effects": [
+						{ "kind": "download", "name": "https://github.com/febkosq8/utils-scripts/releases/latest/download/login-banner.txt", "action": "Downloads it." },
+						{ "kind": "download", "name": "https://github.com/febkosq8/utils-scripts/releases/latest/download/login-summary.sh", "action": "Downloads it." }
+					]
+				},
+				{
+					"title": "Write the banner and the login summary",
+					"what": "Puts both texts in place. Everyone who connects sees the banner before they log in. The summary is a small program that runs for each user after an SSH login.",
+					"files": [
+						{
+							"path": "/etc/ssh/login-banner.txt",
+							"action": "create",
+							"backup": "/etc/ssh/login-banner.txt.<utcTime>.bak",
+							"what": "The warning text. A copy of the old file is saved only when the text is not the same."
+						},
+						{
+							"path": "/etc/ssh/sshrc",
+							"action": "create",
+							"backup": "/etc/ssh/sshrc.<utcTime>.bak",
+							"what": "The login summary. A copy of the old file is saved only when more than the version and the time in it differ.",
+							"why": "The SSH server runs the file with this name after each login."
+						}
+					],
+					"manual": [
+						{
+							"note": "You can change the banner text after that. It is for everyone who connects, so put nothing secret in it.",
+							"runAs": "root",
+							"code": "url=https://github.com/febkosq8/utils-scripts/releases/latest/download\ndir=$(mktemp -d)\nif curl -fsSL \"$url/login-banner.txt\" -o \"$dir/login-banner.txt\" && curl -fsSL \"$url/login-summary.sh\" -o \"$dir/sshrc\" &&\n  [ -s \"$dir/login-banner.txt\" ] && [ -s \"$dir/sshrc\" ] && sh -n \"$dir/sshrc\"; then\n  for name in login-banner.txt sshrc; do\n    [ ! -f \"/etc/ssh/$name\" ] || cmp -s \"$dir/$name\" \"/etc/ssh/$name\" ||\n      cp -p \"/etc/ssh/$name\" \"/etc/ssh/$name.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\"\n    install -m 644 \"$dir/$name\" \"/etc/ssh/$name\"\n  done\nfi\nrm -rf \"$dir\""
+						}
+					]
+				},
+				{
+					"title": "Tell SSH to show the banner",
+					"what": "Writes the SSH setting for the banner and turns off the line about the last login, as the summary shows that too. Then it tests all SSH settings. If SSH does not accept them, the old file comes back, or the new one is removed when there was none. Then the script stops.",
+					"why": "A wrong SSH setting could keep you from logging in, so it is tested before SSH reads it.",
+					"files": [
+						{
+							"path": "/tmp/tmp.<random>/previous",
+							"action": "create",
+							"temporary": true,
+							"what": "A copy of the old file, to put back when SSH does not accept the new one.",
+							"when": "When there is an old file."
+						},
+						{
+							"path": "/etc/ssh/sshd_config.d/10-login-messages.conf",
+							"action": "create",
+							"backup": "/etc/ssh/sshd_config.d/10-login-messages.conf.<utcTime>.bak",
+							"what": "Writes the whole file again, with Banner and PrintLastLog. A copy is saved first, only of a file that is not from these scripts."
+						},
+						{
+							"path": "/run/sshd",
+							"action": "create",
+							"what": "An empty folder that the SSH server needs for the test. It is gone after a restart.",
+							"when": "When it is missing."
+						}
+					],
+					"effects": [
+						{ "kind": "service", "name": "ssh or sshd", "action": "Reads its settings again. SSH sessions that are open stay open.", "why": "Debian and Ubuntu call it ssh, other systems sshd. A service that does not run is not started." }
+					],
+					"manual": [
+						{
+							"note": "SSH reads the new settings only when the test is good. Else the old file comes back, or the new one is removed. A file that you make this way is yours, so an uninstall with the script leaves it, and the banner too. Keep this session open and try a login in a second one.",
+							"runAs": "root",
+							"code": "file=/etc/ssh/sshd_config.d/10-login-messages.conf\n[ ! -f \"$file\" ] || grep -Eqs '^(#|//) (fus: |Written by )' \"$file\" ||\n\tcp -p \"$file\" \"$file.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\"\nold=$(mktemp)\n[ ! -f \"$file\" ] || cp -p \"$file\" \"$old\"\nprintf '%s\\n' 'Banner /etc/ssh/login-banner.txt' 'PrintLastLog no' >\"$file\"\nmkdir -p /run/sshd\nif sshd -t; then\n  service=sshd\n  ! systemctl cat ssh.service >/dev/null 2>&1 || service=ssh\n  systemctl try-reload-or-restart \"$service\"\nelif [ -s \"$old\" ]; then\n  cp -p \"$old\" \"$file\"\n  echo 'SSH did not accept the settings, so the old file is back.'\nelse\n  rm -f \"$file\"\n  echo 'SSH did not accept the settings, so the file was removed.'\nfi\nrm -f \"$old\""
+						}
+					]
+				},
+				{
+					"title": "Show the summary at each login",
+					"what": "From now on, each SSH login shows the user, the address it came from, the last login, the system, disk and memory. It also counts alerts of the last 24 hours from SSH, Fail2Ban, the firewall and the updates. It prints nothing for file copies and single commands. For each alert it names a command to look at it. That is a short one, such as ssh-review, when the settings of the Shell profile script are in your ~/.bashrc or ~/.zshrc. Else it is one that the system has, such as sudo journalctl.",
+					"why": "It only reads. For some logs it uses sudo, but only when sudo asks for no password.",
+					"when": "At each SSH login, after the script is done.",
+					"files": [
+						{
+							"path": "~/.Xauthority",
+							"action": "modify",
+							"what": "Adds the key for windows that are sent over SSH. SSH does this itself when there is no sshrc.",
+							"when": "Only when you log in with X11 forwarding and xauth is installed."
+						}
+					],
+					"manual": [
+						{
+							"note": "See the summary at any time.",
+							"runAs": "user",
+							"code": "LOGIN_SUMMARY_FORCE=1 sh /etc/ssh/sshrc"
+						}
+					]
+				}
+			]
+		},
+		{
+			"id": "uninstall",
+			"title": "Uninstall",
+			"flags": ["--uninstall"],
+			"steps": [
+				{
+					"title": "Check the machine",
+					"what": "Does the same checks as the set up. Without an SSH server it stops and removes nothing."
+				},
+				{
+					"title": "Remove the SSH setting",
+					"what": "Moves our SSH setting aside and tests the other settings. If SSH does not accept them without it, the file comes back, the script stops and nothing is removed. Else the file is deleted, and SSH reads its settings again.",
+					"when": "Only when the file is there and this script wrote it. One of your own stays, and then the banner stays too.",
+					"files": [
+						{
+							"path": "/etc/ssh/sshd_config.d/10-login-messages.conf",
+							"action": "delete",
+							"what": "The setting for the banner and the last login."
+						},
+						{
+							"path": "/etc/ssh/sshd_config.d/10-login-messages.conf.off",
+							"action": "create",
+							"temporary": true,
+							"what": "The same file during the test. SSH reads only names that end in .conf."
+						},
+						{
+							"path": "/run/sshd",
+							"action": "create",
+							"what": "An empty folder that the SSH server needs for the test. It is gone after a restart.",
+							"when": "When it is missing."
+						}
+					],
+					"effects": [
+						{ "kind": "service", "name": "ssh or sshd", "action": "Reads its settings again. SSH sessions that are open stay open." }
+					],
+					"manual": [
+						{
+							"note": "The file goes only when SSH accepts its settings without it. It also removes a file that you made by hand, so look at it first.",
+							"runAs": "root",
+							"code": "file=/etc/ssh/sshd_config.d/10-login-messages.conf\nif [ -e \"$file\" ]; then\n  mv \"$file\" \"$file.off\"\n  mkdir -p /run/sshd\n  if sshd -t; then\n    rm -f \"$file.off\"\n    service=sshd\n    ! systemctl cat ssh.service >/dev/null 2>&1 || service=ssh\n    systemctl try-reload-or-restart \"$service\"\n  else\n    mv \"$file.off\" \"$file\"\n    echo 'SSH does not accept its settings without this file, so it is back.'\n  fi\nfi"
+						}
+					]
+				},
+				{
+					"title": "Put the banner aside",
+					"what": "Gives the banner another name, so you keep what you changed in it. Nobody sees it anymore.",
+					"when": "Only when our SSH setting was there.",
+					"files": [
+						{
+							"path": "/etc/ssh/login-banner.txt",
+							"action": "move",
+							"backup": "/etc/ssh/login-banner.txt.<utcTime>.bak",
+							"what": "Gets the name with .bak at the end."
+						}
+					],
+					"manual": [
+						{
+							"note": "Do the step before first, so SSH does not look for the file anymore.",
+							"runAs": "root",
+							"code": "file=/etc/ssh/login-banner.txt\n[ ! -f \"$file\" ] || [ -e /etc/ssh/sshd_config.d/10-login-messages.conf ] || mv \"$file\" \"$file.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\""
+						}
+					]
+				},
+				{
+					"title": "Remove the login summary",
+					"what": "Deletes the summary. A file of yours that the set up replaced is still in /etc/ssh, with a name that ends in .bak. The script does not put it back.",
+					"when": "Only when this script wrote the file. An sshrc of your own stays.",
+					"files": [
+						{ "path": "/etc/ssh/sshrc", "action": "delete", "what": "The login summary." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "if grep -Eqs '^# (fus: |Written by )' /etc/ssh/sshrc; then rm -f /etc/ssh/sshrc; fi"
+						}
+					]
+				}
+			]
+		}
+	]
+}

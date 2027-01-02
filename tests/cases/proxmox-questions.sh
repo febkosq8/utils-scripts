@@ -269,7 +269,7 @@ check all-typed "the command has exactly the options of the answers, without the
 # The questions take a while, so a time taken after them would not match the name of the state file.
 made_time=$(sed -n 's/^<div>Made \(.*\) by .*/\1/p' "$runs/all-typed/note")
 check all-typed "the time in the note is a full UTC time" grep -Eqx "$time_pattern" <<< "$made_time"
-check all-typed "there is a state file with that time" test -f "$state_folder/proxmox-container-$(tr ' :' '_-' <<< "$made_time").log"
+check all-typed "there is a state file with that time" test -f "$state_folder/$(tr ' :' '_-' <<< "$made_time")-proxmox-container.log"
 
 test_case "ask: container, Fail2Ban can ban this host"
 check all-typed "the row of this host has its address on the bridge" shows "\[on\]   Never ban this host  192.0.2.5  *Proxmox can"

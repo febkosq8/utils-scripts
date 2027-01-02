@@ -84,9 +84,16 @@ build_store() {
         exec '"$real_install"' "${arguments[@]}"'
     fake systemctl '
         echo "systemctl $*" >> "$TEST_FOLDER/calls"
-        case "$*" in "is-enabled --quiet ssh.socket") [ -f "$TEST_FOLDER/flag.ssh-socket" ] ;; esac'
+        case "$*" in
+            "is-enabled --quiet ssh.socket"|"is-active --quiet ssh.socket") [ -f "$TEST_FOLDER/flag.ssh-socket" ] ;;
+            "show -p MainPID ssh.service") echo MainPID=77 ;;
+        esac'
     fake uname 'case $* in -n) echo proxmox ;; *) exec '"$STORE"'/tools/uname "$@" ;; esac'
-    fake ss '[ -f "$TEST_FOLDER/flag.ssh-port-closed" ] || echo LISTEN'
+    # SSH listens on the port that is asked for, as in "sport = :22".
+    fake ss '
+        [ ! -f "$TEST_FOLDER/flag.ssh-port-closed" ] || exit 0
+        case $2 in "sport = :"*) ;; *) echo LISTEN; exit ;; esac
+        for address in 0.0.0.0 "[::]"; do echo "LISTEN 0 128 $address:${2#*:} $address:* users:((\"sshd\",pid=77,fd=3))"; done'
     # A short real sleep, not ":": the scripts wait a second for a free state-file name, and a no-op sleep turns that wait into a
     # spin that starts a "date" process per round.
     fake sleep 'exec '"$real_sleep"' 0.25'

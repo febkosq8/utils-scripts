@@ -2,7 +2,7 @@
 # Reads SSH keys and names from GitHub, the web and this machine. Needs common.sh and questions.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.12.3
+# Version: 1.12.4
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Usage: github_name VALUE. Prints the account name in a name or github.com address, or nothing if it is neither.
@@ -22,20 +22,20 @@ check_github() {
 # They go into $profile_name and $profile_email. If it fails, $problem says why.
 # The script itself has check_git_name and check_git_email, as their texts differ.
 github_profile() {
-    profile_dir=$(mktemp -d)
-    : >"$profile_dir/answer"
+    fetch_dir=$(mktemp -d)
+    : >"$fetch_dir/answer"
     log "Reading the name and email of 'github.com/$1' for Git."
     show_command curl -q -s -g --proto '=https' --connect-timeout 10 --max-time 20 --max-filesize 65536 \
-        -o "$profile_dir/answer" -w '%{http_code}' "https://api.github.com/users/$1"
+        -o "$fetch_dir/answer" -w '%{http_code}' "https://api.github.com/users/$1"
     busy_start "Reading github.com/$1..."
     # Https only, no redirects, no settings from a .curlrc, and limits on time and size.
     code=$(ulimit -f 256; curl -q -s -g --proto '=https' --connect-timeout 10 --max-time 20 --max-filesize 65536 \
-        -o "$profile_dir/answer" -w '%{http_code}' "https://api.github.com/users/$1" 2>/dev/null) || code="curl error $?"
+        -o "$fetch_dir/answer" -w '%{http_code}' "https://api.github.com/users/$1" 2>/dev/null) || code="curl error $?"
     busy_stop
     debug "GitHub answered for '$1' with '$code'."
     # Without control characters: the one-byte ones, then the two-byte ones of UTF-8.
-    profile=$(LC_ALL=C tr -d '\000-\037\177' <"$profile_dir/answer" | LC_ALL=C sed "s/$(printf '\302')[$(printf '\200')-$(printf '\237')]//g")
-    rm -rf "$profile_dir"
+    profile=$(LC_ALL=C tr -d '\000-\037\177' <"$fetch_dir/answer" | LC_ALL=C sed "s/$(printf '\302')[$(printf '\200')-$(printf '\237')]//g")
+    rm -rf "$fetch_dir"
     login=$(profile_field login)
     account_id=$(profile_field id)
     profile_name=$(profile_field name | sed 's/^ *//; s/ *$//')

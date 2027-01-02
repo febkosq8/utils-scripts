@@ -4,7 +4,7 @@
 # create-user.sh writes the same block. A change to its format goes in create-user.sh, add-keys.sh and add-keys.ps1 at once.
 set -eu
 
-version='1.0.0'
+version='1.0.1'
 
 # Prints the time in UTC, such as 25-Dec-2026 17:05:04 UTC.
 utc_time() {
@@ -20,19 +20,28 @@ log_error() {
 }
 
 umask 077
-key_file=$(mktemp)
+key_file=
 new_file=
 report_file=
 output_file=
 backup_file=
 cleanup() {
-    rm -f "$key_file"
+    [ -z "$key_file" ] || rm -f "$key_file"
     [ -z "$new_file" ] || rm -f "$new_file"
     [ -z "$report_file" ] || rm -f "$report_file"
     [ -z "$output_file" ] || rm -f "$output_file"
     [ -z "$backup_file" ] || rm -f "$backup_file"
 }
 trap cleanup 0
+# Without these, dash skips the cleanup when a signal ends the script, such as Ctrl-C.
+trap_signals() {
+    trap 'exit 129' 1
+    trap 'exit 130' 2
+    trap 'exit 131' 3
+    trap 'exit 143' 15
+}
+trap_signals
+key_file=$(mktemp)
 new_file=$(mktemp)
 report_file=$(mktemp)
 keys_url='https://github.com/febkosq8/utils-scripts/releases/latest/download/ssh-keys.pub'
@@ -270,7 +279,7 @@ else
     backup_file=$(mktemp "$ssh_dir/.authorized_keys.backup.XXXXXX")
     cat "$real_file" > "$backup_file"
     log "Writing into '$real_file' itself. Until that is done, a copy of it is in '$backup_file'."
-    trap '' 1 2 15
+    trap '' 1 2 3 15
     if ! cat "$output_file" > "$real_file"; then
         cat "$backup_file" > "$real_file" || :
         if [ "$(cat "$real_file")" = "$(cat "$backup_file")" ]; then
@@ -281,7 +290,7 @@ else
         fi
         exit 1
     fi
-    trap - 1 2 15
+    trap_signals
 fi
 
 while IFS= read -r line; do log "$line"; done <"$report_file"

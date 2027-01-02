@@ -1,0 +1,427 @@
+{
+	"$schema": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
+	"schemaVersion": 1,
+	"script": "tailscale",
+	"scriptVersion": "1.10.1",
+	"shared": true,
+	"runs": [
+		{
+			"id": "set-up",
+			"title": "Set up",
+			"steps": [
+				{
+					"title": "Check the machine",
+					"what": "Looks if it runs as root. In a container it also looks for /dev/net/tun. If one is missing, it stops and changes nothing.",
+					"why": "Tailscale needs /dev/net/tun to make its network device. A container gets it from its host."
+				},
+				{
+					"title": "Ask what Tailscale should do",
+					"what": "Shows a list: share a network, be an exit node, and use networks that others share. What is on now starts ticked. An option on the command line answers its question.",
+					"when": "Only on a terminal, without --defaults, and for what no option gave.",
+					"flags": ["--tailscale-routes", "--tailscale-exit-node", "--tailscale-accept-routes", "--defaults"],
+					"files": [
+						{
+							"path": "/tmp/<randomName>/line",
+							"action": "create",
+							"temporary": true,
+							"what": "A pipe for the keys that you press.",
+							"why": "It is removed as soon as it is open."
+						}
+					]
+				},
+				{
+					"title": "Install Tailscale",
+					"what": "Downloads the installer of Tailscale and runs it. It adds the package source of Tailscale and installs the package. On Arch the package comes from Arch itself.",
+					"when": "Only when the command tailscale is not there yet.",
+					"files": [
+						{
+							"path": "/tmp/<randomName>/install.sh",
+							"action": "create",
+							"temporary": true,
+							"what": "The installer of Tailscale.",
+							"why": "It is saved first, so a download that breaks off never runs."
+						},
+						{
+							"path": "/usr/share/keyrings/tailscale-archive-keyring.gpg",
+							"action": "create",
+							"what": "The key that signs the packages of Tailscale.",
+							"when": "On apt systems. The installer writes it."
+						},
+						{
+							"path": "/etc/apt/sources.list.d/tailscale.list",
+							"action": "create",
+							"what": "The package source of Tailscale.",
+							"when": "On apt systems. The installer writes it."
+						},
+						{
+							"path": "/etc/yum.repos.d/tailscale.repo",
+							"action": "create",
+							"what": "The package source of Tailscale.",
+							"when": "On dnf systems. The installer writes it."
+						}
+					],
+					"effects": [
+						{ "kind": "download", "name": "https://tailscale.com/install.sh", "action": "Downloads it and runs it as root." },
+						{ "kind": "package", "name": "tailscale", "action": "Installs it." },
+						{ "kind": "package", "name": "tailscale-archive-keyring", "action": "Installs it on apt systems.", "why": "It keeps the key of the package source up to date." },
+						{ "kind": "package", "name": "dnf config-manager", "action": "The installer adds this part of dnf on dnf systems.", "why": "It adds the package source." }
+					],
+					"manual": [
+						{
+							"note": "The same installer as the script uses. It picks the right way for your system.",
+							"runAs": "root",
+							"code": "dir=$(mktemp -d)\ncurl -fsSL https://tailscale.com/install.sh -o \"$dir/install.sh\" && sh \"$dir/install.sh\"\nrm -rf \"$dir\""
+						}
+					]
+				},
+				{
+					"title": "Start the Tailscale service",
+					"what": "Starts Tailscale now and at each boot.",
+					"files": [
+						{
+							"path": "/etc/systemd/system/multi-user.target.wants/tailscaled.service",
+							"action": "create",
+							"what": "A link that starts the service at boot.",
+							"when": "When it is not there yet. systemctl enable makes it."
+						},
+						{
+							"path": "/var/lib/tailscale",
+							"action": "create",
+							"what": "The service keeps its state here, and later the sign-in of this device.",
+							"when": "At the first start of the service."
+						}
+					],
+					"effects": [
+						{ "kind": "service", "name": "tailscaled", "action": "Turns it on at boot and starts it." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "systemctl enable --now tailscaled"
+						}
+					]
+				},
+				{
+					"title": "Sign in",
+					"what": "Shows a link. Open it and sign in to add this device to your Tailscale network. The script waits for that.",
+					"when": "Only when this device is not signed in yet, and not with --tailscale-sign-in-later.",
+					"flags": ["--tailscale-sign-in-later"],
+					"files": [
+						{
+							"path": "/var/lib/tailscale/tailscaled.state",
+							"action": "modify",
+							"what": "The Tailscale service saves the sign-in and the settings of this device here."
+						}
+					],
+					"effects": [
+						{ "kind": "other", "name": "Your Tailscale account", "action": "This device is added to it." }
+					],
+					"manual": [
+						{
+							"note": "Open the link that it prints. Nothing happens when this device is signed in already.",
+							"runAs": "root",
+							"code": "tailscale status >/dev/null 2>&1 || tailscale up"
+						}
+					]
+				},
+				{
+					"title": "Turn on Tailscale DNS and automatic updates",
+					"what": "Lets this device find your other devices by name, and lets Tailscale update itself. If you turned one of them off before, it stays off.",
+					"when": "Only when this device is signed in. A system where Tailscale cannot update itself gets a warning.",
+					"files": [
+						{
+							"path": "/var/lib/tailscale/tailscaled.state",
+							"action": "modify",
+							"what": "The Tailscale service saves the two settings here."
+						},
+						{
+							"path": "/etc/resolv.conf",
+							"action": "modify",
+							"backup": "/etc/resolv.pre-tailscale-backup.conf",
+							"what": "The Tailscale service puts its own DNS server in it.",
+							"why": "Names of your devices then work.",
+							"when": "Only on systems where no other service, such as systemd-resolved, takes the DNS settings from Tailscale."
+						}
+					],
+					"effects": [
+						{ "kind": "setting", "name": "accept-dns", "action": "Turns it on." },
+						{ "kind": "setting", "name": "auto-update", "action": "Turns it on." }
+					],
+					"manual": [
+						{
+							"note": "It first looks at the settings of now, so what you turned off stays off.",
+							"runAs": "root",
+							"code": "prefs=$(tailscale debug prefs | tr -d ' \\t\\n')\ncase $prefs in ''|*'\"CorpDNS\":false'*) ;; *) tailscale set --accept-dns=true ;; esac\ncase $prefs in ''|*'\"AutoUpdate\":{'*'\"Apply\":false'*) ;; *) tailscale set --auto-update=true ;; esac"
+						}
+					]
+				},
+				{
+					"title": "Use the networks that other devices share",
+					"what": "Lets this device reach networks behind your other Tailscale devices.",
+					"when": "Only when you ticked it or gave the option. With --tailscale-sign-in-later it waits for the sign-in.",
+					"flags": ["--tailscale-accept-routes"],
+					"files": [
+						{
+							"path": "/var/lib/tailscale/tailscaled.state",
+							"action": "modify",
+							"what": "The Tailscale service saves the setting here."
+						}
+					],
+					"effects": [
+						{ "kind": "setting", "name": "accept-routes", "action": "Turns it on." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "tailscale set --accept-routes=true"
+						}
+					]
+				},
+				{
+					"title": "Turn off what lost its tick",
+					"what": "Turns off the shared networks, the exit node or the use of networks of others. Other devices lose what this one shared. If you are connected through that, your connection ends.",
+					"when": "Only for what was on and what you unticked in the list. A run without questions turns nothing off.",
+					"files": [
+						{
+							"path": "/var/lib/tailscale/tailscaled.state",
+							"action": "modify",
+							"what": "The Tailscale service saves the settings here."
+						}
+					],
+					"effects": [
+						{ "kind": "setting", "name": "accept-routes", "action": "Turns it off." },
+						{ "kind": "setting", "name": "advertise-routes", "action": "Empties it." },
+						{ "kind": "setting", "name": "advertise-exit-node", "action": "Turns it off." }
+					],
+					"manual": [
+						{
+							"note": "Run only the lines for what you want to turn off.",
+							"runAs": "root",
+							"code": "tailscale set --accept-routes=false\ntailscale set --advertise-routes=\ntailscale set --advertise-exit-node=false"
+						}
+					]
+				},
+				{
+					"title": "Turn on network forwarding",
+					"what": "Lets this machine pass on traffic between networks, now and after each boot.",
+					"why": "Without it, a shared network or an exit node does not work.",
+					"when": "Only when you share a network or offer an exit node.",
+					"flags": ["--tailscale-routes", "--tailscale-exit-node"],
+					"files": [
+						{
+							"path": "/etc/sysctl.d/99-tailscale.conf",
+							"action": "create",
+							"backup": "/etc/sysctl.d/99-tailscale.conf.<utcTime>.bak",
+							"what": "Writes the whole file again. A copy is saved first, only of a file that is not from these scripts.",
+							"why": "The system reads it at each boot."
+						}
+					],
+					"effects": [
+						{ "kind": "setting", "name": "net.ipv4.ip_forward", "action": "Sets it to 1." },
+						{ "kind": "setting", "name": "net.ipv6.conf.all.forwarding", "action": "Sets it to 1." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "file=/etc/sysctl.d/99-tailscale.conf\n[ ! -f \"$file\" ] || grep -Eqs '^(#|//) (fus: |Written by )' \"$file\" ||\n\tcp -p \"$file\" \"$file.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\"\nprintf '%s\\n' 'net.ipv4.ip_forward = 1' 'net.ipv6.conf.all.forwarding = 1' >\"$file\"\nsysctl -p \"$file\""
+						}
+					]
+				},
+				{
+					"title": "Offer the networks and the exit node",
+					"what": "Tells Tailscale which networks this device shares, and that others can go online through it. You must still approve it in the admin console of Tailscale. After that, your other devices reach those networks.",
+					"when": "Only when you asked for it. With --tailscale-sign-in-later it waits for the sign-in.",
+					"flags": ["--tailscale-routes", "--tailscale-exit-node"],
+					"files": [
+						{
+							"path": "/var/lib/tailscale/tailscaled.state",
+							"action": "modify",
+							"what": "The Tailscale service saves the settings here."
+						}
+					],
+					"effects": [
+						{ "kind": "setting", "name": "advertise-routes", "action": "Sets it to your networks. Networks that were shared before and are not in the list are not shared anymore." },
+						{ "kind": "setting", "name": "advertise-exit-node", "action": "Turns it on." }
+					],
+					"manual": [
+						{
+							"note": "Share networks. Put a comma between two of them. Then approve it at https://login.tailscale.com/admin/machines.",
+							"runAs": "root",
+							"code": "networks='<networkRange>,<networkRange>'\ntailscale set \"--advertise-routes=$networks\""
+						},
+						{
+							"note": "Offer an exit node. Then approve it in the same place.",
+							"runAs": "root",
+							"code": "tailscale set --advertise-exit-node=true"
+						}
+					]
+				},
+				{
+					"title": "Show the command for a later sign-in",
+					"what": "Prints one command that signs in and then sets all that had to wait. The script does not run it.",
+					"when": "Only with --tailscale-sign-in-later, on a device that is not signed in.",
+					"flags": ["--tailscale-sign-in-later"],
+					"manual": [
+						{
+							"note": "Add the settings that you want before the last part, such as tailscale set --accept-routes=true.",
+							"runAs": "root",
+							"code": "tailscale up && tailscale set --accept-dns=true && tailscale set --auto-update=true"
+						}
+					]
+				},
+				{
+					"title": "Check SSH over Tailscale",
+					"what": "Looks if the UFW firewall lets SSH in over Tailscale. If not, it tells you to run the firewall script. It opens nothing itself.",
+					"when": "Not with --tailscale-sign-in-later on a device that is not signed in, and not when the firewall step comes later in the same machine setup.",
+					"files": [
+						{
+							"path": "/run/sshd",
+							"action": "create",
+							"what": "An empty folder that the SSH server needs to show its settings. It is gone after a restart.",
+							"when": "Only when UFW is on and the folder is missing."
+						}
+					],
+					"manual": [
+						{
+							"note": "Look for a rule that allows SSH on tailscale0.",
+							"runAs": "root",
+							"code": "ufw status"
+						}
+					]
+				}
+			]
+		},
+		{
+			"id": "uninstall",
+			"title": "Uninstall",
+			"flags": ["--uninstall"],
+			"steps": [
+				{
+					"title": "Check that SSH works without Tailscale",
+					"what": "Reads the SSH port and the UFW rules. When the firewall lets SSH in only over Tailscale, or not at all, it stops and removes nothing.",
+					"why": "Without this check you could lock yourself out.",
+					"files": [
+						{
+							"path": "/run/sshd",
+							"action": "create",
+							"what": "An empty folder that the SSH server needs to show its settings. It is gone after a restart.",
+							"when": "Only when UFW is on, an SSH server is installed and the folder is missing."
+						}
+					]
+				},
+				{
+					"title": "Ask if the sign-in stays",
+					"what": "Asks if the sign-in of this device must stay. Yes is the default, also when the script cannot ask.",
+					"when": "Only when /var/lib/tailscale is there, and not with --delete-data.",
+					"flags": ["--delete-data", "--defaults"],
+					"files": [
+						{
+							"path": "/tmp/<randomName>/line",
+							"action": "create",
+							"temporary": true,
+							"what": "A pipe for the keys that you press.",
+							"when": "Only when it asks."
+						}
+					]
+				},
+				{
+					"title": "Stop Tailscale",
+					"what": "Stops the service and keeps it from starting at boot. If you are connected over Tailscale, your connection ends here.",
+					"files": [
+						{
+							"path": "/etc/systemd/system/multi-user.target.wants/tailscaled.service",
+							"action": "delete",
+							"what": "The link that starts the service at boot. systemctl disable removes it."
+						}
+					],
+					"effects": [
+						{ "kind": "service", "name": "tailscaled", "action": "Stops it and turns it off at boot." }
+					],
+					"manual": [
+						{
+							"note": "This can lock you out of SSH, so the commands look at the firewall first. They stop Tailscale only when UFW is off, when there is no SSH server, or when a rule lets SSH in on another way. They also say no to a port list or range. Then look at the rules yourself with ufw status.",
+							"runAs": "root",
+							"code": "safe=yes\nif LC_ALL=C ufw status 2>/dev/null | grep -q 'Status: active' && command -v sshd >/dev/null; then\n  safe=no\n  mkdir -p /run/sshd\n  for port in $(sshd -T | awk '$1 == \"port\" { print $2 }'); do\n    [ \"$port\" != 22 ] || port='(22|OpenSSH|SSH)'\n    ! LC_ALL=C ufw show added | sed \"s/ comment '.*//\" | awk -v port=\"$port\" '\n      $0 !~ \" \" port \"(/tcp)?( |$)\" || / out | proto udp/ { next }\n      /^ufw (deny|reject) / { exit }\n      / on tailscale0 | from (100\\.|fd7a:)/ { next }\n      /^ufw (allow|limit) / { open = 1; exit }\n      END { exit !open }' || safe=yes\n  done\nfi\nif [ \"$safe\" = yes ]; then\n  systemctl disable --now tailscaled\nelse\n  echo 'SSH is not open without Tailscale. Allow it on another network first. Nothing was changed.'\nfi"
+						}
+					]
+				},
+				{
+					"title": "Remove the packages",
+					"what": "Removes the packages of Tailscale that are installed. Then it looks if the command is really gone, and stops if it is not.",
+					"effects": [
+						{ "kind": "package", "name": "tailscale", "action": "Removes it." },
+						{ "kind": "package", "name": "tailscale-archive-keyring", "action": "Removes it on apt systems." }
+					],
+					"manual": [
+						{
+							"note": "It removes them only when the service is stopped. So do the step before first, as it checks that you can still log in.",
+							"systems": ["apt"],
+							"runAs": "root",
+							"code": "systemctl is-active --quiet tailscaled || apt-get remove -y $(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\\n' tailscale tailscale-archive-keyring 2>/dev/null | awk '/^.i/ { print $2 }')"
+						},
+						{
+							"note": "It removes the package only when the service is stopped. So do the step before first, as it checks that you can still log in.",
+							"systems": ["dnf"],
+							"runAs": "root",
+							"code": "systemctl is-active --quiet tailscaled || dnf --setopt=clean_requirements_on_remove=False remove -y tailscale"
+						},
+						{
+							"note": "It removes the package only when the service is stopped. So do the step before first, as it checks that you can still log in.",
+							"systems": ["pacman"],
+							"runAs": "root",
+							"code": "systemctl is-active --quiet tailscaled || pacman -R --noconfirm tailscale"
+						}
+					]
+				},
+				{
+					"title": "Remove the package source",
+					"what": "Removes the files that told the system where to get Tailscale.",
+					"files": [
+						{ "path": "/etc/apt/sources.list.d/tailscale.list", "action": "delete", "what": "The package source for apt.", "when": "When it is there." },
+						{ "path": "/usr/share/keyrings/tailscale-archive-keyring.gpg", "action": "delete", "what": "The key for apt.", "when": "When it is there." },
+						{ "path": "/etc/yum.repos.d/tailscale.repo", "action": "delete", "what": "The package source for dnf.", "when": "When it is there." }
+					],
+					"manual": [
+						{
+							"systems": ["apt", "dnf"],
+							"runAs": "root",
+							"code": "rm -f /etc/apt/sources.list.d/tailscale.list /usr/share/keyrings/tailscale-archive-keyring.gpg /etc/yum.repos.d/tailscale.repo"
+						}
+					]
+				},
+				{
+					"title": "Remove the forwarding file",
+					"what": "Removes our file that turns on network forwarding at boot. Forwarding stays on until the next restart.",
+					"why": "Another program, such as Docker, can need forwarding now.",
+					"when": "Only when this script wrote the file. One of your own stays, and so does a copy that the set up saved.",
+					"files": [
+						{ "path": "/etc/sysctl.d/99-tailscale.conf", "action": "delete", "what": "The setting for the next boot." }
+					],
+					"manual": [
+						{
+							"note": "This removes only a file of the script. If you made the file by hand, delete it yourself.",
+							"runAs": "root",
+							"code": "file=/etc/sysctl.d/99-tailscale.conf\nif grep -Eqs '^# (fus: |Written by )' \"$file\"; then rm -f \"$file\"; fi"
+						}
+					]
+				},
+				{
+					"title": "Delete the sign-in",
+					"what": "Deletes the sign-in and the settings of this device for good. A later install must sign in again. When the folder is a link or has something mounted in it, all of it stays.",
+					"when": "Only with --delete-data, or when you said that it must not stay.",
+					"flags": ["--delete-data"],
+					"files": [
+						{ "path": "/var/lib/tailscale", "action": "delete", "what": "The whole folder, with the sign-in." }
+					],
+					"manual": [
+						{
+							"note": "This deletes the sign-in for good. This device also stays in your account until you remove it at https://login.tailscale.com/admin/machines.",
+							"runAs": "root",
+							"code": "folder=/var/lib/tailscale\nif systemctl is-active --quiet tailscaled; then\n  echo 'Tailscale still runs. Stop it first.'\nelif [ -L \"$folder\" ] || grep -qsF -e \" $folder \" -e \" $folder/\" /proc/self/mounts; then\n  echo \"'$folder' is a link or has something mounted in it. It stays.\"\nelse\n  rm -rf \"$folder\"\nfi"
+						}
+					]
+				}
+			]
+		}
+	]
+}

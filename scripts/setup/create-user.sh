@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.13.0'
+version='1.13.1'
 title='User setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Creates a sudo user and gives it SSH keys. An existing user is kept and updated.'
@@ -983,6 +983,7 @@ EOF
             warn "Choose a password for '$user'. It is needed for sudo."
             show_command passwd "$user"
             state_flush
+            take_terminal || :
             # passwd can stop after a typing error, so it gets three tries.
             passwd "$user" </dev/tty || passwd "$user" </dev/tty || passwd "$user" </dev/tty ||
                 warn "User '$user' still has no password, so sudo will not work yet. Run: sudo passwd $user"

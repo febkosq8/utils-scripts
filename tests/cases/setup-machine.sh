@@ -253,18 +253,19 @@ check_step_options $(printf '%s\n' $all_steps | awk 'NR % 3 == 2')
 reset_system
 fake_users me
 fake_all_steps
-fake_step git 'exit 7'
+fake_step git 'echo "git update variable: $FEBKOSQ8_NO_SYSTEM_UPDATE" >> "'"$test_folder"'/calls"; exit 7'
 touch "$test_folder/flag.no-download.tailscale.sh"
 sed -i.whole '$d' "$test_folder/steps/docker.sh"
 test_case "setup-machine: a step that fails or cannot be downloaded does not stop the others"
-SUDO_USER=me run_script failures setup-machine.sh --defaults --no-state-file --steps git,tailscale,docker,cloudflared
+SUDO_USER=me run_script failures setup-machine.sh --defaults --no-system-update --no-state-file --steps git,tailscale,docker,cloudflared
 check failures "exit code 1" has_exit_code 1
 check failures "only whole scripts run, and the last one too" equals 'git cloudflared' "$(steps_run failures)"
 check failures "the table has the failed step" shows "^git  *Failed  *[0-9ms ]*  Exit code '7'$"
 check failures "the table has the step without a download" shows '^tailscale  *Failed .*No download$'
 check failures "the table has the step that went well" shows '^cloudflared  *Done '
 check failures "a command for only the failed steps" shows \
-    'setup-machine.sh | sudo sh -s -- --steps git,tailscale,docker --user me --defaults --no-state-file$'
+    'setup-machine.sh | sudo sh -s -- --steps git,tailscale,docker --user me --no-system-update --defaults --no-state-file$'
+check failures "a step that runs as the user gets --no-system-update as a variable" called "git update variable: 1"
 check failures "no step that needs it worked, so nothing about the session" not shows "Keep this session open\|Log out and in again"
 check failures "the steps leave no state file either" equals '--defaults --no-state-file' "$(options_of failures git)"
 
@@ -276,13 +277,17 @@ arrow_down=$'\e[B'
 test_case "setup-machine: the questions choose the user and the steps, and lead back to the table"
 # The second user. Then only base-system, back to the table, and latest-git with it. The three programs that lost their tick stay.
 # The last Enter is for Quit.
-answer_script asked setup-machine.sh "2|c |\$|$arrow_down$arrow_down |||||"
+answer_script asked setup-machine.sh "2|c |\$|$arrow_down$arrow_down |||||" --no-system-update
 check asked "exit code 0" has_exit_code 0
 check asked "the top of the screen has the name and version" shows "^Machine setup $(version_of setup-machine.sh)$"
 check asked "the line below it has the machine and the user" shows "^Host 'proxmox'  /  <none>  /  User 'me'$"
 check asked "that is not in the state file" not state_file_has "^Host 'proxmox'"
 check asked "the ticked steps run" equals 'base-system latest-git' "$(steps_run asked)"
-check asked "the steps get no --defaults" equals '' "$(options_of asked base-system)"
+check asked "base-system gets no --defaults, but --no-system-update" equals '--no-system-update' "$(options_of asked base-system)"
+check asked "latest-git does not have that option" equals '' "$(options_of asked latest-git)"
+check asked "the review page says that the update is skipped" shows "^  Skip  *system update  *Installed packages keep their version"
+check asked "it says that latest-git still updates Git" shows "^  Take care  *latest-git  *It still updates Git"
+check asked "nothing says that all is updated" not shows "Updates all packages\|Updates the system"
 
 #@ setup-machine
 # The fakes have Fail2Ban, Docker and cloudflared.

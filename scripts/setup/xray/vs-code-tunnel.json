@@ -1,0 +1,238 @@
+{
+	"$schema": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
+	"schemaVersion": 1,
+	"script": "vs-code-tunnel",
+	"scriptVersion": "2.2.1",
+	"shared": true,
+	"runs": [
+		{
+			"id": "set-up",
+			"title": "Set up",
+			"steps": [
+				{
+					"title": "Check the machine",
+					"what": "Looks if it runs as a normal user without sudo, and if Microsoft has a program for this processor. If not, it stops and changes nothing.",
+					"why": "Whoever opens the tunnel can do all that its user can do. With root that would be everything."
+				},
+				{
+					"title": "Look for a tunnel that runs",
+					"what": "Reads the name of a tunnel that you had before, so it keeps that name. A new one gets the name of this computer, up to 20 characters. If the tunnel already runs, the script ends here and changes nothing."
+				},
+				{
+					"title": "Download the program of Microsoft",
+					"what": "Asks Microsoft for the newest version, downloads it and checks that it is whole. It is only the small program for tunnels, not the editor.",
+					"why": "A download that does not match the checksum of Microsoft is not installed.",
+					"files": [
+						{ "path": "/tmp/<randomName>/release", "action": "create", "temporary": true, "what": "The answer of Microsoft, with the address and the checksum." },
+						{ "path": "/tmp/<randomName>/code.tar.gz", "action": "create", "temporary": true, "what": "The download." },
+						{ "path": "/tmp/<randomName>/sum", "action": "create", "temporary": true, "what": "The checksum that the download must have." },
+						{ "path": "/tmp/<randomName>/code", "action": "create", "temporary": true, "what": "The program from the download." },
+						{ "path": "~/.local/bin", "action": "create", "what": "The folder for your own programs.", "when": "When it is missing." },
+						{ "path": "~/.local/bin/code", "action": "create", "what": "The program. An older one with this name is replaced, without a copy.", "why": "It is yours, so it can update itself without root." }
+					],
+					"effects": [
+						{ "kind": "download", "name": "https://update.code.visualstudio.com", "action": "Asks for the newest version and downloads it." }
+					],
+					"manual": [
+						{
+							"note": "It installs the program only when the checksum is right.",
+							"runAs": "user",
+							"code": "case $(uname -m) in\n  x86_64) cpu=x64 ;;\n  aarch64 | arm64) cpu=arm64 ;;\n  *) cpu=none ;; # Microsoft has no program for it, so the download fails.\nesac\ndir=$(mktemp -d)\ncurl -fsSL --proto '=https' \"https://update.code.visualstudio.com/api/update/cli-alpine-$cpu/stable/latest\" -o \"$dir/release\"\nurl=$(sed -n 's/.*\"url\":\"\\([^\"]*\\)\".*/\\1/p' \"$dir/release\")\nsum=$(sed -n 's/.*\"sha256hash\":\"\\([^\"]*\\)\".*/\\1/p' \"$dir/release\")\ncurl -fsSL --proto '=https' \"$url\" -o \"$dir/code.tar.gz\"\nif echo \"$sum  $dir/code.tar.gz\" | sha256sum -c -; then\n  mkdir -p ~/.local/bin\n  tar -xzf \"$dir/code.tar.gz\" -C \"$dir\" code && install -m 755 \"$dir/code\" ~/.local/bin/code\nfi\nrm -rf \"$dir\"\n~/.local/bin/code --version"
+						}
+					]
+				},
+				{
+					"title": "Install the package for user services",
+					"what": "Installs dbus-user-session with sudo.",
+					"why": "The program needs it to make its service.",
+					"when": "Only when it is missing.",
+					"systems": ["apt"],
+					"effects": [
+						{ "kind": "package", "name": "dbus-user-session", "action": "Installs it." }
+					],
+					"manual": [
+						{
+							"systems": ["apt"],
+							"runAs": "root",
+							"code": "apt-get update\napt-get install -y dbus-user-session"
+						}
+					]
+				},
+				{
+					"title": "Let your services start with the computer",
+					"what": "Your own services then run from boot on, also when you are not logged in. This counts for all services of your user. It uses sudo.",
+					"why": "You can then reach the computer after a restart.",
+					"files": [
+						{
+							"path": "/var/lib/systemd/linger/<userName>",
+							"action": "create",
+							"what": "An empty file with your user name. loginctl makes it.",
+							"when": "When it is not there yet."
+						}
+					],
+					"effects": [
+						{ "kind": "user", "name": "<userName>", "action": "Gets lingering: the services of this user start at boot." },
+						{ "kind": "service", "name": "user@<userId>.service", "action": "Starts it when your part of systemd does not run yet." },
+						{ "kind": "service", "name": "dbus.socket", "action": "Starts it for your user, when it is missing after that." }
+					],
+					"manual": [
+						{
+							"runAs": "user",
+							"code": "sudo loginctl enable-linger \"$(id -un)\"\nsudo systemctl start \"user@$(id -u).service\"\nexport XDG_RUNTIME_DIR=\"/run/user/$(id -u)\"\n[ -e \"$XDG_RUNTIME_DIR/bus\" ] || { systemctl --user daemon-reload && systemctl --user start dbus.socket; }"
+						}
+					]
+				},
+				{
+					"title": "Show the commands for a later sign-in",
+					"what": "Prints the two commands that sign in and start the tunnel, and ends. They are the ones of the next two steps.",
+					"when": "With --vscode-tunnel-sign-in-later, with --defaults or without a terminal.",
+					"flags": ["--vscode-tunnel-sign-in-later", "--defaults"]
+				},
+				{
+					"title": "Sign in",
+					"what": "Lets you choose Microsoft or GitHub. Then you open a link and type a code. Whoever gets into that account can open this computer as your user.",
+					"when": "Only when you are not signed in yet.",
+					"files": [
+						{
+							"path": "~/.vscode/cli",
+							"action": "create",
+							"what": "The folder with the settings of the program. When VSCODE_CLI_DATA_DIR is set, it is the folder that this names, also in the steps below.",
+							"when": "When it is missing. The program makes it."
+						},
+						{
+							"path": "~/.vscode/cli/token.json",
+							"action": "create",
+							"what": "The sign-in. The program writes it.",
+							"why": "A keyring is locked after a restart until you log in, and the tunnel could not read it then. So the sign-in is in a file."
+						}
+					],
+					"effects": [
+						{ "kind": "other", "name": "Your GitHub or Microsoft account", "action": "VS Code gets access to it for the tunnel." }
+					],
+					"manual": [
+						{
+							"runAs": "user",
+							"code": "export VSCODE_CLI_USE_FILE_KEYCHAIN=1\n~/.local/bin/code tunnel user show || ~/.local/bin/code tunnel user login"
+						}
+					]
+				},
+				{
+					"title": "Start the tunnel as a service",
+					"what": "Makes a service of your user that runs the tunnel, and starts it. Microsoft may ask you to accept its licence first. From now on this computer opens from anywhere at https://vscode.dev/tunnel/<tunnelName>, for who is in your account.",
+					"files": [
+						{
+							"path": "~/.config/systemd/user/code-tunnel.service",
+							"action": "create",
+							"what": "The service. The program writes it."
+						},
+						{
+							"path": "~/.config/systemd/user/default.target.wants/code-tunnel.service",
+							"action": "create",
+							"what": "A link that starts it with the computer. The program makes it."
+						},
+						{
+							"path": "~/.vscode/cli/code_tunnel.json",
+							"action": "create",
+							"what": "The name and the number of the tunnel. The program writes it."
+						},
+						{
+							"path": "~/.vscode/cli/license_consent.json",
+							"action": "create",
+							"what": "That you accepted the licence. The program writes it.",
+							"when": "After you accept it."
+						},
+						{
+							"path": "~/.vscode/cli/servers",
+							"action": "create",
+							"what": "The parts of VS Code that run on this computer. The program downloads them.",
+							"when": "Later, when you first open this computer through the tunnel."
+						}
+					],
+					"effects": [
+						{ "kind": "service", "name": "code-tunnel", "action": "Turns it on for your user and starts it." },
+						{ "kind": "other", "name": "Your GitHub or Microsoft account", "action": "The tunnel is added to it under its name." }
+					],
+					"manual": [
+						{
+							"note": "This opens your computer to who is in your GitHub or Microsoft account. The name can have up to 20 characters.",
+							"runAs": "user",
+							"code": "export VSCODE_CLI_USE_FILE_KEYCHAIN=1 XDG_RUNTIME_DIR=\"/run/user/$(id -u)\"\nexport DBUS_SESSION_BUS_ADDRESS=\"unix:path=$XDG_RUNTIME_DIR/bus\"\nif [ \"$(id -u)\" -eq 0 ]; then\n  echo 'Do not do this as root. Use your own user.'\nelse\n  name=$(uname -n | cut -d . -f 1 | cut -c 1-20 | tr '[:upper:]' '[:lower:]')\n  ~/.local/bin/code tunnel service install --name \"$name\"\nfi"
+						}
+					]
+				}
+			]
+		},
+		{
+			"id": "uninstall",
+			"title": "Uninstall",
+			"flags": ["--uninstall"],
+			"steps": [
+				{
+					"title": "Ask if the settings stay",
+					"what": "Asks if the settings in ~/.vscode/cli must stay, or those in the folder that VSCODE_CLI_DATA_DIR names. Yes is the default, also when the script cannot ask.",
+					"when": "Only when the folder is there, and not with --delete-data.",
+					"flags": ["--delete-data", "--defaults"],
+					"files": [
+						{
+							"path": "/tmp/<randomName>/line",
+							"action": "create",
+							"temporary": true,
+							"what": "A pipe for the keys that you press.",
+							"when": "Only when it asks."
+						}
+					]
+				},
+				{
+					"title": "Stop the tunnel and remove its service",
+					"what": "Stops the tunnel. If you are connected through it, your connection ends here. Your other services still start with the computer, as that setting stays.",
+					"when": "Only when the service is there.",
+					"files": [
+						{ "path": "~/.config/systemd/user/code-tunnel.service", "action": "delete", "what": "The service." },
+						{ "path": "~/.config/systemd/user/default.target.wants/code-tunnel.service", "action": "delete", "what": "The link that starts it. systemctl disable removes it." }
+					],
+					"effects": [
+						{ "kind": "service", "name": "code-tunnel", "action": "Stops it and turns it off." }
+					],
+					"manual": [
+						{
+							"note": "First make sure that you can reach this computer in another way.",
+							"runAs": "user",
+							"code": "export XDG_RUNTIME_DIR=\"/run/user/$(id -u)\"\nsystemctl --user disable --now code-tunnel.service\nrm -f ~/.config/systemd/user/code-tunnel.service\nsystemctl --user daemon-reload"
+						}
+					]
+				},
+				{
+					"title": "Sign out and remove the program",
+					"what": "Signs out on this computer and deletes the program.",
+					"when": "Only when the program is there.",
+					"files": [
+						{ "path": "~/.vscode/cli/token.json", "action": "delete", "what": "The sign-in. The program removes it when you sign out." },
+						{ "path": "~/.local/bin/code", "action": "delete", "what": "The program." }
+					],
+					"manual": [
+						{
+							"runAs": "user",
+							"code": "if [ -e ~/.local/bin/code ]; then\n  VSCODE_CLI_USE_FILE_KEYCHAIN=1 ~/.local/bin/code tunnel user logout\n  rm -f ~/.local/bin/code\nfi"
+						}
+					]
+				},
+				{
+					"title": "Delete the settings",
+					"what": "Deletes the folder with the settings of the tunnel and the parts of VS Code that it downloaded. This is for good. A folder that is a link or has something mounted in it stays. When VSCODE_CLI_DATA_DIR is set, that folder goes and ~/.vscode/cli stays. It only goes when it has nothing but files of the tunnel in it. Else you get a warning that names the other files.",
+					"when": "Only with --delete-data, or when you said that they must not stay.",
+					"flags": ["--delete-data"],
+					"files": [
+						{ "path": "~/.vscode/cli", "action": "delete", "what": "The whole folder, or the one that VSCODE_CLI_DATA_DIR names." }
+					],
+					"manual": [
+						{
+							"note": "This is for good. There is no way back. When VSCODE_CLI_DATA_DIR is set, the settings are in that folder instead. Look at what is in it first, and delete it yourself.",
+							"runAs": "user",
+							"code": "folder=$HOME/.vscode/cli\nif [ -L \"$folder\" ] || grep -qsF -e \" $folder \" -e \" $folder/\" /proc/self/mounts; then\n  echo \"'$folder' is a link or has something mounted in it. It stays.\"\nelse\n  rm -rf \"$folder\"\nfi"
+						}
+					]
+				}
+			]
+		}
+	]
+}

@@ -1,15 +1,15 @@
 #!/bin/sh
 # Sets up this machine, new or set up already: finds what is set up here, and runs the newest version of each setup script that you tick.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/setup-machine.sh | sudo sh -s -- [--steps <stepName>,<stepName>] [--uninstall <stepName>,<stepName>] [--delete-data <stepName>,<stepName>] [--user <userName>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/setup-machine.sh | sudo sh -s -- [--steps <stepName>,<stepName>] [--uninstall <stepName>,<stepName>] [--delete-data <stepName>,<stepName>] [--user <userName>] [--no-system-update] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.1'
+version='1.7.0'
 title='Machine setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Sets up this machine, new or set up already: finds what is set up here, and runs the newest version of each setup script that you tick.'
-usage='setup-machine.sh [--steps <stepName>,<stepName>] [--uninstall <stepName>,<stepName>] [--delete-data <stepName>,<stepName>] [--user <userName>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
+usage='setup-machine.sh [--steps <stepName>,<stepName>] [--uninstall <stepName>,<stepName>] [--delete-data <stepName>,<stepName>] [--user <userName>] [--no-system-update] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 base_url='https://github.com/febkosq8/utils-scripts/releases/latest/download'
 
 # Each step is the script with that name. They run in this order: SSH before the firewall and Fail2Ban, as those read its port. A new
@@ -217,7 +217,9 @@ step_about() {
         quiet-messages|auto-updates) step_group='Messages and updates' ;;
     esac
     case $1 in
-        base-system) step_help='Updates the system and adds basic tools' ;;
+        base-system)
+            step_help='Updates the system and adds basic tools'
+            [ "$no_system_update" -eq 0 ] || step_help='Adds basic tools that are missing' ;;
         create-user) step_help='A user with sudo and SSH keys' ;;
         latest-git) step_help='The newest Git from a trusted source' ;;
         git) step_help='Your name, email and signing for commits' ;;
@@ -268,6 +270,7 @@ look_for_tools() {
         tools_missing="$tools_missing${tools_missing:+, }$tool"
     done
     found=$by_someone note='Updates all packages'
+    [ "$no_system_update" -eq 0 ] || note='Updates no packages'
     [ -n "$tools_missing" ] || return 0
     found=$not_there note="Missing: $tools_missing"
     debug "Tools of base-system that are missing: '$tools_missing'."
@@ -517,12 +520,25 @@ pick_steps() {
     picked=$answer
 }
 
+# With --no-system-update, prints each step of $picked that updates packages all the same, with a tab and the reason behind it.
+still_updates() {
+    [ "$no_system_update" -eq 1 ] || return 0
+    for step in $picked; do
+        case $step in
+            latest-git) printf '%s\t%s\n' "$step" "It still updates Git and what Git needs, as that is its only job. On Arch it does not run." ;;
+            tailscale|docker) printf '%s\t%s\n' "$step" "If it is not installed yet, its own installer runs, which can also update a package." ;;
+            auto-updates) printf '%s\t%s\n' "$step" "It updates nothing now, but turns on updates for every day." ;;
+        esac
+    done
+}
+
 # Prints the rows of the review page, with a tab between the cells: what happens, the step and the details.
 review_rows() {
     for step in $picked; do
         step_about "$step"
         printf 'Set up\t%s\t%s\n' "$step" "$step_help"
     done
+    [ "$no_system_update" -eq 0 ] || printf 'Skip\tsystem update\t%s\n' "$update_skipped"
     for step in $removed; do printf 'Uninstall\t%s\t%s\n' "$step" "$(uninstall_text "$step")"; done
     for step in $data_gone; do
         printf 'Delete data\t%s\t%s\n' "$step" "$(data_folders "$step" "$user_home" | paste -sd ' ' -)"
@@ -532,6 +548,7 @@ review_rows() {
         *' auto-updates '*)
             printf 'Take care\tauto-updates\t%s\n' "It can restart this machine after an update that needs it. It asks about that." ;;
     esac
+    still_updates | sed "s/^/Take care$back_tab/"
     printf 'Take care\tany step\t%s\n' "$cut_warning"
 }
 
@@ -591,8 +608,11 @@ questions() {
     ssh_warning="$ssh_warning So first make sure that you can log in with an SSH key."
     cut_warning="If you are connected over SSH, run this in tmux or on the console, as a step can cut the connection."
     cut_warning="$cut_warning In tmux, 'tmux attach' then brings you back."
+    update_skipped='Installed packages keep their version, because of --no-system-update.'
     if ! can_ask; then
         [ -z "$picked" ] || log "Steps: $picked"
+        [ "$no_system_update" -eq 0 ] || log "The system update is skipped. $update_skipped"
+        still_updates | while IFS="$back_tab" read -r step text; do warn "The step '$step': $text"; done
         [ -z "$removed" ] || warn "To uninstall: $removed"
         [ -z "$data_gone" ] || warn "Their data is deleted too: $data_gone"
         case " $picked " in *' harden-ssh '*) warn "The step 'harden-ssh' $ssh_warning" ;; esac
@@ -643,6 +663,8 @@ run_step() {
             vscode-tunnel) set -- "$@" --vscode-tunnel-sign-in-later ;;
         esac
     fi
+    # The other steps get it as FEBKOSQ8_NO_SYSTEM_UPDATE, for install_packages of common.sh.
+    [ "$no_system_update" -eq 0 ] || ! grep -q '^usage=.*\[--no-system-update\]' "$step_file" || set -- "$@" --no-system-update
     [ "$verbose" -eq 0 ] || set -- "$@" --verbose
     [ "$state_off" -eq 0 ] || set -- "$@" --no-state-file
     # FEBKOSQ8_SETUP_STEPS is for warn_session of common.sh, for tick_start of questions.sh and for tailscale.sh.
@@ -650,12 +672,12 @@ run_step() {
         say RUN "As user '$user': $(command_text sh "$step.sh" "$@")"
         # The user must be able to read it.
         chmod 644 "$step_file"
-        set -- as_user env "FEBKOSQ8_SETUP_STEPS=$jobs" sh "$step_file" "$@"
+        set -- as_user env "FEBKOSQ8_SETUP_STEPS=$jobs" "FEBKOSQ8_NO_SYSTEM_UPDATE=$no_system_update" sh "$step_file" "$@"
     else
         # Not for a step of the user, as that folder can belong to root.
         [ -z "$state_given_dir" ] || set -- "$@" --state-dir "$state_given_dir"
         say RUN "$(command_text sh "$step.sh" "$@")"
-        set -- env "FEBKOSQ8_SETUP_STEPS=$jobs" sh "$step_file" "$@"
+        set -- env "FEBKOSQ8_SETUP_STEPS=$jobs" "FEBKOSQ8_NO_SYSTEM_UPDATE=$no_system_update" sh "$step_file" "$@"
     fi
     step_code=0
     if ( : </dev/tty ) 2>/dev/null; then
@@ -776,6 +798,7 @@ show_results() {
     [ -z "$removed_left" ] || set -- "$@" --uninstall "$removed_left"
     [ -z "$data_left" ] || set -- "$@" --delete-data "$data_left"
     [ -z "$user" ] || set -- "$@" --user "$user"
+    [ "$no_system_update" -eq 0 ] || set -- "$@" --no-system-update
     [ "$defaults" -eq 0 ] || set -- "$@" --defaults
     [ "$verbose" -eq 0 ] || set -- "$@" --verbose
     [ -z "$state_given_dir" ] || set -- "$@" --state-dir "$state_given_dir"
@@ -821,6 +844,7 @@ main() {
             --uninstall) [ $# -ge 2 ] || fail "--uninstall needs a value."; uninstall_given=$uninstall_given,$2; shift 2 ;;
             --delete-data) [ $# -ge 2 ] || fail "--delete-data needs a value."; data_given=$data_given,$2; shift 2 ;;
             --user) [ $# -ge 2 ] || fail "--user needs a value."; [ -n "$2" ] || fail "--user needs a user name."; user_given=$2 user=$2; shift 2 ;;
+            --no-system-update) no_system_update=1; shift ;;
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;

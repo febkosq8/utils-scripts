@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
+  "title": "X-ray of a script",
+  "description": "What a script does in each step, which files it touches and why, and how to do it by hand. One file per script, xray/<scriptId>.json next to the options.json. The steps that every setup script has are in shared.json.",
+  "oneOf": [{ "$ref": "#/$defs/script" }, { "$ref": "#/$defs/shared" }],
+  "$defs": {
+    "script": {
+      "type": "object",
+      "required": ["schemaVersion", "script", "runs"],
+      "additionalProperties": false,
+      "properties": {
+        "$schema": { "type": "string" },
+        "schemaVersion": { "const": 1 },
+        "script": { "type": "string", "pattern": "^[a-z0-9-]+$", "description": "The id of the script in options.json. The file has the same name." },
+        "scriptVersion": { "type": "string", "description": "The version of the script that was read. Only left out when the script has none." },
+        "shared": { "type": "boolean", "description": "Whether the script uses scripts/setup/shared/. The builder then adds the steps of shared.json." },
+        "runs": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/run" }, "description": "The ways to run it: set-up, then uninstall when the script has it." }
+      }
+    },
+    "shared": {
+      "type": "object",
+      "required": ["schemaVersion", "sharedVersions", "before", "after"],
+      "additionalProperties": false,
+      "properties": {
+        "$schema": { "type": "string" },
+        "schemaVersion": { "const": 1 },
+        "sharedVersions": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "The version of each file in scripts/setup/shared/ that was read, by file name, such as \"common.sh\": \"1.16.0\"."
+        },
+        "before": { "type": "array", "items": { "$ref": "#/$defs/step" }, "description": "What every setup script does before its own steps." },
+        "after": { "type": "array", "items": { "$ref": "#/$defs/step" }, "description": "What every setup script does at its end." }
+      }
+    },
+    "run": {
+      "type": "object",
+      "required": ["id", "title", "steps"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+        "title": { "type": "string" },
+        "when": { "$ref": "#/$defs/when" },
+        "flags": { "$ref": "#/$defs/flags" },
+        "systems": { "$ref": "#/$defs/systems" },
+        "steps": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/step" }, "description": "In the order in which the script does them." }
+      }
+    },
+    "step": {
+      "type": "object",
+      "required": ["title", "what"],
+      "additionalProperties": false,
+      "properties": {
+        "title": { "type": "string", "description": "Short, and starts with a verb." },
+        "what": { "type": "string", "description": "What the step does for the user." },
+        "why": { "type": "string" },
+        "when": { "$ref": "#/$defs/when" },
+        "flags": { "$ref": "#/$defs/flags" },
+        "systems": { "$ref": "#/$defs/systems" },
+        "files": { "type": "array", "items": { "$ref": "#/$defs/file" }, "description": "Each file or folder that the step touches. Not one that is only read." },
+        "effects": { "type": "array", "items": { "$ref": "#/$defs/effect" }, "description": "Everything else that it changes." },
+        "manual": { "type": "array", "items": { "$ref": "#/$defs/manual" }, "description": "How to do the step by hand. Left out only when there is nothing to do." }
+      }
+    },
+    "file": {
+      "type": "object",
+      "required": ["path", "action", "what"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string", "description": "The full path. ~ is the home folder of the user, and a part that differs is in angle brackets, such as <userName>." },
+        "action": {
+          "enum": ["create", "modify", "delete", "move", "permissions"],
+          "description": "create: the script writes the whole file. modify: other text in it stays."
+        },
+        "what": { "type": "string", "description": "What is done to the file." },
+        "why": { "type": "string" },
+        "when": { "$ref": "#/$defs/when" },
+        "flags": { "$ref": "#/$defs/flags" },
+        "systems": { "$ref": "#/$defs/systems" },
+        "temporary": { "type": "boolean", "description": "The file is there only during the run." },
+        "backup": { "type": "string", "description": "The path of the copy that the script saves first. For move, the new name of the file." }
+      }
+    },
+    "effect": {
+      "type": "object",
+      "required": ["kind", "name", "action"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["package", "service", "download", "firewall", "user", "setting", "other"] },
+        "name": { "type": "string" },
+        "action": { "type": "string", "description": "What is done to it." },
+        "why": { "type": "string" },
+        "when": { "$ref": "#/$defs/when" },
+        "flags": { "$ref": "#/$defs/flags" },
+        "systems": { "$ref": "#/$defs/systems" }
+      }
+    },
+    "manual": {
+      "type": "object",
+      "required": ["runAs", "code"],
+      "additionalProperties": false,
+      "properties": {
+        "note": { "type": "string", "description": "What to know before these commands." },
+        "when": { "$ref": "#/$defs/when" },
+        "flags": { "$ref": "#/$defs/flags" },
+        "systems": { "$ref": "#/$defs/systems" },
+        "runAs": { "enum": ["root", "user"] },
+        "shell": { "enum": ["sh", "powershell"], "default": "sh" },
+        "code": { "type": "string", "description": "Commands that give the same result as the script, with its safety checks." }
+      }
+    },
+    "when": { "type": "string", "description": "In words, when it does not always happen." },
+    "flags": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "pattern": "^-{1,2}[A-Za-z0-9][A-Za-z0-9-]*$" },
+      "description": "The options that turn it on or change it, as in options.json."
+    },
+    "systems": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "enum": ["apt", "dnf", "pacman"] },
+      "description": "Left out when it is for all systems."
+    }
+  }
+}

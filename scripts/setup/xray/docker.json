@@ -1,0 +1,294 @@
+{
+	"$schema": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
+	"schemaVersion": 1,
+	"script": "docker",
+	"scriptVersion": "1.7.1",
+	"shared": true,
+	"runs": [
+		{
+			"id": "set-up",
+			"title": "Set up",
+			"steps": [
+				{
+					"title": "Check the machine",
+					"what": "Looks if it runs as root, and if the user of --user exists. If not, it stops and changes nothing."
+				},
+				{
+					"title": "Ask who may run Docker without sudo",
+					"what": "Shows the users of this machine. Those who can run Docker without sudo now start ticked. When you untick one, it asks if that must be taken away. Docker without sudo gives a user the same power as root.",
+					"when": "Only on a terminal, without --defaults and without --user.",
+					"flags": ["--user", "--defaults"],
+					"files": [
+						{
+							"path": "/tmp/<randomName>/line",
+							"action": "create",
+							"temporary": true,
+							"what": "A pipe for the keys that you press.",
+							"why": "It is removed as soon as it is open."
+						}
+					]
+				},
+				{
+					"title": "Install Docker",
+					"what": "Installs Docker with its build and compose parts. Most systems use the installer of Docker itself. Kali and Arch use their own packages. The installer of Docker can also update or remove a package. When Machine setup runs this step with --no-system-update, nothing is installed on Arch and the step stops. On Kali that also happens when another package would be updated or removed.",
+					"when": "Only when the command docker is not there yet. A Docker that is there is not updated.",
+					"files": [
+						{
+							"path": "/tmp/<randomName>/get-docker.sh",
+							"action": "create",
+							"temporary": true,
+							"what": "The installer of Docker.",
+							"when": "Not on Kali and Arch."
+						},
+						{
+							"path": "/etc/apt/keyrings",
+							"action": "create",
+							"what": "The folder for the key of the package source.",
+							"when": "On Debian and Ubuntu, when it is missing. The installer makes it."
+						},
+						{
+							"path": "/etc/apt/keyrings/docker.asc",
+							"action": "create",
+							"what": "The key that signs the packages of Docker.",
+							"when": "On Debian and Ubuntu. The installer writes it."
+						},
+						{
+							"path": "/etc/apt/sources.list.d/docker.list",
+							"action": "create",
+							"what": "The package source of Docker.",
+							"when": "On Debian and Ubuntu. The installer writes it."
+						},
+						{
+							"path": "/etc/yum.repos.d/docker-ce.repo",
+							"action": "create",
+							"what": "The package source of Docker.",
+							"when": "On dnf systems. The installer writes it."
+						}
+					],
+					"effects": [
+						{ "kind": "download", "name": "https://get.docker.com", "action": "Downloads it and runs it as root.", "why": "Not on Kali and Arch." },
+						{ "kind": "package", "name": "docker-ce, docker-ce-cli, containerd.io, docker-compose-plugin, docker-buildx-plugin, docker-ce-rootless-extras, docker-model-plugin", "action": "The installer of Docker installs them." },
+						{ "kind": "package", "name": "ca-certificates, curl", "action": "The installer adds them on Debian and Ubuntu, when they are missing." },
+						{ "kind": "package", "name": "dnf-plugins-core", "action": "The installer adds it on dnf systems.", "why": "It adds the package source." },
+						{ "kind": "package", "name": "docker.io, docker-compose", "action": "Installs them on Kali." },
+						{ "kind": "package", "name": "docker, docker-buildx, docker-compose", "action": "Installs them on Arch." },
+						{ "kind": "user", "name": "docker", "action": "The package makes this group. Who is in it can run Docker without sudo." }
+					],
+					"manual": [
+						{
+							"note": "For Debian, Ubuntu, Fedora and RHEL-like systems. This is the installer of Docker, the same one as the script uses. On Kali, use the next one. It can also update or remove a package. To only see its commands, add --dry-run behind get-docker.sh.",
+							"systems": ["apt", "dnf"],
+							"runAs": "root",
+							"code": "dir=$(mktemp -d)\ncurl -fsSL https://get.docker.com -o \"$dir/get-docker.sh\" && sh \"$dir/get-docker.sh\"\nrm -rf \"$dir\""
+						},
+						{
+							"note": "Only for Kali. Without updates, first look at what it would do: apt-get -s install docker.io docker-compose",
+							"systems": ["apt"],
+							"runAs": "root",
+							"code": "apt-get update\napt-get install -y docker.io docker-compose"
+						},
+						{
+							"note": "Without updates, install nothing here. Arch supports a new package only together with a full update.",
+							"systems": ["pacman"],
+							"runAs": "root",
+							"code": "pacman -S --needed docker docker-buildx docker-compose"
+						}
+					]
+				},
+				{
+					"title": "Start Docker",
+					"what": "Starts Docker now and at each boot. A port that a container opens with -p can be reached from other machines, also when UFW blocks it, as Docker adds its own firewall rules.",
+					"files": [
+						{
+							"path": "/etc/systemd/system/multi-user.target.wants/docker.service",
+							"action": "create",
+							"what": "A link that starts Docker at boot.",
+							"when": "When it is not there yet."
+						},
+						{
+							"path": "/etc/systemd/system/sockets.target.wants/docker.socket",
+							"action": "create",
+							"what": "A link that starts the socket of Docker at boot.",
+							"when": "When it is not there yet. On some systems the package makes it."
+						},
+						{
+							"path": "/etc/systemd/system/multi-user.target.wants/containerd.service",
+							"action": "create",
+							"what": "A link that starts containerd at boot. containerd runs the containers for Docker.",
+							"when": "On systems where the package or the installer makes it."
+						},
+						{
+							"path": "/var/lib/docker",
+							"action": "create",
+							"what": "Docker keeps its containers and volumes here.",
+							"when": "At the first start."
+						},
+						{
+							"path": "/var/lib/containerd",
+							"action": "create",
+							"what": "containerd keeps its data here, such as images.",
+							"when": "At the first start."
+						}
+					],
+					"effects": [
+						{ "kind": "service", "name": "docker", "action": "Turns it on at boot and starts it." },
+						{ "kind": "firewall", "name": "iptables or nftables", "action": "Docker adds rules of its own for its networks and for each port that a container opens." },
+						{ "kind": "setting", "name": "net.ipv4.ip_forward", "action": "Docker turns it on.", "why": "Containers need it to reach other networks." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "systemctl enable --now docker\ndocker --version"
+						}
+					]
+				},
+				{
+					"title": "Let users run Docker without sudo",
+					"what": "Adds the chosen users to the group docker. This gives them the same power as root. It works after they log in again.",
+					"when": "Only for users that you ticked and who do not have it yet, or for the one of --user.",
+					"flags": ["--user"],
+					"files": [
+						{ "path": "/etc/group", "action": "modify", "backup": "/etc/group-", "what": "Adds the user to the line of docker. The system keeps the version before it as the copy." },
+						{ "path": "/etc/gshadow", "action": "modify", "backup": "/etc/gshadow-", "what": "The same for the second file with groups.", "when": "When the system has it." }
+					],
+					"effects": [
+						{ "kind": "user", "name": "<userName>", "action": "Is added to the group docker." }
+					],
+					"manual": [
+						{
+							"note": "This user can then do all that root can do.",
+							"runAs": "root",
+							"code": "user='<userName>'\nusermod -aG docker \"$user\""
+						}
+					]
+				},
+				{
+					"title": "Take Docker without sudo away",
+					"what": "Takes users out of the group docker. Where they are logged in now, it still works until they log out.",
+					"when": "Only for users that you unticked, after a second yes.",
+					"files": [
+						{ "path": "/etc/group", "action": "modify", "backup": "/etc/group-", "what": "Takes the user out of the line of docker. Some systems keep no copy." },
+						{ "path": "/etc/gshadow", "action": "modify", "backup": "/etc/gshadow-", "what": "The same for the second file with groups.", "when": "When the system has it." }
+					],
+					"effects": [
+						{ "kind": "user", "name": "<userName>", "action": "Is taken out of the group docker." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "user='<userName>'\ngpasswd -d \"$user\" docker"
+						}
+					]
+				}
+			]
+		},
+		{
+			"id": "uninstall",
+			"title": "Uninstall",
+			"flags": ["--uninstall"],
+			"steps": [
+				{
+					"title": "Ask if the data stays",
+					"what": "Asks if your images, containers and volumes must stay. Yes is the default, also when the script cannot ask.",
+					"when": "Only when /var/lib/docker is there, and not with --delete-data.",
+					"flags": ["--delete-data", "--defaults"],
+					"files": [
+						{
+							"path": "/tmp/<randomName>/line",
+							"action": "create",
+							"temporary": true,
+							"what": "A pipe for the keys that you press.",
+							"when": "Only when it asks."
+						}
+					]
+				},
+				{
+					"title": "Stop Docker",
+					"what": "Stops Docker and keeps it from starting at boot. All containers stop.",
+					"files": [
+						{ "path": "/etc/systemd/system/sockets.target.wants/docker.socket", "action": "delete", "what": "The link that starts the socket at boot.", "when": "When it is there." },
+						{ "path": "/etc/systemd/system/multi-user.target.wants/docker.service", "action": "delete", "what": "The link that starts Docker at boot.", "when": "When it is there." }
+					],
+					"effects": [
+						{ "kind": "service", "name": "docker.socket", "action": "Stops it and turns it off at boot." },
+						{ "kind": "service", "name": "docker.service", "action": "Stops it and turns it off at boot." }
+					],
+					"manual": [
+						{
+							"note": "All containers stop.",
+							"runAs": "root",
+							"code": "systemctl disable --now docker.socket docker.service"
+						}
+					]
+				},
+				{
+					"title": "Remove the packages",
+					"what": "Removes the packages of Docker that are installed, also those of the system itself. containerd stays when Kubernetes is here, and it always stays on Arch and with the packages of the system itself. The group docker and who is in it stay. Then it looks if the command is really gone, and stops if it is not.",
+					"why": "Kubernetes can run its containers with the same containerd.",
+					"files": [
+						{ "path": "/etc/systemd/system/multi-user.target.wants/containerd.service", "action": "delete", "what": "The link that starts containerd at boot.", "when": "On dnf systems, when the package containerd.io goes. On apt systems the link can stay, and then does nothing." }
+					],
+					"effects": [
+						{ "kind": "package", "name": "docker-ce, docker-ce-cli, docker-ce-rootless-extras, docker-buildx-plugin, docker-compose-plugin, docker-model-plugin", "action": "Removes those that are installed." },
+						{ "kind": "package", "name": "docker.io, docker-cli, docker-buildx, docker-compose, docker-compose-v2, moby-engine", "action": "Removes those that are installed." },
+						{ "kind": "package", "name": "containerd.io", "action": "Removes it when the command kubelet is not here." },
+						{ "kind": "package", "name": "docker", "action": "Removes it on Arch." }
+					],
+					"manual": [
+						{
+							"note": "It leaves out containerd.io when Kubernetes is here.",
+							"systems": ["apt"],
+							"runAs": "root",
+							"code": "names='docker-ce docker-ce-cli docker-ce-rootless-extras docker-buildx-plugin docker-compose-plugin docker-model-plugin docker.io docker-cli docker-buildx docker-compose docker-compose-v2'\ncommand -v kubelet >/dev/null || names=\"$names containerd.io\"\napt-get remove -y $(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\\n' $names 2>/dev/null | awk '/^.i/ { print $2 }')"
+						},
+						{
+							"note": "It leaves out containerd.io when Kubernetes is here.",
+							"systems": ["dnf"],
+							"runAs": "root",
+							"code": "names='docker-ce docker-ce-cli docker-ce-rootless-extras docker-buildx-plugin docker-compose-plugin docker-model-plugin docker-cli docker-buildx docker-compose moby-engine'\ncommand -v kubelet >/dev/null || names=\"$names containerd.io\"\ndnf --setopt=clean_requirements_on_remove=False remove -y $(rpm -q --qf '%{NAME}\\n' $names | grep -v ' ')"
+						},
+						{
+							"systems": ["pacman"],
+							"runAs": "root",
+							"code": "pacman -R --noconfirm $(pacman -Qq docker docker-buildx docker-compose 2>/dev/null)"
+						}
+					]
+				},
+				{
+					"title": "Remove the package source",
+					"what": "Removes the files that told the system where to get Docker.",
+					"files": [
+						{ "path": "/etc/apt/sources.list.d/docker.list", "action": "delete", "what": "The package source for apt.", "when": "When it is there." },
+						{ "path": "/etc/apt/sources.list.d/docker.sources", "action": "delete", "what": "The same in the newer form, for a Docker that was set up by hand.", "when": "When it is there." },
+						{ "path": "/etc/apt/keyrings/docker.asc", "action": "delete", "what": "The key for apt.", "when": "When it is there." },
+						{ "path": "/etc/yum.repos.d/docker-ce.repo", "action": "delete", "what": "The package source for dnf.", "when": "When it is there." }
+					],
+					"manual": [
+						{
+							"systems": ["apt", "dnf"],
+							"runAs": "root",
+							"code": "rm -f /etc/apt/sources.list.d/docker.list /etc/apt/sources.list.d/docker.sources /etc/apt/keyrings/docker.asc /etc/yum.repos.d/docker-ce.repo"
+						}
+					]
+				},
+				{
+					"title": "Delete the images, containers and volumes",
+					"what": "Deletes all data of Docker for good. A volume can hold a database. A folder that is a link or has something mounted in it stays. The folder of containerd stays while containerd is installed.",
+					"when": "Only with --delete-data, or when you said that the data must not stay.",
+					"flags": ["--delete-data"],
+					"files": [
+						{ "path": "/var/lib/docker", "action": "delete", "what": "The whole folder, with the containers and volumes." },
+						{ "path": "/var/lib/containerd", "action": "delete", "what": "The whole folder, with images.", "when": "Only when containerd is not installed anymore." }
+					],
+					"manual": [
+						{
+							"note": "This deletes all images, containers and volumes for good. There is no way back. First save what you need.",
+							"runAs": "root",
+							"code": "for folder in /var/lib/docker /var/lib/containerd; do\n  if command -v docker >/dev/null; then\n    echo 'Docker is still installed. Remove it first.'\n  elif [ \"$folder\" = /var/lib/containerd ] && command -v containerd >/dev/null; then\n    echo \"'$folder' stays, as containerd is still installed.\"\n  elif [ -L \"$folder\" ] || grep -qsF -e \" $folder \" -e \" $folder/\" /proc/self/mounts; then\n    echo \"'$folder' is a link or has something mounted in it. It stays.\"\n  else\n    rm -rf \"$folder\"\n  fi\ndone"
+						}
+					]
+				}
+			]
+		}
+	]
+}

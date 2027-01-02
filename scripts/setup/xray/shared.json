@@ -1,0 +1,127 @@
+{
+	"$schema": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
+	"schemaVersion": 1,
+	"sharedVersions": {"common.sh": "1.17.1", "gpg.sh": "1.3.2", "keys.sh": "1.12.4", "questions.sh": "1.17.2"},
+	"before": [
+		{
+			"title": "Load the shared files",
+			"what": "Downloads the code that several scripts need from the latest release on GitHub, over https only. It checks that each file is complete, loads it and deletes the folder again. If one is missing or cut off, the script stops before it asks or changes anything.",
+			"why": "Each script is a single file that you run from the web, so there may be no copy of the shared code on your machine.",
+			"files": [
+				{
+					"path": "/tmp/<randomName>/",
+					"action": "create",
+					"temporary": true,
+					"what": "A folder that only this user can open. It is in $TMPDIR when that is set.",
+					"why": "Nobody else can swap a file in it before it is loaded."
+				},
+				{
+					"path": "/tmp/<randomName>/common.sh",
+					"action": "create",
+					"temporary": true,
+					"what": "Log lines, the state file, packages and firewall rules."
+				},
+				{
+					"path": "/tmp/<randomName>/questions.sh",
+					"action": "create",
+					"temporary": true,
+					"what": "Questions and lists.",
+					"when": "Only for a script that asks something."
+				},
+				{
+					"path": "/tmp/<randomName>/keys.sh",
+					"action": "create",
+					"temporary": true,
+					"what": "Reads SSH keys and GitHub names.",
+					"when": "Only for a script that works with keys or GitHub names."
+				},
+				{
+					"path": "/tmp/<randomName>/gpg.sh",
+					"action": "create",
+					"temporary": true,
+					"what": "Reads GPG keys.",
+					"when": "Only for a script that works with GPG keys."
+				}
+			],
+			"effects": [
+				{
+					"kind": "download",
+					"name": "https://github.com/febkosq8/utils-scripts/releases/latest/download/<fileName>",
+					"action": "Reads each shared file with curl."
+				}
+			]
+		},
+		{
+			"title": "Start the state file",
+			"what": "Shows the name and version of the script, and starts a log of this run. It gets a copy of all that the run prints, the options you gave, and more detail than the screen shows. Only the last 10 logs of each script are kept. What you type into another program, such as a new password, is not in it.",
+			"why": "You can look up later what a run did, or why it failed. The file stays on this machine.",
+			"when": "Not with --no-state-file.",
+			"flags": ["--state-dir", "--no-state-file", "--verbose"],
+			"files": [
+				{
+					"path": "~/.local/state/febkosq8-utils-scripts/",
+					"action": "create",
+					"what": "The folder for the logs, which only you can open. With sudo it is in the home folder of the user who called sudo, and belongs to that user. As root without sudo it is in /root. Without root it is in $XDG_STATE_HOME when that is set. With --state-dir it is the folder you give.",
+					"when": "When it is not there yet. A folder that is there keeps its permissions."
+				},
+				{
+					"path": "~/.local/state/febkosq8-utils-scripts/<dateAndTime>_UTC-<scriptName>.log",
+					"action": "create",
+					"what": "The log of this run. Only you can read it."
+				},
+				{
+					"path": "~/.local/state/febkosq8-utils-scripts/<olderDateAndTime>_UTC-<scriptName>.log",
+					"action": "delete",
+					"what": "Deletes the oldest logs of the same script. Logs of older versions are named <scriptName>-<olderDateAndTime>_UTC.log, and count for the same 10.",
+					"when": "When there are more than 10."
+				},
+				{
+					"path": "/tmp/<randomName>/",
+					"action": "create",
+					"temporary": true,
+					"what": "Two pipes, out and err, that copy the output to the log. They are made again many times during a run, and deleted at once each time."
+				}
+			]
+		},
+		{
+			"title": "Check the machine",
+			"what": "Looks if the script can work here, such as if it runs as root and if the package manager is known. Each check shows its result. If one fails, the script stops here, and nothing was changed. This step only reads."
+		},
+		{
+			"title": "Ask the questions",
+			"what": "Asks for the settings that no option gave. It shows what it knows already and does not ask for that. With $ you go back one question. Most questions come before the first change. A script that cannot get hold of the terminal, such as with & behind it, cannot read an answer, so it stops with an error.",
+			"when": "Only for a script that has questions, in a terminal and without --defaults. Else the defaults are used.",
+			"flags": ["--defaults"],
+			"files": [
+				{
+					"path": "/tmp/<randomName>/line",
+					"action": "create",
+					"temporary": true,
+					"what": "A pipe that hands over what you type. It is deleted as soon as it is open, and no answer is written to a disk here."
+				}
+			],
+			"effects": [
+				{
+					"kind": "setting",
+					"name": "Your terminal",
+					"action": "Changes how it reads keys while a question is open, and puts that back after it.",
+					"why": "Arrow keys and $ then work without Enter."
+				}
+			]
+		}
+	],
+	"after": [
+		{
+			"title": "Clean up and show the result",
+			"what": "Puts the terminal back and deletes the temporary files. Then it shows how long the run took, if it worked, and where the log is. This also happens when the script fails, or when you stop it with Ctrl-C.",
+			"files": [
+				{
+					"path": "~/.local/state/febkosq8-utils-scripts/<dateAndTime>_UTC-<scriptName>.log",
+					"action": "modify",
+					"what": "Adds the last lines: the result, the exit code, the end time and the run time.",
+					"when": "Not with --no-state-file."
+				}
+			]
+		}
+	]
+}

@@ -1,0 +1,163 @@
+{
+	"$schema": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
+	"schemaVersion": 1,
+	"script": "linux",
+	"scriptVersion": "1.0.1",
+	"runs": [
+		{
+			"id": "set-up",
+			"title": "Set up",
+			"steps": [
+				{
+					"title": "Download the public keys of Febkosq8",
+					"what": "Gets the file ssh-keys.pub of the newest release from GitHub. The script stops when the download fails or when there is no public key in it. Nothing is changed then.",
+					"files": [
+						{
+							"path": "/tmp/tmp.<random>",
+							"action": "create",
+							"temporary": true,
+							"what": "Makes three of these files: the downloaded keys, the new text of authorized_keys, and the lines to show at the end. Only your user can read them. They are in the folder of TMPDIR when that is set.",
+							"why": "Your own file stays as it is until the new one is complete.",
+							"when": "On each run. They are removed at the end, also after an error or Ctrl-C."
+						}
+					],
+					"effects": [
+						{ "kind": "download", "name": "https://github.com/febkosq8/utils-scripts/releases/latest/download/ssh-keys.pub", "action": "Downloads it.", "why": "It has the keys that are added." }
+					],
+					"manual": [
+						{
+							"note": "Look at the keys before you go on. Whoever has the private part of one of them can log in as you.",
+							"runAs": "user",
+							"code": "curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ssh-keys.pub -o \"$HOME/febkosq8-ssh-keys.pub\" &&\n\tgrep -E '^(ssh-|ecdsa-|sk-)[^ ]+ +[^ ]' \"$HOME/febkosq8-ssh-keys.pub\" ||\n\techo 'Stop here: there are no keys.'"
+						}
+					]
+				},
+				{
+					"title": "Check where authorized_keys leads",
+					"what": "The file can be a link, as for root on Proxmox. Then the link stays and the file behind it gets the keys. The script stops when the link leads nowhere, or when the link, that file or the folder .ssh belongs to another user. Nothing is changed then.",
+					"why": "Someone else could have made the link, so that you write to a file of their choice.",
+					"when": "Only when ~/.ssh/authorized_keys is a link.",
+					"manual": [
+						{
+							"note": "All three lines must show your own user. If not, stop here. In a Proxmox cluster all nodes share the file of root, so the keys then work for root on every node.",
+							"runAs": "user",
+							"code": "ls -ld \"$HOME/.ssh/.\" \"$HOME/.ssh/authorized_keys\" \"$(readlink -f \"$HOME/.ssh/authorized_keys\")\""
+						}
+					]
+				},
+				{
+					"title": "Work out the new text",
+					"what": "Reads your authorized_keys and makes the new text in a temporary file. All keys that these scripts added go in one block between two marked lines. A key of Febkosq8 that you have on a line of your own moves into that block. Your other lines stay as they are. Blocks of older versions become this one block. A key that is no longer in the list of Febkosq8 stays.",
+					"why": "Each key is there only once, and it is clear which lines are from the script. A line with options, such as from= or command=, always stays, and its key is not added again without them, as that would lift the limit.",
+					"when": "On each run. The script stops without a change when the start and end lines of a block do not match, or when other options would count for a key."
+				},
+				{
+					"title": "Get the folder and the file ready",
+					"what": "Makes the folder .ssh and the file authorized_keys when they are missing, and lets only your user use them.",
+					"why": "The SSH server does not trust a file that others can write to.",
+					"files": [
+						{
+							"path": "~/.ssh/",
+							"action": "create",
+							"what": "Makes the folder.",
+							"when": "Only when it is missing."
+						},
+						{
+							"path": "~/.ssh/",
+							"action": "permissions",
+							"what": "Sets the mode to 0700.",
+							"why": "Only your user can then open it.",
+							"when": "On each run."
+						},
+						{
+							"path": "~/.ssh/authorized_keys",
+							"action": "create",
+							"what": "Makes an empty file.",
+							"when": "Only when it is missing."
+						},
+						{
+							"path": "~/.ssh/authorized_keys",
+							"action": "permissions",
+							"what": "Sets the mode to 0600. For a link, this is the file that it leads to.",
+							"why": "Only your user can then read and change it.",
+							"when": "On each run. In /etc/pve of Proxmox the mode cannot be changed, so it stays there."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "user",
+							"code": "mkdir -p \"$HOME/.ssh\" && chmod 700 \"$HOME/.ssh\" &&\n\ttouch \"$HOME/.ssh/authorized_keys\" && chmod 600 \"$HOME/.ssh/authorized_keys\""
+						}
+					]
+				},
+				{
+					"title": "Add the keys to authorized_keys",
+					"what": "Puts the new text in place of the old one. From then on, Febkosq8 can log in as your user. Your own keys keep working.",
+					"files": [
+						{
+							"path": "~/.ssh/.authorized_keys.<random>",
+							"action": "create",
+							"temporary": true,
+							"what": "Holds the complete new text, with mode 0600. It then gets the name authorized_keys.",
+							"why": "The file is never half written.",
+							"when": "On each run when authorized_keys is not a link."
+						},
+						{
+							"path": "~/.ssh/authorized_keys",
+							"action": "modify",
+							"what": "Writes the block between '# fus: SSH keys - start' and '# fus: SSH keys - end', with the version, the time and the source of each key. It stays where it is, or goes at the end.",
+							"why": "The SSH server reads here which keys can log in.",
+							"when": "On each run. Without a new key, only the time and the version in the block change."
+						},
+						{
+							"path": "<folderOfTheLinkedFile>/.authorized_keys.<random>",
+							"action": "create",
+							"temporary": true,
+							"what": "The same new text, next to the file that the link leads to. It then takes the place of that file.",
+							"when": "Only when authorized_keys is a link. When that folder takes no new file, it is /tmp/tmp.<random>."
+						},
+						{
+							"path": "<linkedFile>",
+							"action": "modify",
+							"what": "Gets the block in place of ~/.ssh/authorized_keys. The link itself stays.",
+							"why": "On Proxmox, root has such a link to a file in /etc/pve.",
+							"when": "Only when authorized_keys is a link."
+						},
+						{
+							"path": "~/.ssh/.authorized_keys.backup.<random>",
+							"action": "create",
+							"temporary": true,
+							"what": "A copy of the linked file from before the change. When the write fails, the script puts it back.",
+							"why": "The write goes straight into the file there, so a power cut in the middle could break it.",
+							"when": "Only when the folder of the linked file does not allow a new file or a move. It is removed at the end. It stays after a power cut or a kill -9, or when the script could not put the old text back."
+						}
+					],
+					"manual": [
+						{
+							"note": "This adds only keys that are not there yet, and never next to a line with options. It saves a copy first. A key of Febkosq8 on a line of your own stays on that line, and only the script moves it into the block. Keep this session open until you have tried a login in a second one.",
+							"runAs": "user",
+							"code": "file=$HOME/.ssh/authorized_keys\nurl=https://github.com/febkosq8/utils-scripts/releases/latest/download/ssh-keys.pub\nnew=$(while read -r type key note; do\n\tcase $type in (ssh-*|ecdsa-*|sk-*) ;; (*) continue ;; esac\n\tgrep -v '^[[:space:]]*#' \"$file\" | grep -Fq -e \"$type $key\" ||\n\t\tprintf '# Source: %s\\n%s\\n' \"$url\" \"$type $key $note\"\ndone <\"$HOME/febkosq8-ssh-keys.pub\")\nif [ -n \"$new\" ] && cp -p \"$file\" \"$file.$(date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\"; then\n\t[ -z \"$(tail -c 1 \"$file\")\" ] || echo >>\"$file\"\n\tprintf '%s\\n' '# fus: SSH keys - start' \"$new\" '# fus: SSH keys - end' >>\"$file\"\nfi\nssh-keygen -l -f \"$file\""
+						}
+					]
+				},
+				{
+					"title": "Show the result and clean up",
+					"what": "Shows for each key if it was added, moved into the block or there already. Then it removes its temporary files.",
+					"files": [
+						{
+							"path": "/tmp/tmp.<random>",
+							"action": "delete",
+							"what": "Removes the temporary files of this run."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "user",
+							"code": "rm -f \"$HOME/febkosq8-ssh-keys.pub\""
+						}
+					]
+				}
+			]
+		}
+	]
+}

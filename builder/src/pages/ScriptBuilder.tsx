@@ -3,6 +3,8 @@ import Notice from "@builder/components/Notice";
 import OptionsCard from "@builder/components/OptionsCard";
 import ScriptTags from "@builder/components/ScriptTags";
 import VersionTag from "@builder/components/VersionTag";
+import XrayBoundary from "@builder/components/XrayBoundary";
+import XrayView from "@builder/components/XrayView";
 import {
 	getActivePicks,
 	getEmptyGroup,
@@ -13,10 +15,11 @@ import {
 	picksToSearch,
 	setPick,
 } from "@builder/helpers/command";
+import { addXrayView, getXray, hasXray, isXraySearch } from "@builder/helpers/xray";
 import type { Script, ScriptFolder } from "@builder/interfaces/Options";
-import { Button } from "@febkosq8/arc";
+import { Button, GridLoader, Tabs, TabsList, TabsPanel, TabsTab } from "@febkosq8/arc";
 import { cx } from "@rinzai/zen";
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { FiArrowLeft, FiLink } from "react-icons/fi";
 import { Link, useSearchParams } from "react-router-dom";
 
@@ -30,6 +33,8 @@ export default function ScriptBuilder({ folder, script }: { folder: ScriptFolder
 	const [picks, setPicks] = useState(() => picksFromSearch(script, addressSearch));
 	const [filledByLink, setFilledByLink] = useState(Object.keys(picks).length > 0);
 	const [isInteractive, setIsInteractive] = useState(() => isInteractiveSearch(script, addressSearch));
+	const canXray = hasXray(folder, script);
+	const [isXrayOpen, setIsXrayOpen] = useState(canXray && isXraySearch(addressSearch));
 
 	// Another link to this script was opened in the same tab.
 	useEffect(() => {
@@ -39,11 +44,13 @@ export default function ScriptBuilder({ folder, script }: { folder: ScriptFolder
 		setPicks(linkPicks);
 		setFilledByLink(Object.keys(linkPicks).length > 0);
 		setIsInteractive(isInteractiveSearch(script, addressSearch));
-	}, [addressSearch, script]);
+		setIsXrayOpen(canXray && isXraySearch(addressSearch));
+	}, [addressSearch, canXray, script]);
 
 	// In interactive mode the picks stay on the page, for when the user goes back to them, but nothing uses them.
 	const activePicks = isInteractive ? {} : getActivePicks(script, picks);
-	const newSearch = isInteractive ? "" : picksToSearch(script, activePicks);
+	const picksSearch = isInteractive ? "" : picksToSearch(script, activePicks);
+	const newSearch = isXrayOpen ? addXrayView(picksSearch) : picksSearch;
 
 	useEffect(() => {
 		if (newSearch === knownSearch.current) return;
@@ -59,23 +66,8 @@ export default function ScriptBuilder({ folder, script }: { folder: ScriptFolder
 	const emptyGroup = isInteractive ? undefined : getEmptyGroup(script, activePicks);
 	const showOptions = !isInteractive && script.options.length > 0;
 
-	return (
+	const commandView = (
 		<div className="flex flex-col gap-4">
-			<Link
-				to="/"
-				className="flex w-fit items-center gap-1 rounded-md text-sm text-muted-foreground hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-			>
-				<FiArrowLeft aria-hidden="true" />
-				All scripts
-			</Link>
-			<div className="flex flex-col gap-2">
-				<div className="flex items-center justify-between gap-2">
-					<h1 className="typography-heading-3">{script.name}</h1>
-					<VersionTag script={script} />
-				</div>
-				<p className="text-muted-foreground">{script.description}</p>
-				<ScriptTags script={script} />
-			</div>
 			{script.interactive && (
 				<div className="flex flex-col gap-2">
 					<Button.Group aria-label="How to choose the settings" selectedVariant="primary">
@@ -122,7 +114,7 @@ export default function ScriptBuilder({ folder, script }: { folder: ScriptFolder
 						folder={folder}
 						script={script}
 						picks={activePicks}
-						search={newSearch}
+						search={picksSearch}
 						isInteractive={isInteractive}
 						errors={errors}
 						emptyRequiredFlags={emptyRequiredFlags}
@@ -132,6 +124,61 @@ export default function ScriptBuilder({ folder, script }: { folder: ScriptFolder
 					/>
 				</div>
 			</div>
+		</div>
+	);
+
+	return (
+		<div className="flex flex-col gap-4">
+			<Link
+				to="/"
+				className="flex w-fit items-center gap-1 rounded-md text-sm text-muted-foreground hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+			>
+				<FiArrowLeft aria-hidden="true" />
+				All scripts
+			</Link>
+			<div className="flex flex-col gap-2">
+				<div className="flex items-center justify-between gap-2">
+					<h1 className="typography-heading-3">{script.name}</h1>
+					<VersionTag script={script} />
+				</div>
+				<p className="text-muted-foreground">{script.description}</p>
+				<ScriptTags script={script} />
+			</div>
+			{canXray ? (
+				<Tabs
+					value={isXrayOpen ? "xray" : "command"}
+					onValueChange={(view) => setIsXrayOpen(view === "xray")}
+					className="min-w-0"
+				>
+					<TabsList aria-label="Views of this script">
+						<TabsTab value="command">Command</TabsTab>
+						<TabsTab value="xray">X-ray</TabsTab>
+					</TabsList>
+					<TabsPanel value="command">{commandView}</TabsPanel>
+					<TabsPanel value="xray">
+						<Suspense
+							fallback={
+								<div className="flex justify-center py-16">
+									<GridLoader size={64} symbols={[]} label="Loading the X-ray" />
+								</div>
+							}
+						>
+							{isXrayOpen && (
+								<XrayBoundary>
+									<XrayView
+										folder={folder}
+										script={script}
+										activePicks={activePicks}
+										loading={getXray(folder, script)}
+									/>
+								</XrayBoundary>
+							)}
+						</Suspense>
+					</TabsPanel>
+				</Tabs>
+			) : (
+				commandView
+			)}
 		</div>
 	);
 }

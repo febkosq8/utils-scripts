@@ -50,7 +50,7 @@ The setup scripts share code in [`scripts/setup/shared/`](./scripts/setup/shared
 1. Place it under the appropriate category, such as `scripts/ssh/`, `scripts/setup/`, or `scripts/maintenance/`.
 2. Keep platform variants, shared files, and task documentation together in that category folder; use matching filenames with platform-specific extensions. No two files under `scripts/` may have the same name, as a release has no folders.
 3. Add usage notes and prerequisites to the task README, with a command that downloads and runs the latest release.
-4. Add the script and its options to the folder's `options.json`, so the utils-scripts builder shows it.
+4. Add the script and its options to the folder's `options.json`, so the utils-scripts builder shows it. Add its X-ray file, `xray/<scriptId>.json` in that folder, which tells what it does in each step.
 5. Add the task to the matching category in the Script index.
 
 ## Tests
@@ -76,7 +76,7 @@ GitHub Actions runs the same cases on every push to `main` and on every pull req
 bash tests/run.sh --check-steps
 ```
 
-When all of them pass for a push to `main`, a second action, `Release`, puts every file under `scripts/` in a new release, except `README.md` and `options.json`. The name of a release is its time in UTC.
+When all of them pass for a push to `main`, a second action, `Release`, puts every file under `scripts/` in a new release, except `README.md`, `options.json` and the `xray` folders. The name of a release is its time in UTC.
 
 ## License
 

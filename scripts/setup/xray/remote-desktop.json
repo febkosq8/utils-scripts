@@ -1,0 +1,313 @@
+{
+	"$schema": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
+	"schemaVersion": 1,
+	"script": "remote-desktop",
+	"scriptVersion": "1.10.0",
+	"shared": true,
+	"runs": [
+		{
+			"id": "set-up",
+			"title": "Set up",
+			"steps": [
+				{
+					"title": "Check the machine",
+					"what": "Looks if it runs as root, if the UFW firewall is on and blocks incoming traffic, if there is a desktop that xRDP can open, and if the system has apt or dnf. If not, it stops and changes nothing. It always stops on Arch.",
+					"why": "xRDP listens on every network, so only the firewall keeps others out. Arch has xRDP only in a place whose packages it does not check.",
+					"manual": [
+						{
+							"note": "Go on only when this shows a line with deny (incoming).",
+							"systems": ["apt", "dnf"],
+							"runAs": "root",
+							"code": "LC_ALL=C ufw status verbose | grep '^Default: deny (incoming)'"
+						}
+					]
+				},
+				{
+					"title": "Ask for the user, the desktop and the network",
+					"systems": ["apt", "dnf"],
+					"what": "Asks who opens the desktop, which desktop, and from which network interface others may connect. What is set now is the default. tailscale0 is the safest network.",
+					"when": "Only on a terminal, without --defaults, and for what no option gave. Without questions it stops when one is missing and it cannot read it from this machine.",
+					"flags": ["--user", "--remote-desktop-session", "--remote-desktop-interface", "--defaults"],
+					"files": [
+						{
+							"path": "/tmp/<randomName>/line",
+							"action": "create",
+							"temporary": true,
+							"what": "A pipe for the keys that you press.",
+							"why": "It is removed as soon as it is open."
+						}
+					]
+				},
+				{
+					"title": "Add the package source EPEL",
+					"what": "Adds the extra package source of the Fedora project.",
+					"why": "RHEL-like systems do not have xRDP themselves.",
+					"when": "Only on RHEL-like systems that do not have it yet. Not on Fedora.",
+					"systems": ["dnf"],
+					"files": [
+						{
+							"path": "/etc/yum.repos.d/epel*.repo",
+							"action": "create",
+							"what": "The package sources. The package epel-release brings them."
+						},
+						{
+							"path": "/etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-<majorVersion>",
+							"action": "create",
+							"what": "The key that signs its packages. The package epel-release brings it."
+						}
+					],
+					"effects": [
+						{ "kind": "package", "name": "epel-release", "action": "Installs it. When the system does not have it, as on RHEL itself, it comes from https://dl.fedoraproject.org." }
+					],
+					"manual": [
+						{
+							"note": "Not needed on Fedora.",
+							"systems": ["dnf"],
+							"runAs": "root",
+							"code": "major=$(sed -n 's/^VERSION_ID=\"\\{0,1\\}\\([0-9]*\\).*/\\1/p' /etc/os-release)\ndnf install -y epel-release ||\n  dnf install -y \"https://dl.fedoraproject.org/pub/epel/epel-release-latest-$major.noarch.rpm\""
+						}
+					]
+				},
+				{
+					"title": "Install xRDP",
+					"systems": ["apt", "dnf"],
+					"what": "Installs the server for Remote Desktop. On apt systems the package also starts it at once. It then listens on port 3389, and UFW keeps others out.",
+					"files": [
+						{
+							"path": "/etc/xrdp",
+							"action": "create",
+							"what": "The settings and keys of xRDP. The package makes them, and the script does not change them."
+						},
+						{
+							"path": "/etc/systemd/system/multi-user.target.wants/xrdp.service",
+							"action": "create",
+							"what": "A link that starts xRDP at boot.",
+							"when": "On apt systems the package makes it. Else the last step does."
+						},
+						{
+							"path": "/etc/systemd/system/multi-user.target.wants/xrdp-sesman.service",
+							"action": "create",
+							"what": "A link that starts the part that opens the sessions.",
+							"when": "On systems where the package turns it on."
+						}
+					],
+					"effects": [
+						{ "kind": "package", "name": "xrdp, xorgxrdp", "action": "Installs them." },
+						{ "kind": "user", "name": "xrdp", "action": "The package adds this system user." }
+					],
+					"manual": [
+						{
+							"note": "It installs xRDP only when UFW is on and blocks incoming traffic, as others could reach the login screen without that.",
+							"systems": ["apt"],
+							"runAs": "root",
+							"code": "if LC_ALL=C ufw status verbose | grep -q '^Default: deny (incoming)'; then\n  apt-get update\n  apt-get install -y xrdp xorgxrdp\nelse\n  echo 'Turn on UFW first. Nothing was installed.'\nfi"
+						},
+						{
+							"note": "It installs xRDP only when UFW is on and blocks incoming traffic, as others could reach the login screen without that.",
+							"systems": ["dnf"],
+							"runAs": "root",
+							"code": "if LC_ALL=C ufw status verbose | grep -q '^Default: deny (incoming)'; then\n  dnf install -y xrdp xorgxrdp\nelse\n  echo 'Turn on UFW first. Nothing was installed.'\nfi"
+						}
+					]
+				},
+				{
+					"title": "Choose the desktop for the remote session",
+					"systems": ["apt", "dnf"],
+					"what": "Writes a small file in the home folder of the user that starts the chosen desktop. It is written as that user, not as root.",
+					"why": "xRDP runs this file after the login. A session of its own does not clash with a desktop that is open on the screen.",
+					"flags": ["--user", "--remote-desktop-session"],
+					"files": [
+						{
+							"path": "/tmp/<randomName>/xsession",
+							"action": "create",
+							"temporary": true,
+							"what": "The new file, before it is in place."
+						},
+						{
+							"path": "/tmp/<randomName>/commands",
+							"action": "create",
+							"temporary": true,
+							"what": "Only its commands, to compare them with the old file."
+						},
+						{
+							"path": "/home/<userName>/.xsession.<randomName>",
+							"action": "create",
+							"temporary": true,
+							"what": "The new file while it is written. It then gets the right name."
+						},
+						{
+							"path": "/home/<userName>/.xsession",
+							"action": "create",
+							"backup": "/home/<userName>/.xsession.<utcTime>.bak",
+							"what": "Writes the whole file again. A copy of the old one is saved only when it has other commands."
+						}
+					],
+					"manual": [
+						{
+							"note": "Run this as the user who opens the desktop. Use xfce4-session, gnome-session or startplasma-x11. GNOME 49 or newer does not work with xRDP.",
+							"systems": ["apt", "dnf"],
+							"runAs": "user",
+							"code": "session=xfce4-session\n[ ! -f ~/.xsession ] || cp -p ~/.xsession ~/.xsession.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\nprintf '%s\\n' '#!/bin/sh' 'unset DBUS_SESSION_BUS_ADDRESS' 'unset XDG_RUNTIME_DIR' \"exec $session\" >~/.xsession\nchmod 755 ~/.xsession"
+						}
+					]
+				},
+				{
+					"title": "Open port 3389 on one network",
+					"systems": ["apt", "dnf"],
+					"what": "Adds a UFW rule that opens Remote Desktop on the chosen network interface only. Everyone on that network then sees the login screen.",
+					"when": "Not when you have the same rule already, or your own rule closes the port. Your own rule always stays as it is.",
+					"flags": ["--remote-desktop-interface"],
+					"files": [
+						{ "path": "/etc/ufw/user.rules", "action": "modify", "what": "UFW saves the rule here. On Fedora and RHEL-like systems it is /var/lib/ufw/user.rules." },
+						{ "path": "/etc/ufw/user6.rules", "action": "modify", "what": "UFW saves the same rule for IPv6 here. On Fedora and RHEL-like systems it is /var/lib/ufw/user6.rules." }
+					],
+					"effects": [
+						{ "kind": "firewall", "name": "allow in on <interfaceName> to any port 3389 proto tcp", "action": "Adds it." }
+					],
+					"manual": [
+						{
+							"note": "This opens a port. List your network interfaces with ip -br link.",
+							"systems": ["apt", "dnf"],
+							"runAs": "root",
+							"code": "interface='<interfaceName>'\nip link show dev \"$interface\" >/dev/null && ufw allow in on \"$interface\" to any port 3389 proto tcp comment \"Remote Desktop over $interface\""
+						}
+					]
+				},
+				{
+					"title": "Remove the rule of an earlier run",
+					"systems": ["apt", "dnf"],
+					"what": "Removes the UFW rule for a network that you chose before. Who is connected over that network cannot connect again.",
+					"when": "Only when you choose another network than in an earlier run. Rules of your own stay.",
+					"files": [
+						{ "path": "/etc/ufw/user.rules", "action": "modify", "what": "UFW takes the rule out. On Fedora and RHEL-like systems it is /var/lib/ufw/user.rules." },
+						{ "path": "/etc/ufw/user6.rules", "action": "modify", "what": "UFW takes the same rule for IPv6 out. On Fedora and RHEL-like systems it is /var/lib/ufw/user6.rules." }
+					],
+					"effects": [
+						{ "kind": "firewall", "name": "allow in on <oldInterfaceName> to any port 3389 proto tcp", "action": "Removes it." }
+					],
+					"manual": [
+						{
+							"note": "See your rules with ufw show added. Put in the old network, not the one you use now.",
+							"systems": ["apt", "dnf"],
+							"runAs": "root",
+							"code": "old_interface='<interfaceName>'\nufw delete allow in on \"$old_interface\" to any port 3389 proto tcp"
+						}
+					]
+				},
+				{
+					"title": "Start xRDP",
+					"systems": ["apt", "dnf"],
+					"what": "Starts xRDP again with all settings, and at each boot. Open remote sessions can lose their connection. After that, connect to port 3389 and log in with the Linux password of the user.",
+					"files": [
+						{
+							"path": "/etc/systemd/system/multi-user.target.wants/xrdp.service",
+							"action": "create",
+							"what": "A link that starts xRDP at boot.",
+							"when": "When it is not there yet."
+						}
+					],
+					"effects": [
+						{ "kind": "service", "name": "xrdp", "action": "Turns it on at boot and restarts it." }
+					],
+					"manual": [
+						{
+							"systems": ["apt", "dnf"],
+							"runAs": "root",
+							"code": "if LC_ALL=C ufw status verbose | grep -q '^Default: deny (incoming)'; then\n  systemctl enable xrdp\n  systemctl restart xrdp\nelse\n  echo 'Turn on UFW first. xRDP was not started.'\nfi"
+						}
+					]
+				}
+			]
+		},
+		{
+			"id": "uninstall",
+			"title": "Uninstall",
+			"flags": ["--uninstall"],
+			"steps": [
+				{
+					"title": "Stop xRDP",
+					"what": "Stops Remote Desktop and keeps it from starting at boot. Open remote sessions end.",
+					"files": [
+						{ "path": "/etc/systemd/system/multi-user.target.wants/xrdp.service", "action": "delete", "what": "The link that starts xRDP at boot.", "when": "When it is there." },
+						{ "path": "/etc/systemd/system/multi-user.target.wants/xrdp-sesman.service", "action": "delete", "what": "The link that starts the part for the sessions.", "when": "When it is there." }
+					],
+					"effects": [
+						{ "kind": "service", "name": "xrdp", "action": "Stops it and turns it off at boot." },
+						{ "kind": "service", "name": "xrdp-sesman", "action": "Stops it and turns it off at boot." }
+					],
+					"manual": [
+						{
+							"note": "Save your work in the remote session first. It ends.",
+							"runAs": "root",
+							"code": "systemctl disable --now xrdp.service\nsystemctl disable --now xrdp-sesman.service"
+						}
+					]
+				},
+				{
+					"title": "Remove the packages",
+					"what": "Removes xRDP. The desktop itself stays, and EPEL too. Then it looks if the command is really gone, and stops if it is not.",
+					"effects": [
+						{ "kind": "package", "name": "xrdp, xorgxrdp", "action": "Removes those that are installed." }
+					],
+					"manual": [
+						{
+							"systems": ["apt"],
+							"runAs": "root",
+							"code": "apt-get remove -y xrdp xorgxrdp"
+						},
+						{
+							"systems": ["dnf"],
+							"runAs": "root",
+							"code": "dnf --setopt=clean_requirements_on_remove=False remove -y xrdp xorgxrdp"
+						},
+						{
+							"note": "The set up never installs it here. This is for one that you installed yourself.",
+							"systems": ["pacman"],
+							"runAs": "root",
+							"code": "pacman -R --noconfirm $(pacman -Qq xrdp xorgxrdp 2>/dev/null)"
+						}
+					]
+				},
+				{
+					"title": "Close port 3389",
+					"what": "Removes the UFW rules of this script for Remote Desktop. Rules of your own stay.",
+					"when": "Only when UFW is installed.",
+					"files": [
+						{ "path": "/etc/ufw/user.rules", "action": "modify", "what": "UFW takes the rule out. On Fedora and RHEL-like systems it is /var/lib/ufw/user.rules." },
+						{ "path": "/etc/ufw/user6.rules", "action": "modify", "what": "UFW takes the same rule for IPv6 out. On Fedora and RHEL-like systems it is /var/lib/ufw/user6.rules." }
+					],
+					"effects": [
+						{ "kind": "firewall", "name": "allow in on <interfaceName> to any port 3389 proto tcp", "action": "Removes it." }
+					],
+					"manual": [
+						{
+							"note": "See your rules with ufw show added. The ones of the script have fus: Remote Desktop over in their note.",
+							"runAs": "root",
+							"code": "interface='<interfaceName>'\nufw delete allow in on \"$interface\" to any port 3389 proto tcp"
+						}
+					]
+				},
+				{
+					"title": "Put the session files aside",
+					"what": "Gives the .xsession of each user another name, as it can have lines of the user by now. Each one is moved as that user, not as root.",
+					"when": "Only for a file that this script wrote.",
+					"files": [
+						{
+							"path": "/home/<userName>/.xsession",
+							"action": "move",
+							"backup": "/home/<userName>/.xsession.<utcTime>.bak",
+							"what": "Gets the name with .bak at the end."
+						}
+					],
+					"manual": [
+						{
+							"note": "Run this as each user who has the file. It moves only a file of the script.",
+							"runAs": "user",
+							"code": "if grep -Eqs '^# (fus: Remote Desktop session|Written by remote-desktop)' ~/.xsession; then\n  mv ~/.xsession ~/.xsession.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\nfi"
+						}
+					]
+				}
+			]
+		}
+	]
+}

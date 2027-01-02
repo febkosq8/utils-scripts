@@ -17,7 +17,7 @@ A key of this source that you have on a line of your own moves into the block, a
 
 ## Linux
 
-- Prerequisites: `sh`, `awk`, `curl`, and `mktemp`.
+- Prerequisites: `sh`, `awk`, `grep`, `curl`, and `mktemp`. Also `readlink` when `authorized_keys` is a link.
 - When `authorized_keys` is a link, as for root on Proxmox, the link stays and the file it leads to gets the keys. The link, that file and `.ssh` must belong to the user who runs the script. In a Proxmox cluster all nodes share that file, so the keys work for root on every node.
 
 Download and run the script from the latest release:
@@ -31,6 +31,7 @@ curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/ad
 ## Windows
 
 - Prerequisites: Windows PowerShell 5.1 or later and Windows OpenSSH.
+- When `authorized_keys` is a link, the script changes nothing and says where the link leads.
 
 Download and run the script from the latest release:
 

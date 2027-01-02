@@ -1,0 +1,381 @@
+{
+	"$schema": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
+	"schemaVersion": 1,
+	"script": "firewall",
+	"scriptVersion": "1.10.1",
+	"shared": true,
+	"runs": [
+		{
+			"id": "set-up",
+			"title": "Set up",
+			"steps": [
+				{
+					"title": "Look at the network and the rules of now",
+					"what": "Reads the port from SSH, the network interfaces, the UFW rules that are there, and who is logged in over SSH now. Then it asks where SSH may come in and which other ports to open. Without questions it keeps what is open now.",
+					"why": "The rules must fit the port that SSH really uses, and must not close the login that you use now.",
+					"flags": [
+						"--firewall-interface",
+						"--firewall-allow-ports",
+						"--firewall-forward-tailscale",
+						"--defaults"
+					],
+					"files": [
+						{
+							"path": "/run/sshd/",
+							"action": "create",
+							"what": "An empty folder. It is gone after a restart.",
+							"why": "sshd does not show its settings without it.",
+							"when": "When it is not there yet."
+						}
+					],
+					"manual": [
+						{
+							"note": "Shows the SSH port, the name of the main network interface behind dev, all interfaces, and the rules that are there. UFW can be missing still.",
+							"runAs": "root",
+							"code": "mkdir -p /run/sshd\nsshd -T | grep -i '^port '\nip route show default\nip -br address\nufw show added"
+						}
+					]
+				},
+				{
+					"title": "Check what would close",
+					"what": "Works out the new rules first. If UFW is not blocking yet and the new rules would close an SSH login of now, the script stops and nothing is changed. If UFW blocks already, it asks or stops. With --firewall-interface it only warns then, and you can be locked out. It also names the programs that lose their port, and firewall rules that are not from UFW. With questions it asks before it turns UFW on in that case.",
+					"why": "UFW closes every port that has no rule. Ports that Docker opens for containers stay open.",
+					"manual": [
+						{
+							"note": "Shows the programs that listen now. Each one that others must reach needs a rule before you turn UFW on. Those on 127.0.0.1 or [::1] do not.",
+							"runAs": "root",
+							"code": "ss -ltnup"
+						},
+						{
+							"note": "If this says running, turn firewalld off first. Two firewalls clash, and the script stops then: systemctl disable --now firewalld",
+							"systems": [
+								"dnf"
+							],
+							"runAs": "root",
+							"code": "firewall-cmd --state"
+						}
+					]
+				},
+				{
+					"title": "Add the package source EPEL",
+					"what": "Adds EPEL, the extra package source of the Fedora project. If that fails, the script stops.",
+					"why": "RHEL-like systems have UFW only there.",
+					"when": "Only when UFW is missing, on RHEL-like systems such as Rocky Linux without EPEL. Not on Fedora.",
+					"systems": [
+						"dnf"
+					],
+					"files": [
+						{
+							"path": "/etc/yum.repos.d/epel*.repo",
+							"action": "create",
+							"what": "The package epel-release puts its package sources here."
+						},
+						{
+							"path": "/etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-<majorVersion>",
+							"action": "create",
+							"what": "The key that the packages of EPEL are checked with. It comes with the same package."
+						}
+					],
+					"effects": [
+						{
+							"kind": "package",
+							"name": "epel-release",
+							"action": "Installs it from the system, or else from dl.fedoraproject.org."
+						}
+					],
+					"manual": [
+						{
+							"note": "The second dnf command is for a system that does not have the package itself, such as RHEL.",
+							"systems": [
+								"dnf"
+							],
+							"runAs": "root",
+							"code": "if grep -Eq '^ID=\"?fedora\"?$' /etc/os-release; then\n\techo 'Fedora does not need EPEL.'\nelse\n\tdnf install -y epel-release ||\n\t\tdnf install -y \"https://dl.fedoraproject.org/pub/epel/epel-release-latest-$(rpm -E %rhel).noarch.rpm\"\nfi"
+						}
+					]
+				},
+				{
+					"title": "Install UFW",
+					"what": "Installs the firewall tool. It is off after that and blocks nothing yet. On apt the package list is updated first.",
+					"when": "Only when it is missing.",
+					"files": [
+						{
+							"path": "/etc/ufw/",
+							"action": "create",
+							"what": "The settings and basic rules that come with the package."
+						},
+						{
+							"path": "/etc/default/ufw",
+							"action": "create",
+							"what": "The default settings that come with the package."
+						},
+						{
+							"path": "/var/lib/apt/lists/",
+							"action": "modify",
+							"what": "Gets the newest list of packages, on apt systems."
+						}
+					],
+					"effects": [
+						{
+							"kind": "package",
+							"name": "ufw",
+							"action": "Installs it."
+						}
+					],
+					"manual": [
+						{
+							"systems": [
+								"apt"
+							],
+							"runAs": "root",
+							"code": "apt-get update\napt-get install -y ufw"
+						},
+						{
+							"systems": [
+								"dnf"
+							],
+							"runAs": "root",
+							"code": "dnf install -y ufw"
+						},
+						{
+							"systems": [
+								"pacman"
+							],
+							"runAs": "root",
+							"code": "pacman -S --needed --noconfirm ufw"
+						}
+					]
+				},
+				{
+					"title": "Mark UFW as off",
+					"what": "Corrects the mark of UFW until the last step turns it on.",
+					"why": "The package of Fedora and EPEL is marked as on while it is off. New rules then fail.",
+					"when": "Only when it is marked as on and UFW itself says that it is off. Never when it is on.",
+					"files": [
+						{
+							"path": "/etc/ufw/ufw.conf",
+							"action": "modify",
+							"what": "ufw disable sets ENABLED to no."
+						}
+					],
+					"manual": [
+						{
+							"note": "Does nothing when UFW is on.",
+							"systems": [
+								"dnf"
+							],
+							"runAs": "root",
+							"code": "if LC_ALL=C ufw status | grep -q 'Status: inactive'; then ufw disable; fi"
+						}
+					]
+				},
+				{
+					"title": "Allow SSH",
+					"what": "Opens the SSH port on each chosen interface. New rules go in before old ones go out, so SSH stays open the whole time. If you have the same rule yourself, it stays as it is. If your own rule closes it, that stays too, and you get a warning.",
+					"why": "Without this, turning on the firewall locks you out. The wrong interface does that too.",
+					"when": "When the rule is not there yet, or you gave the interface as an option.",
+					"flags": [
+						"--firewall-interface"
+					],
+					"files": [
+						{
+							"path": "/etc/ufw/user.rules",
+							"action": "modify",
+							"what": "ufw saves the rule here. On Fedora and RHEL-like systems it is /var/lib/ufw/user.rules."
+						},
+						{
+							"path": "/etc/ufw/user6.rules",
+							"action": "modify",
+							"what": "The same for IPv6. On Fedora and RHEL-like systems it is /var/lib/ufw/user6.rules."
+						}
+					],
+					"effects": [
+						{
+							"kind": "firewall",
+							"name": "allow in on <interfaceName> to any port <sshPort> proto tcp",
+							"action": "Adds it, with the note 'fus: SSH over <interfaceName> on port <sshPort>'.",
+							"why": "The script knows its own rules by this note, and never touches the others."
+						}
+					],
+					"manual": [
+						{
+							"note": "Use the interface that you log in over, and run it again for each other one, such as tailscale0. The note lets a later run of the script find the rule.",
+							"runAs": "root",
+							"code": "interface='<interfaceName>'\nmkdir -p /run/sshd\nfor port in $(sshd -T | awk 'tolower($1) == \"port\" { print $2 }' | sort -u); do\n\tufw allow in on \"$interface\" to any port \"$port\" proto tcp comment \"fus: SSH over $interface on port $port\"\ndone\nufw show added"
+						}
+					]
+				},
+				{
+					"title": "Remove the SSH rule of the package",
+					"what": "Removes the rule allow SSH that the UFW package itself brings.",
+					"why": "It opens port 22 on every network interface.",
+					"when": "Only when this run installed UFW, the package brought that rule, and the step above added a rule for SSH.",
+					"files": [
+						{
+							"path": "/etc/ufw/user.rules",
+							"action": "modify",
+							"what": "ufw takes the rule out. The same in user6.rules, and in /var/lib/ufw on Fedora and RHEL-like systems."
+						}
+					],
+					"effects": [
+						{
+							"kind": "firewall",
+							"name": "allow SSH",
+							"action": "Removes it."
+						}
+					],
+					"manual": [
+						{
+							"note": "Only after your own SSH rule is there. This removes nothing if it is not.",
+							"systems": [
+								"dnf"
+							],
+							"runAs": "root",
+							"code": "if ufw show added | grep -q 'fus: SSH over'; then ufw delete allow SSH; fi"
+						}
+					]
+				},
+				{
+					"title": "Open other ports",
+					"what": "Opens each extra port on the same interfaces as SSH. If you chose none for SSH, it uses the main one. Everyone who can reach that interface can then reach the program behind the port.",
+					"when": "Only when you name ports, or an earlier run opened some.",
+					"flags": [
+						"--firewall-allow-ports"
+					],
+					"files": [
+						{
+							"path": "/etc/ufw/user.rules",
+							"action": "modify",
+							"what": "ufw saves the rule here. The same in user6.rules, and in /var/lib/ufw on Fedora and RHEL-like systems."
+						}
+					],
+					"effects": [
+						{
+							"kind": "firewall",
+							"name": "allow in on <interfaceName> to any port <port> proto <tcpOrUdp>",
+							"action": "Adds it, with the note 'fus: Extra port <port>/<tcpOrUdp> over <interfaceName>'."
+						}
+					],
+					"manual": [
+						{
+							"note": "This opens a port. For UDP, write udp instead of tcp in both places.",
+							"runAs": "root",
+							"code": "ufw allow in on '<interfaceName>' to any port '<port>' proto tcp comment 'fus: Extra port <port>/tcp over <interfaceName>'"
+						}
+					]
+				},
+				{
+					"title": "Let Tailscale devices through",
+					"what": "Lets your Tailscale devices reach the main network through this machine.",
+					"why": "UFW blocks that when the firewall rules of Tailscale itself are off.",
+					"when": "Only with the option, or when you say yes. It asks only when Tailscale's own rules are off and this device shares a network or is an exit node. Rules of an earlier run stay unless you say no.",
+					"flags": [
+						"--firewall-forward-tailscale"
+					],
+					"files": [
+						{
+							"path": "/etc/ufw/user.rules",
+							"action": "modify",
+							"what": "ufw saves the rule here. The same in user6.rules, and in /var/lib/ufw on Fedora and RHEL-like systems."
+						}
+					],
+					"effects": [
+						{
+							"kind": "firewall",
+							"name": "route allow in on tailscale0 out on <mainInterfaceName>",
+							"action": "Adds it, with the note 'fus: Forward Tailscale to <mainInterfaceName>'."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "interface='<mainInterfaceName>'\nufw route allow in on tailscale0 out on \"$interface\" comment \"fus: Forward Tailscale to $interface\""
+						}
+					]
+				},
+				{
+					"title": "Remove old rules of this script",
+					"what": "Removes rules that an earlier run made and that you do not want anymore, such as for the old SSH port, an interface you unticked or a port you left out. Your own rules always stay.",
+					"when": "Only when there are such rules.",
+					"files": [
+						{
+							"path": "/etc/ufw/user.rules",
+							"action": "modify",
+							"what": "ufw takes the rules out. The same in user6.rules, and in /var/lib/ufw on Fedora and RHEL-like systems."
+						}
+					],
+					"effects": [
+						{
+							"kind": "firewall",
+							"name": "Rules with a note that starts with 'fus: '",
+							"action": "Removes those that are not wanted anymore."
+						}
+					],
+					"manual": [
+						{
+							"note": "For an old SSH port. It does nothing if SSH still uses that port, as that would lock you out. To see the rules of the script, run: ufw show added | grep 'fus: '",
+							"runAs": "root",
+							"code": "port='<oldPort>'\nmkdir -p /run/sshd\nports=$(sshd -T | awk 'tolower($1) == \"port\" { print $2 }')\nif [ -z \"$ports\" ] || echo \"$ports\" | grep -Fxq \"$port\"; then\n\techo \"SSH can still use port $port, so its rule stays.\"\nelse\n\tufw delete allow in on '<interfaceName>' to any port \"$port\" proto tcp\nfi"
+						}
+					]
+				},
+				{
+					"title": "Block the rest and turn UFW on",
+					"what": "Blocks all incoming traffic that has no rule, and allows all outgoing traffic. If you block outgoing traffic yourself, that stays. Then UFW goes on, now and at each boot. If SSH has no right rule, this locks you out, so keep your session open and test from a new terminal.",
+					"files": [
+						{
+							"path": "/etc/default/ufw",
+							"action": "modify",
+							"what": "ufw saves the defaults for incoming and outgoing traffic."
+						},
+						{
+							"path": "/etc/ufw/ufw.conf",
+							"action": "modify",
+							"what": "ufw enable sets ENABLED to yes."
+						},
+						{
+							"path": "/etc/systemd/system/multi-user.target.wants/ufw.service",
+							"action": "create",
+							"what": "A link that starts UFW at boot. systemctl enable makes it, or the package did already. On Fedora and RHEL-like systems it is in basic.target.wants."
+						},
+						{
+							"path": "/run/ufw.lock",
+							"action": "create",
+							"what": "A file that keeps two ufw commands from running at the same time. ufw makes it. It is gone after a restart."
+						},
+						{
+							"path": "/run/xtables.lock",
+							"action": "create",
+							"what": "The same for the firewall tool below UFW. It is gone after a restart.",
+							"when": "When it is not there yet."
+						}
+					],
+					"effects": [
+						{
+							"kind": "firewall",
+							"name": "Default rules",
+							"action": "Blocks incoming and allows outgoing traffic, for IPv4 and IPv6."
+						},
+						{
+							"kind": "setting",
+							"name": "Network settings of the kernel",
+							"action": "UFW loads those in /etc/ufw/sysctl.conf when it starts."
+						},
+						{
+							"kind": "service",
+							"name": "ufw",
+							"action": "Turns it on at boot."
+						}
+					],
+					"manual": [
+						{
+							"note": "Turns UFW on only when a rule lets SSH in on each interface where someone is logged in now, and no rule of yours can close it. A rule for some addresses only does not count. Without an open SSH login, any SSH rule is enough. Then test SSH from a new terminal before you close this one.",
+							"runAs": "root",
+							"code": "stop=\nmkdir -p /run/sshd\nrules=$(LC_ALL=C ufw show added | sed -n \"s/ comment '.*//; s/^ufw //p\")\nports=$(sshd -T | awk 'tolower($1) == \"port\" { print $2 }' | sort -u)\n[ -n \"$ports\" ] || stop='The SSH port could not be read.'\ninterfaces=$(ss -Htnp state established | grep '\"sshd' |\n\tawk '{ sub(/:[0-9]*$/, \"\", $3); gsub(/\\[|\\]|%.*/, \"\", $3); sub(/^::ffff:/, \"\", $3); print $3 }' | sort -u |\n\twhile read -r here; do\n\t\tip -o address | awk -v here=\"$here\" '{ split($4, part, \"/\"); if (part[1] == here) { print $2; exit } }'\n\tdone | sort -u)\nfor port in $ports; do\n\tfor interface in ${interfaces:-.+}; do\n\t\techo \"$rules\" | grep -Eqx \"(allow|limit) (in on $interface to any port $port proto tcp|$port(/tcp)?)\" ||\n\t\t\tstop=\"No rule fits for SSH on port $port. Interfaces with a login now: ${interfaces:-none}\"\n\tdone\n\tclosing=$(echo \"$rules\" | awk -v port=\"$port\" '$1 ~ /^(deny|reject)$/ && $2 != \"out\" {\n\t\tnamed = NF == 2 ? $2 : \"\"\n\t\tfor (i = 2; i < NF; i++) if ($i == \"port\") named = $(i + 1)\n\t\tsub(/\\/.*/, \"\", named)\n\t\tif (named !~ /^[0-9]+$/ || named == port) print\n\t}')\n\t[ -z \"$closing\" ] || stop=\"Look at your own rule first: $closing\"\ndone\nif [ -n \"$stop\" ]; then\n\techo \"UFW was not turned on. $stop\"\nelse\n\tufw default deny incoming\n\tgrep -Eq '^DEFAULT_OUTPUT_POLICY=\"?(DROP|REJECT)' /etc/default/ufw || ufw default allow outgoing\n\tufw --force enable\n\tsystemctl enable ufw.service\n\tufw status verbose\nfi"
+						}
+					]
+				}
+			]
+		}
+	]
+}

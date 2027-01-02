@@ -23,7 +23,7 @@
         "Before creating anything, it shows a summary of every setting, and you choose Create or Cancel.",
         "It writes a note on the container's Summary page in Proxmox, with its host name as the title, the important details and a command to make another one like it, without a fixed address and without a MAC address you chose. While the setup runs, or if it stopped, the note says so.",
         "First you tick the scripts to run. Then each of them that has something to set shows one table of settings. A setting from the command line is not asked again.",
-        "At the end it updates every package in the container, and restarts the container. On Ubuntu it only does that when an update needs it.",
+        "At the end it updates every package in the container, and restarts the container when that worked. On Ubuntu it only restarts when an update needs it.",
         "It never creates over, removes, resizes or restarts a container that already exists. It can set one up again with setup-machine.sh, after asking.",
         "It never waits for you after you confirm. What is left, such as the Tailscale sign-in and the passwords, goes in a to-do script that you start with one line."
       ],
@@ -1075,6 +1075,14 @@
           "default": false
         },
         {
+          "flag": "--no-system-update",
+          "type": "boolean",
+          "group": "Run",
+          "description": "Skips the updates of all packages inside the container. Missing packages are still installed. It also works with --setup-again, but not with a new archlinux container.",
+          "default": false,
+          "warning": "A new container then keeps the older packages of its template, until the auto-updates step updates them."
+        },
+        {
           "flag": "--defaults",
           "type": "boolean",
           "group": "Run",
@@ -1104,7 +1112,7 @@
           "flag": "--no-state-file",
           "type": "boolean",
           "group": "Run",
-          "description": "Leaves no state files or other logs, on the host or inside the container. If a run fails, there is then nothing to look at afterwards. Answers are not saved or used.",
+          "description": "Leaves no state files or other logs, on the host or inside the container. Proxmox itself still writes /var/log/pveam.log. If a run fails, there is then nothing to look at afterwards. Answers are not saved or used.",
           "default": false,
           "conflicts": [
             "--state-dir"

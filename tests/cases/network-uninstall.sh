@@ -54,7 +54,8 @@ check unknown-port "no package goes" not called_like "^apt-get"
 use_system fedora dnf
 fake_installed fail2ban-client fail2ban-server
 rm "$test_folder/bin/sshd"
-touch "$etc_folder/fail2ban/jail.d/zz-sshd.local" "$etc_folder/fail2ban/jail.local"
+touch "$etc_folder/fail2ban/jail.local"
+echo '# fus: Fail2Ban settings for SSH' > "$etc_folder/fail2ban/jail.d/zz-sshd.local"
 test_case "fail2ban --uninstall: with dnf, and without an SSH server"
 run_script removed fail2ban.sh --uninstall
 check removed "exit code 0" has_exit_code 0

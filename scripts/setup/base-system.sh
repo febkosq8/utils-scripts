@@ -1,15 +1,15 @@
 #!/bin/sh
 # Updates the system, installs basic tools and turns on time sync.
 # https://github.com/febkosq8/utils-scripts
-# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/base-system.sh | sudo sh -s -- [--timezone <area>/<city>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
+# Usage: curl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/base-system.sh | sudo sh -s -- [--timezone <area>/<city>] [--no-system-update] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file]
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.8.0'
+version='1.9.0'
 title='Base system setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Updates the system, installs basic tools and turns on time sync.'
-usage='base-system.sh [--timezone <area>/<city>] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
+usage='base-system.sh [--timezone <area>/<city>] [--no-system-update] [--defaults] [--verbose] [--state-dir <pathToStateFolder>] [--no-state-file] [--help]'
 
 # The name in the log lines and of the state file.
 state_script='base-system'
@@ -82,8 +82,12 @@ apt_get() {
 }
 
 # Usage: install_tools PACKAGE... One at a time, so one that this system does not offer does not stop the others or the script.
+# With --no-system-update, one that is there already stays as it is.
 install_tools() {
     for tool in "$@"; do
+        if [ "$no_system_update" -eq 1 ]; then
+            new_packages "$tool" && [ -n "$packages_new" ] || continue
+        fi
         if command -v apt-get >/dev/null 2>&1; then
             apt_get install -y "$tool"
         elif command -v dnf >/dev/null 2>&1; then
@@ -154,6 +158,7 @@ main() {
     while [ $# -gt 0 ]; do
         case $1 in
             --timezone) [ $# -ge 2 ] || fail "--timezone needs a value."; timezone=$2; shift 2 ;;
+            --no-system-update) no_system_update=1; shift ;;
             --defaults) defaults=1; shift ;;
             --verbose) verbose=1; shift ;;
             --state-dir) shift 2 ;;
@@ -176,22 +181,41 @@ main() {
     back_run questions 'timezone time_sync'
 
     debug "Time zone: ${timezone:-unchanged}."
-    log "Updating the system and installing basic tools."
+    if [ "$no_system_update" -eq 1 ]; then
+        log "The system update is skipped, because of --no-system-update. Installing only the basic tools that are missing."
+    else
+        log "Updating the system and installing basic tools."
+    fi
     if command -v apt-get >/dev/null 2>&1; then
         debug "Package manager: apt-get."
         update_packages
-        apt_get full-upgrade -y
-        apt_get install -y sudo vim iputils-ping curl wget gnupg ca-certificates
+        set -- sudo vim iputils-ping curl wget gnupg ca-certificates
+        if [ "$no_system_update" -eq 1 ]; then
+            install_tools "$@"
+        else
+            apt_get full-upgrade -y
+            apt_get install -y "$@"
+        fi
         dig_package=bind9-dnsutils
     elif command -v dnf >/dev/null 2>&1; then
         debug "Package manager: dnf."
-        run dnf upgrade --refresh -y </dev/null
         # Without curl: it is there already, and its package clashes with curl-minimal on RHEL-like systems.
-        run dnf install -y sudo vim-enhanced iputils wget gnupg2 ca-certificates </dev/null
+        set -- sudo vim-enhanced iputils wget gnupg2 ca-certificates
+        if [ "$no_system_update" -eq 1 ]; then
+            install_tools "$@"
+        else
+            run dnf upgrade --refresh -y </dev/null
+            run dnf install -y "$@" </dev/null
+        fi
         dig_package=bind-utils
     else
         debug "Package manager: pacman."
-        run pacman -Syu --needed --noconfirm sudo vim iputils curl wget gnupg ca-certificates </dev/null
+        set -- sudo vim iputils curl wget gnupg ca-certificates
+        if [ "$no_system_update" -eq 1 ]; then
+            install_tools "$@"
+        else
+            run pacman -Syu --needed --noconfirm "$@" </dev/null
+        fi
         dig_package=bind
     fi
     log "Installing more tools."
@@ -213,16 +237,19 @@ main() {
         # The names have no spaces, so splitting them is safe.
         # shellcheck disable=SC2086
         [ -z "$time_masked" ] || run systemctl unmask $time_masked
+        time_on=1
         if ! run timedatectl set-ntp true 2>/dev/null; then
             log "No time sync service found. Installing one."
             if command -v apt-get >/dev/null 2>&1; then
-                apt_get install -y systemd-timesyncd
+                install_tools systemd-timesyncd
             elif command -v dnf >/dev/null 2>&1; then
-                run dnf install -y chrony </dev/null
+                install_tools chrony
             fi
-            run timedatectl set-ntp true
+            # It reads the list of time programs only when it starts, and it still runs from the first try. The next call starts it again.
+            run systemctl stop systemd-timedated || :
+            run timedatectl set-ntp true || time_on=0
         fi
-        success "Time sync turned on."
+        if [ "$time_on" -eq 1 ]; then success "Time sync turned on."; else warn "Could not turn time sync on. Going on without it."; fi
     fi
 
     if [ -n "$timezone" ]; then
@@ -233,7 +260,7 @@ main() {
     fi
 
     # A container uses the kernel of its host.
-    if systemd-detect-virt --container --quiet; then debug "No restart is needed for a new kernel, as a container uses the one of its host."; else warn "Restart the system if a new kernel was installed."; fi
+    if [ "$no_system_update" -eq 1 ]; then debug "No restart is needed for a new kernel, as the system was not updated."; elif systemd-detect-virt --container --quiet; then debug "No restart is needed for a new kernel, as a container uses the one of its host."; else warn "Restart the system if a new kernel was installed."; fi
 }
 
 main "$@"

@@ -161,6 +161,19 @@ check debian "the full update uses apt" called_like "part in update full-upgrade
 check debian "it asks for a restart after the full update" called_like "touch /var/run/reboot-required$"
 check debian "the note has the name of the system" has_note_row "System: Debian 13, user me"
 
+test_case "container: --no-system-update"
+run_script no-update proxmox-container.sh --defaults --user me $debian_options --no-system-update
+run_script no-update-arch proxmox-container.sh --defaults --user me --system archlinux --no-system-update
+check no-update "exit code 0" has_exit_code 0
+check no-update "there is no full update" not called_like "full-upgrade"
+check no-update "base-system gets the option" called_like "base-system.sh --defaults --no-system-update"
+check no-update "every command in the container gets the variable" equals "$(grep -c "LANG=C.UTF-8 " "$runs/no-update/calls")" \
+    "$(grep -c "LANG=C.UTF-8 FEBKOSQ8_NO_SYSTEM_UPDATE=1 " "$runs/no-update/calls")"
+check no-update "the summary says so" shows "^  System update  *skipped in this setup, but auto-updates installs updates every day$"
+check no-update "the command in the note has it" has_note_options "<--no-system-update>"
+check no-update-arch "not with a new Arch container: exit code 1" has_exit_code 1
+check no-update-arch "the error says why" shows "ERROR.*Arch Linux container needs a full update"
+
 #@ proxmox-container
 reset_system
 use_proxmox

@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.10.2'
+version='1.10.3'
 title='SSH hardening'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Moves SSH to a chosen port and lets only chosen users log in, by default only with a key. Undoes itself if SSH does not come back.'
@@ -29,6 +29,8 @@ reset_config=0
 backup=
 # What to put back when this ends too early, see undo_settings.
 undo=
+# 1 from when this run adds the port to SELinux, see undo_selinux.
+selinux_undo=
 # 1 from when this run turns the SSH socket off, see restart_ssh.
 socket_off=0
 
@@ -100,8 +102,15 @@ load_shared() {
 # A line is such as "Listen=[::]:22 (Stream)", "Listen=192.0.2.1:22 (Stream)" or "Listen=[fe80::1]:22%eth0 (Stream)".
 socket_uses_port() {
     show_read systemctl show -p Listen "$service.socket"
-    socket_listens=$(systemctl show -p Listen "$service.socket" 2>/dev/null | sed -n 's/^Listen=\(.\)/\1/p')
+    socket_follows=0
+    ! socket_has_port "$1" || socket_follows=1
     debug "'$service.socket' listens on: $(quoted "$socket_listens")."
+    [ "$socket_follows" -eq 1 ]
+}
+
+# The same, without lines in the log.
+socket_has_port() {
+    socket_listens=$(systemctl show -p Listen "$service.socket" 2>/dev/null | sed -n 's/^Listen=\(.\)/\1/p')
     [ -n "$socket_listens" ] || return 0
     printf '%s\n' "$socket_listens" | grep -Eq "^(\[[^] ]*\]|[0-9.]+):$1(%[^ ]*)? \(Stream\)"
 }
@@ -163,11 +172,23 @@ selinux_is_on() {
     command -v getenforce >/dev/null 2>&1 && [ "$(getenforce)" = Enforcing ]
 }
 
+port_in_selinux() {
+    semanage port -l | awk '$1 == "ssh_port_t"' | tr -d ',' | tr ' ' '\n' | grep -Fxq "$port"
+}
+
+# Takes the port out again, when this run added it. undo_settings calls it after the old settings are back, as SSH needs the port until then.
+undo_selinux() {
+    [ -n "$selinux_undo" ] && port_in_selinux || return 0
+    run semanage port -d -t ssh_port_t -p tcp "$port" || warn "SELinux still allows SSH on port '$port'."
+}
+
+# Call it when $undo is set, so that every end from here on takes the port out again.
 allow_port_in_selinux() {
     selinux_is_on || return 0
     show_read semanage port -l
-    if ! semanage port -l | awk '$1 == "ssh_port_t"' | tr -d ',' | tr ' ' '\n' | grep -Fxq "$port"; then
-        run semanage port -a -t ssh_port_t -p tcp "$port" || fail "SELinux did not allow SSH on port '$port'. Choose another port."
+    if ! port_in_selinux; then
+        selinux_undo=1
+        run semanage port -a -t ssh_port_t -p tcp "$port" || undo_fail "SELinux did not allow SSH on port '$port'. Choose another port."
         success "SELinux now allows SSH on port '$port'."
     else
         debug "SELinux allows SSH on port '$port' already."
@@ -315,7 +336,7 @@ restore() {
 # A signal can stop this halfway. $undo is empty only at the end, so on_exit then does it again.
 undo_settings() {
     undo_text="The old settings are back."
-    restore || {
+    restore && undo_selinux || {
         undo_text="The old settings could not be put back. Look at '$config_file'."
         [ "$reset_config" -eq 0 ] || undo_text="$undo_text Look at '$main_config' too. Your old one is saved as '$backup'."
     }
@@ -466,18 +487,65 @@ check_login() {
         refuse_setting authenticationmethods "Another SSH setting, AuthenticationMethods, asks user '$1' for more than a login with these settings can give: $(quoted "$methods")."
 }
 
+# Sets $port_rows to a row for each address where a program listens on $port: ssh or other, the address, and the name of the program, with
+# tabs between them. ssh is the SSH service itself, or systemd when it holds the port for the socket of SSH. $socket_holds is then 1.
+find_listeners() {
+    ssh_pid=$(systemctl show -p MainPID "$service.service" 2>/dev/null | sed -n 's/^MainPID=\([1-9]\)/\1/p')
+    socket_holds=0
+    ! systemctl is-active --quiet "$service.socket" 2>/dev/null || ! socket_has_port "$port" || socket_holds=1
+    port_rows=$(ss -Hltnp "sport = :$port" | awk -v ssh_pid="$ssh_pid" -v socket_holds="$socket_holds" -v OFS='\t' '
+        {
+            sub(/:[0-9]+$/, "", $4)
+            sub(/%[^]]*/, "", $4)
+            is_ssh = (ssh_pid != "" && index($0, "pid=" ssh_pid ",")) || (socket_holds && index($0, "pid=1,"))
+            print (is_ssh ? "ssh" : "other"), $4, (match($0, /\(\("[^"]*"/) ? substr($0, RSTART + 3, RLENGTH - 4) : "unknown")
+        }')
+}
+
+# Stops when another program has $port and SSH does not listen there. SSH would then open the port on the other addresses only, or not at
+# all. When SSH listens there already, the two share the port by address, and is_listening looks at the result.
+check_port_free() {
+    show_read ss -Hltnp "sport = :$port"
+    find_listeners
+    debug "Programs on port '$port' now: $(quoted "$(printf '%s\n' "$port_rows" | tr '\t' ' ')")."
+    case $port_rows in ''|ssh*|*"$back_nl"ssh*) return 0 ;; esac
+    other_program=$(printf '%s\n' "$port_rows" | head -n 1 | cut -f 3)
+    fail "Another program uses port '$port' already: '$other_program', on '$(printf '%s\n' "$port_rows" | cut -f 2 | paste -sd ' ' -)'. Nothing was changed. Choose another port with --ssh-port <sshPort>, or stop that program first."
+}
+
+# Prints the addresses where SSH should listen on $port and does not. The socket of SSH only starts when systemd has all of its addresses.
+find_missing() {
+    ssh_addresses=$(printf '%s\n' "$port_rows" | awk -F '\t' '$1 == "ssh" { print $2 }')
+    [ -n "$ssh_addresses" ] || { echo 'every address'; return 0; }
+    [ "$socket_holds" -eq 0 ] || return 0
+    machine_addresses=$(ip -o addr show | awk '{ sub(/\/.*/, "", $4); print $4 }')
+    setting_list listenaddress | sed -n "s/%[^]]*//; s/:$port\$//p" | while read -r address; do
+        case $address in
+            0.0.0.0) ;;
+            # A kernel without IPv6 does not have this file.
+            '[::]') [ -e /proc/net/if_inet6 ] || continue ;;
+            # SSH also starts without an address that this machine does not have now, such as one of a VPN that is off.
+            *) printf '%s\n' "$machine_addresses" | grep -Fxq -e "$(printf '%s\n' "$address" | tr -d '[]')" || continue ;;
+        esac
+        printf '%s\n' "$ssh_addresses" | grep -Fxq -e "$address" || printf '%s\n' "$address"
+    done
+}
+
+# Waits until SSH listens on $port everywhere it should. If it does not, $missing has the addresses.
 is_listening() {
-    show_read ss -Hltn "sport = :$port"
+    show_read ss -Hltnp "sport = :$port"
     tries=0
     while [ "$tries" -lt 10 ]; do
-        if [ -n "$(ss -Hltn "sport = :$port")" ]; then
-            debug "A program listens on port '$port'. Looks that found none before that: '$tries'."
+        find_listeners
+        missing=$(find_missing)
+        if [ -z "$missing" ]; then
+            debug "SSH listens on port '$port' everywhere it should. Looks that missed an address before that: '$tries'."
             return 0
         fi
         tries=$((tries + 1))
         sleep 1
     done
-    debug "Nothing listens on port '$port' after '$tries' looks, one second apart."
+    debug "SSH does not listen on port '$port' on $(quoted "$missing") after '$tries' looks, one second apart. There now: $(quoted "$(printf '%s\n' "$port_rows" | tr '\t' ' ')")."
     service_state "$service.service" after
     return 1
 }
@@ -855,6 +923,7 @@ main() {
     # Debian and Ubuntu call the service ssh. Other systems call it sshd.
     service=sshd
     ! systemctl cat ssh.service >/dev/null 2>&1 || service=ssh
+    check_port_free
 
     # Port adds up across files, so a second Port line would keep another port open.
     write_port=1
@@ -884,7 +953,8 @@ main() {
         warn "Old '$main_config' saved as '$backup'."
     fi
 
-    allow_port_in_selinux
+    # SSH reads only names that end in .conf, so it does not read the copy.
+    save_own "$config_file"
 
     work_dir=$(mktemp -d)
     trap 'on_exit "$?"' 0
@@ -916,6 +986,7 @@ main() {
     # Without this, a pipe that closes, as with "| tee", would end the script at once and skip on_exit.
     trap '' PIPE
     undo='file'
+    allow_port_in_selinux
     run install -m 644 "$work_dir/new.conf" "$config_file"
     if [ "$reset_config" -eq 1 ]; then
         log "Putting the default '$main_config' of this system back."
@@ -934,9 +1005,8 @@ main() {
     log "Restarting SSH on port '$port'."
     service_state "$service.service" before
     undo=restart
-    if ! restart_ssh "$port" || ! is_listening; then
-        undo_fail "SSH did not start on port '$port'."
-    fi
+    restart_ssh "$port" || undo_fail "SSH did not start on port '$port'."
+    is_listening || undo_fail "SSH did not open port '$port' on $(quoted "$missing")."
     undo=
     trap - PIPE
     service_state "$service.service" after

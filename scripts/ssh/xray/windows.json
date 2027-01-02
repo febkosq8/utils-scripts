@@ -1,0 +1,140 @@
+{
+	"$schema": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
+	"schemaVersion": 1,
+	"script": "windows",
+	"scriptVersion": "1.0.1",
+	"runs": [
+		{
+			"id": "set-up",
+			"title": "Set up",
+			"steps": [
+				{
+					"title": "Check if authorized_keys is a link",
+					"what": "Looks if the file authorized_keys in your .ssh folder is a link. If so, the script stops, says where the link leads, and changes nothing.",
+					"why": "The new file would take the place of the link, and the file that it leads to would not get the keys.",
+					"manual": [
+						{
+							"note": "If this shows a LinkType such as SymbolicLink or Junction, stop here. Replace the link with a normal file first. No output means that there is no such file yet, and that is fine.",
+							"runAs": "user",
+							"shell": "powershell",
+							"code": "Get-Item -LiteralPath (Join-Path $HOME '.ssh\\authorized_keys') -Force -ErrorAction SilentlyContinue | Format-List LinkType, Target"
+						}
+					]
+				},
+				{
+					"title": "Download the public keys of Febkosq8",
+					"what": "Gets the file ssh-keys.pub of the newest release from GitHub. The script stops when the download fails or when there is no public key in it. Nothing is changed then.",
+					"files": [
+						{
+							"path": "%TEMP%\\tmp<random>.tmp",
+							"action": "create",
+							"temporary": true,
+							"what": "Holds the downloaded keys. It is removed at the end, also after an error.",
+							"why": "The keys are checked before anything is changed."
+						}
+					],
+					"effects": [
+						{ "kind": "download", "name": "https://github.com/febkosq8/utils-scripts/releases/latest/download/ssh-keys.pub", "action": "Downloads it.", "why": "It has the keys that are added." }
+					],
+					"manual": [
+						{
+							"note": "Look at the keys before you go on. Whoever has the private part of one of them can log in as you. If this shows no key, stop here.",
+							"runAs": "user",
+							"shell": "powershell",
+							"code": "$url = 'https://github.com/febkosq8/utils-scripts/releases/latest/download/ssh-keys.pub'\n$keysFile = Join-Path $HOME 'febkosq8-ssh-keys.pub'\nInvoke-WebRequest -UseBasicParsing -Uri $url -OutFile $keysFile -ErrorAction Stop\nSelect-String -LiteralPath $keysFile -Pattern '^(ssh-|ecdsa-|sk-)\\S+\\s+\\S'"
+						}
+					]
+				},
+				{
+					"title": "Work out the new text",
+					"what": "Reads your authorized_keys and makes the new text in memory. All keys that these scripts added go in one block between two marked lines. A key of Febkosq8 that you have on a line of your own moves into that block. Your other lines stay as they are. Blocks of older versions become this one block. A key that is no longer in the list of Febkosq8 stays.",
+					"why": "Each key is there only once, and it is clear which lines are from the script. A line with options, such as from= or command=, always stays, and its key is not added again without them, as that would lift the limit.",
+					"when": "On each run. The script stops without a change when the start and end lines of a block do not match, or when other options would count for a key."
+				},
+				{
+					"title": "Make the .ssh folder",
+					"what": "Makes the folder in your home folder when it is missing. The script does not change who can use the folder or the file, so they get the usual permissions of your home folder.",
+					"files": [
+						{
+							"path": "~\\.ssh\\",
+							"action": "create",
+							"what": "Makes the folder.",
+							"when": "Only when it is missing."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "user",
+							"shell": "powershell",
+							"code": "New-Item -ItemType Directory -Path (Join-Path $HOME '.ssh') -Force | Out-Null"
+						}
+					]
+				},
+				{
+					"title": "Add the keys to authorized_keys",
+					"what": "Puts the new text in place of the old one. From then on, Febkosq8 can log in as your user. Your own keys keep working. The script only changes the file in your home folder. The SSH server of Windows can use another file for administrators, and the script does not touch that one.",
+					"files": [
+						{
+							"path": "~\\.ssh\\.authorized_keys.<random>.tmp",
+							"action": "create",
+							"temporary": true,
+							"what": "Holds the complete new text, as UTF-8 without a byte order mark. It then gets the name authorized_keys.",
+							"why": "The file is never half written."
+						},
+						{
+							"path": "~\\.ssh\\.authorized_keys.<random>.bak",
+							"action": "create",
+							"temporary": true,
+							"what": "The old file, which Windows keeps while the new one takes its place. The script then deletes it.",
+							"when": "Only when authorized_keys was there already."
+						},
+						{
+							"path": "~\\.ssh\\authorized_keys",
+							"action": "create",
+							"what": "Makes the file, with only the block in it.",
+							"when": "Only when it is missing."
+						},
+						{
+							"path": "~\\.ssh\\authorized_keys",
+							"action": "modify",
+							"what": "Writes the block between '# fus: SSH keys - start' and '# fus: SSH keys - end', with the version, the time and the source of each key. It stays where it is, or goes at the end.",
+							"why": "The SSH server reads here which keys can log in.",
+							"when": "On each run when the file is there. Without a new key, only the time and the version in the block change."
+						}
+					],
+					"manual": [
+						{
+							"note": "This adds only keys that are not there yet, and never next to a line with options. It saves a copy first. A key of Febkosq8 on a line of your own stays on that line, and only the script moves it into the block. Keep this session open until you have tried a login in a second one.",
+							"runAs": "user",
+							"shell": "powershell",
+							"code": "$url = 'https://github.com/febkosq8/utils-scripts/releases/latest/download/ssh-keys.pub'\n$keysFile = Join-Path $HOME 'febkosq8-ssh-keys.pub'\n$file = Join-Path $HOME '.ssh\\authorized_keys'\n$lines = @()\nif (Test-Path -LiteralPath $file) { $lines = @([System.IO.File]::ReadAllLines($file)) }\n$new = @(foreach ($line in [System.IO.File]::ReadAllLines($keysFile)) {\n\tif ($line -cnotmatch '^(ssh-|ecdsa-|sk-)\\S+\\s+\\S') { continue }\n\t$key = (-split $line)[0..1] -join ' '\n\tif (-not ($lines | Where-Object { $_ -notmatch '^\\s*#' -and $_.Contains($key) })) { \"# Source: $url\"; $line }\n})\nif ($new.Count -gt 0) {\n\tif (Test-Path -LiteralPath $file) { Copy-Item -LiteralPath $file -Destination \"$file.bak-$([guid]::NewGuid())\" -ErrorAction Stop }\n\t$text = [string[]]($lines + '# fus: SSH keys - start' + $new + '# fus: SSH keys - end')\n\t[System.IO.File]::WriteAllLines($file, $text, [System.Text.UTF8Encoding]::new($false))\n}\nssh-keygen -l -f $file"
+						}
+					]
+				},
+				{
+					"title": "Show the result and clean up",
+					"what": "Shows for each key if it was added, moved into the block or there already. Then it removes its temporary files, also after an error.",
+					"files": [
+						{
+							"path": "%TEMP%\\tmp<random>.tmp",
+							"action": "delete",
+							"what": "Removes the downloaded keys."
+						},
+						{
+							"path": "~\\.ssh\\.authorized_keys.<random>.bak",
+							"action": "delete",
+							"what": "Removes the old version of your file. So the script leaves no copy of it."
+						}
+					],
+					"manual": [
+						{
+							"runAs": "user",
+							"shell": "powershell",
+							"code": "Remove-Item -LiteralPath (Join-Path $HOME 'febkosq8-ssh-keys.pub')"
+						}
+					]
+				}
+			]
+		}
+	]
+}

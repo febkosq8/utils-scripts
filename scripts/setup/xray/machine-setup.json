@@ -1,0 +1,642 @@
+{
+	"$schema": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
+	"schemaVersion": 1,
+	"script": "machine-setup",
+	"scriptVersion": "1.7.0",
+	"shared": true,
+	"runs": [
+		{
+			"id": "set-up",
+			"title": "Set up",
+			"steps": [
+				{
+					"title": "Check the machine and the options",
+					"what": "Looks if it runs as root, if apt, dnf or pacman is there, and that this is no Proxmox host. Then it checks the step names and the user that you gave. When something is wrong, it stops and nothing is changed.",
+					"why": "On a Proxmox host, these scripts would close its dashboard and could restart it with all its guests.",
+					"flags": ["--steps", "--uninstall", "--delete-data", "--user"]
+				},
+				{
+					"title": "Choose the user for the steps without root",
+					"what": "The steps git, shell-profile, node and vscode-tunnel run as a normal user. That is the user of --user, or the one who called sudo, or the only normal user. With more than one, it asks. Without a normal user, they run as root. Nothing is changed.",
+					"flags": ["--user"],
+					"when": "When the list of steps is shown, or when one of these four steps runs."
+				},
+				{
+					"title": "Look at what is set up here",
+					"what": "Reads which programs, services, settings files and firewall rules are there, and shows a list with the state of each step. What is set up starts with a tick. It only reads.",
+					"when": "Not with --steps or --uninstall, as there is no list then."
+				},
+				{
+					"title": "Ask what to run",
+					"what": "Shows the list, and can use the ticks of your last run. For a step that is set up but has no tick, it asks if it must be uninstalled, and then if its data stays. Then a review page shows all that will happen. With Cancel, nothing is changed. With --defaults or without a terminal, it asks nothing, runs what starts with a tick and uninstalls nothing. With --no-system-update, the page also says that the system update is skipped, and which of your steps can still update packages: latest-git, tailscale, docker and auto-updates.",
+					"flags": ["--defaults", "--no-system-update"],
+					"files": [
+						{
+							"path": "/tmp/tmp.<random>/",
+							"action": "create",
+							"temporary": true,
+							"what": "A folder with a pipe for the text that you type. It is gone as soon as the question is on the screen.",
+							"why": "So that the $ key can go back to the question before.",
+							"when": "Only for a question where you type text or a number."
+						}
+					]
+				},
+				{
+					"title": "Save your ticks for the next run",
+					"what": "Saves which steps had a tick, so that the next run can offer the same ones.",
+					"when": "Only after you choose Run on the review page of a list that you ticked yourself. Not with --defaults, --steps, --uninstall or --no-state-file.",
+					"flags": ["--state-dir", "--no-state-file"],
+					"files": [
+						{
+							"path": "~/.local/state/febkosq8-utils-scripts/setup-machine-answers.txt",
+							"action": "create",
+							"what": "Writes the whole file again, with the names of the ticked steps. Only its owner can read it. With sudo, it is in the home folder of the user who called sudo, and belongs to that user. With --state-dir it is in that folder.",
+							"why": "The next run can start with the same ticks. Delete it to forget them."
+						},
+						{
+							"path": "~/.local/state/febkosq8-utils-scripts/setup-machine-answers.txt.<random>",
+							"action": "create",
+							"temporary": true,
+							"what": "The new text, until it takes the place of the old file."
+						}
+					]
+				},
+				{
+					"title": "Download the script of a step",
+					"what": "Gets the newest version of each script right before it runs, and checks that it is complete. When that fails, the step counts as failed and the next one goes on.",
+					"why": "A script that was cut off halfway must never run.",
+					"when": "Before each step below.",
+					"flags": ["--no-system-update"],
+					"manual": [
+						{
+							"note": "Only when no installed package may be updated. Run this first, in the same terminal as the commands of the steps below. Run it again after you change to another user. The script does the same: with --no-system-update, each step gets this variable. latest-git, tailscale, docker and auto-updates can still update packages.",
+							"flags": ["--no-system-update"],
+							"runAs": "root",
+							"code": "export FEBKOSQ8_NO_SYSTEM_UPDATE=1"
+						}
+					],
+					"files": [
+						{
+							"path": "/tmp/tmp.<random>/",
+							"action": "create",
+							"temporary": true,
+							"what": "A work folder that only root can change, with mode 0755. It is removed after the last step, and also after Ctrl-C."
+						},
+						{
+							"path": "/tmp/tmp.<random>/<stepName>.sh",
+							"action": "create",
+							"temporary": true,
+							"what": "The script of the step. It is removed as soon as the step ends."
+						},
+						{
+							"path": "/tmp/tmp.<random>/<stepName>.sh",
+							"action": "permissions",
+							"what": "Sets the mode to 0644, so that your user can read it.",
+							"when": "Only for git, shell-profile, node and vscode-tunnel."
+						}
+					],
+					"effects": [
+						{ "kind": "download", "name": "https://github.com/febkosq8/utils-scripts/releases/latest/download/<stepName>.sh", "action": "Downloads it.", "why": "Each step then has the newest version." }
+					]
+				},
+				{
+					"title": "Run base-system",
+					"what": "Starts base-system.sh as root. It updates the system and adds basic tools. With --no-system-update it only adds the tools that are missing. Its own X-ray shows the details.",
+					"when": "When it has a tick or is in --steps. It always starts with a tick.",
+					"flags": ["--steps", "--no-system-update", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
+					"effects": [
+						{ "kind": "other", "name": "base-system.sh", "action": "Runs it, with the options of this step that you gave: --no-system-update, --defaults, --verbose, --state-dir and --no-state-file." }
+					],
+					"manual": [
+						{
+							"note": "The check of the last line makes sure that the download is complete. Without updates, write --no-system-update behind sh \"$script\".",
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/base-system.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\"; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Run create-user",
+					"what": "Starts create-user.sh as root. It makes or changes a user with sudo and SSH keys. Its own X-ray shows the details.",
+					"when": "When it has a tick or is in --steps. It starts with a tick only when it made a user here before.",
+					"flags": ["--steps", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
+					"effects": [
+						{ "kind": "other", "name": "create-user.sh", "action": "Runs it, with --defaults, --verbose, --state-dir and --no-state-file if you gave them. It does not get --user, so it asks for the name itself." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/create-user.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\"; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Run latest-git",
+					"what": "Starts latest-git.sh as root. It installs the newest Git from a trusted source. With --no-system-update it still updates Git and what Git needs, except on Arch, where it stops with an error. Its own X-ray shows the details.",
+					"when": "When it has a tick or is in --steps.",
+					"flags": ["--steps", "--no-system-update", "--verbose", "--state-dir", "--no-state-file"],
+					"effects": [
+						{ "kind": "other", "name": "latest-git.sh", "action": "Runs it, with --verbose, --state-dir and --no-state-file if you gave them. It asks nothing, so it has no --defaults." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/latest-git.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\"; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Run git",
+					"what": "Starts git.sh as your user. It sets your name, email and signing for commits. Its own X-ray shows the details.",
+					"when": "When it has a tick or is in --steps.",
+					"flags": ["--steps", "--user", "--defaults", "--verbose", "--no-state-file"],
+					"effects": [
+						{ "kind": "other", "name": "git.sh", "action": "Runs it as your user, with --defaults, --verbose and --no-state-file if you gave them. It never gets --state-dir, as that folder can belong to root." }
+					],
+					"manual": [
+						{
+							"note": "Run it as the user, without sudo.",
+							"runAs": "user",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/git.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\"; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Run tailscale",
+					"what": "Starts tailscale.sh as root. It installs Tailscale for private access from anywhere. Its own X-ray shows the details.",
+					"when": "When it has a tick or is in --steps.",
+					"flags": ["--steps", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
+					"effects": [
+						{ "kind": "other", "name": "tailscale.sh", "action": "Runs it, with --defaults, --verbose, --state-dir and --no-state-file if you gave them. When nobody can be asked, it also gets --tailscale-sign-in-later, as a sign-in needs a person." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/tailscale.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\"; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Run harden-ssh",
+					"what": "Starts harden-ssh.sh as root. It can change the SSH port, and turns root login and password login off unless you say yes to them. You can lock yourself out, so first make sure that you can log in with an SSH key. Its own X-ray shows the details.",
+					"why": "It runs before the firewall and Fail2Ban, as those read the SSH port.",
+					"when": "When it has a tick or is in --steps. Without an SSH server it starts without a tick.",
+					"flags": ["--steps", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
+					"effects": [
+						{ "kind": "other", "name": "harden-ssh.sh", "action": "Runs it, with --defaults, --verbose, --state-dir and --no-state-file if you gave them. It does not get --user." }
+					],
+					"manual": [
+						{
+							"note": "This can lock you out. Keep this session open until a login from a second terminal works.",
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/harden-ssh.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\"; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Run firewall",
+					"what": "Starts firewall.sh as root. It blocks what comes in, except SSH. Apps that others reach over the network stop being reachable until you open their port. Its own X-ray shows the details.",
+					"when": "When it has a tick or is in --steps. Without an SSH server, or when UFW is off, it starts without a tick.",
+					"flags": ["--steps", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
+					"effects": [
+						{ "kind": "other", "name": "firewall.sh", "action": "Runs it, with --defaults, --verbose, --state-dir and --no-state-file if you gave them." }
+					],
+					"manual": [
+						{
+							"note": "Keep this session open until a login from a second terminal works.",
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/firewall.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\"; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Run fail2ban",
+					"what": "Starts fail2ban.sh as root. It bans addresses with many failed SSH logins. Its own X-ray shows the details.",
+					"when": "When it has a tick or is in --steps. Without an SSH server it starts without a tick.",
+					"flags": ["--steps", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
+					"effects": [
+						{ "kind": "other", "name": "fail2ban.sh", "action": "Runs it, with --defaults, --verbose, --state-dir and --no-state-file if you gave them." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/fail2ban.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\"; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Run shell-profile",
+					"what": "Starts shell-profile.sh as your user. It adds handy settings for Bash and zsh. Its own X-ray shows the details.",
+					"why": "It runs before node, as both write to the same files.",
+					"when": "When it has a tick or is in --steps.",
+					"flags": ["--steps", "--user", "--defaults", "--verbose", "--no-state-file"],
+					"effects": [
+						{ "kind": "other", "name": "shell-profile.sh", "action": "Runs it as your user, with --defaults, --verbose and --no-state-file if you gave them. It never gets --state-dir." }
+					],
+					"manual": [
+						{
+							"note": "Run it as the user, without sudo.",
+							"runAs": "user",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/shell-profile.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\"; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Run node",
+					"what": "Starts node.sh as your user. It installs Node.js with nvm, and pnpm or PM2 if you want them. Its own X-ray shows the details.",
+					"when": "When it has a tick or is in --steps. When Node.js is here from another source than nvm, it starts without a tick.",
+					"flags": ["--steps", "--user", "--defaults", "--verbose", "--no-state-file"],
+					"effects": [
+						{ "kind": "other", "name": "node.sh", "action": "Runs it as your user, with --defaults, --verbose and --no-state-file if you gave them. It never gets --state-dir." }
+					],
+					"manual": [
+						{
+							"note": "Run it as the user, without sudo.",
+							"runAs": "user",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/node.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\"; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Run docker",
+					"what": "Starts docker.sh as root. It installs Docker, to run apps in containers. Its own X-ray shows the details.",
+					"when": "When it has a tick or is in --steps.",
+					"flags": ["--steps", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
+					"effects": [
+						{ "kind": "other", "name": "docker.sh", "action": "Runs it, with --defaults, --verbose, --state-dir and --no-state-file if you gave them. It does not get --user." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/docker.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\"; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Run cloudflared",
+					"what": "Starts cloudflared.sh as root. It installs the program that puts apps online with Cloudflare Tunnel. Its own X-ray shows the details.",
+					"when": "When it has a tick or is in --steps.",
+					"flags": ["--steps", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
+					"effects": [
+						{ "kind": "other", "name": "cloudflared.sh", "action": "Runs it, with --defaults, --verbose, --state-dir and --no-state-file if you gave them." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/cloudflared.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\"; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Run login-messages",
+					"what": "Starts login-messages.sh as root. It shows a banner before an SSH login and a summary after it. Its own X-ray shows the details.",
+					"when": "When it has a tick or is in --steps. Without an SSH server it starts without a tick.",
+					"flags": ["--steps", "--verbose", "--state-dir", "--no-state-file"],
+					"effects": [
+						{ "kind": "other", "name": "login-messages.sh", "action": "Runs it, with --verbose, --state-dir and --no-state-file if you gave them. It asks nothing, so it has no --defaults." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/login-messages.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\"; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Run vscode-tunnel",
+					"what": "Starts vscode-tunnel.sh as your user. It opens this machine in VS Code or a browser. Whoever gets into the account that you sign in with can then open this machine. Its own X-ray shows the details.",
+					"when": "When it has a tick or is in --steps. Without a normal user it starts without a tick.",
+					"flags": ["--steps", "--user", "--defaults", "--verbose", "--no-state-file"],
+					"effects": [
+						{ "kind": "other", "name": "vscode-tunnel.sh", "action": "Runs it as your user, with --defaults, --verbose and --no-state-file if you gave them. When nobody can be asked, it also gets --vscode-tunnel-sign-in-later. It never gets --state-dir." }
+					],
+					"manual": [
+						{
+							"note": "Run it as the user, without sudo.",
+							"runAs": "user",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/vscode-tunnel.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\"; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Run remote-desktop",
+					"what": "Starts remote-desktop.sh as root. It opens the desktop of this machine from another computer. Its own X-ray shows the details.",
+					"when": "When it has a tick or is in --steps. It needs a desktop that xRDP can open: xfce, kde, or GNOME up to version 48. Without one it cannot get a tick, and --steps stops with an error.",
+					"flags": ["--steps", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
+					"effects": [
+						{ "kind": "other", "name": "remote-desktop.sh", "action": "Runs it, with --defaults, --verbose, --state-dir and --no-state-file if you gave them. It does not get --user." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/remote-desktop.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\"; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Run quiet-messages",
+					"what": "Starts quiet-messages.sh as root. It hides the welcome text and the package news at login. Its own X-ray shows the details.",
+					"when": "When it has a tick or is in --steps.",
+					"flags": ["--steps", "--verbose", "--state-dir", "--no-state-file"],
+					"effects": [
+						{ "kind": "other", "name": "quiet-messages.sh", "action": "Runs it, with --verbose, --state-dir and --no-state-file if you gave them. It asks nothing, so it has no --defaults." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/quiet-messages.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\"; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Run auto-updates",
+					"what": "Starts auto-updates.sh as root. It installs updates every day, and can restart this machine when an update needs it. It asks about that. Its own X-ray shows the details.",
+					"when": "When it has a tick or is in --steps.",
+					"flags": ["--steps", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
+					"effects": [
+						{ "kind": "other", "name": "auto-updates.sh", "action": "Runs it, with --defaults, --verbose, --state-dir and --no-state-file if you gave them." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/auto-updates.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\"; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Uninstall what lost its tick",
+					"what": "Runs the script of each of these steps with --uninstall, in the order of the steps above. With your yes it also deletes the data of the step, and that cannot be undone. The Uninstall part of this X-ray shows each one.",
+					"why": "It goes last, so that a step such as firewall can first open another way in.",
+					"when": "Only for a step that is set up here, has no tick, and where you said yes to the question. Also with --uninstall next to --steps.",
+					"flags": ["--uninstall", "--delete-data"]
+				},
+				{
+					"title": "Show how each step went",
+					"what": "Shows a table with the result and the time of each step. A step that failed did not stop the others. For the steps that are not done, it shows one command that runs only those, with the same --no-system-update if you gave it. After harden-ssh or firewall, it reads the SSH port and shows a command to test the login. After a run from the list, you can go back to the menu. It then looks at the machine again.",
+					"files": [
+						{
+							"path": "/tmp/tmp.<random>/",
+							"action": "delete",
+							"what": "Removes the work folder with the downloaded script."
+						}
+					],
+					"manual": [
+						{
+							"note": "This shows the SSH port and the users who can log in. Keep this session open, and test the login from a new terminal.",
+							"runAs": "root",
+							"code": "sshd -T | grep -Ei '^(port|allowusers) '"
+						}
+					]
+				},
+				{
+					"title": "Stop halfway",
+					"what": "The steps that are done stay done, and nothing is put back. The step that ran at that moment cleans up after itself, as its own X-ray shows. The steps after it do not run. The table still shows, with the command for what is left.",
+					"when": "Only when you press Ctrl-C, close the terminal or stop the script in another way.",
+					"files": [
+						{
+							"path": "/tmp/tmp.<random>/",
+							"action": "delete",
+							"what": "Removes the work folder. Only after a power cut or a kill -9 it stays. It has only a public script in it, so you can delete it."
+						}
+					]
+				}
+			]
+		},
+		{
+			"id": "uninstall",
+			"title": "Uninstall",
+			"flags": ["--uninstall"],
+			"steps": [
+				{
+					"title": "Check the machine and the options",
+					"what": "Makes the same checks as for the set-up. A step cannot be in --steps and in --uninstall, and a step of --delete-data must also be in --uninstall. The steps base-system, create-user, git, harden-ssh and firewall cannot be uninstalled, as that could lock you out or open the machine. When something is wrong, nothing is changed.",
+					"flags": ["--uninstall", "--delete-data", "--steps"]
+				},
+				{
+					"title": "Ask about the data",
+					"what": "For tailscale, node, docker, cloudflared and vscode-tunnel, it asks if the data stays. Enter keeps it. It asks only when there is data here. Then the review page shows what goes away, and you choose Run or Cancel. With --defaults or without a terminal it asks nothing and keeps the data.",
+					"flags": ["--delete-data", "--user", "--defaults"]
+				},
+				{
+					"title": "Download the script of a step",
+					"what": "Gets the newest version of each script right before it runs, and checks that it is complete. The script itself does the uninstall.",
+					"when": "Before each step below.",
+					"files": [
+						{
+							"path": "/tmp/tmp.<random>/",
+							"action": "create",
+							"temporary": true,
+							"what": "A work folder that only root can change, with mode 0755. It is removed after the last step, and also after Ctrl-C."
+						},
+						{
+							"path": "/tmp/tmp.<random>/<stepName>.sh",
+							"action": "create",
+							"temporary": true,
+							"what": "The script of the step. It is removed as soon as the step ends."
+						},
+						{
+							"path": "/tmp/tmp.<random>/<stepName>.sh",
+							"action": "permissions",
+							"what": "Sets the mode to 0644, so that your user can read it.",
+							"when": "Only for shell-profile, node and vscode-tunnel."
+						}
+					],
+					"effects": [
+						{ "kind": "download", "name": "https://github.com/febkosq8/utils-scripts/releases/latest/download/<stepName>.sh", "action": "Downloads it." }
+					]
+				},
+				{
+					"title": "Uninstall latest-git",
+					"what": "Starts latest-git.sh as root with --uninstall. Its package source goes. Git itself stays, but gets only the updates of the system. Its own X-ray shows the details.",
+					"when": "When you chose it.",
+					"effects": [
+						{ "kind": "other", "name": "latest-git.sh", "action": "Runs it with --uninstall, and with --verbose, --state-dir and --no-state-file if you gave them." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/latest-git.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\" --uninstall; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Uninstall tailscale",
+					"what": "Starts tailscale.sh as root with --uninstall. Connections over Tailscale end, also yours if you are connected over it. Its own X-ray shows the details.",
+					"when": "When you chose it.",
+					"flags": ["--delete-data"],
+					"effects": [
+						{ "kind": "other", "name": "tailscale.sh", "action": "Runs it with --uninstall, with --delete-data when its data must go, and with --defaults, --verbose, --state-dir and --no-state-file if you gave them." }
+					],
+					"manual": [
+						{
+							"note": "Do not run this over a Tailscale connection. To delete the sign-in of this device too, put --delete-data behind --uninstall.",
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/tailscale.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\" --uninstall; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Uninstall fail2ban",
+					"what": "Starts fail2ban.sh as root with --uninstall. Failed logins are then not banned anymore. Its own X-ray shows the details.",
+					"when": "When you chose it.",
+					"effects": [
+						{ "kind": "other", "name": "fail2ban.sh", "action": "Runs it with --uninstall, and with --defaults, --verbose, --state-dir and --no-state-file if you gave them." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/fail2ban.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\" --uninstall; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Uninstall shell-profile",
+					"what": "Starts shell-profile.sh as your user with --uninstall. Our settings leave .bashrc and .zshrc. Your own lines and zsh stay. Its own X-ray shows the details.",
+					"when": "When you chose it.",
+					"flags": ["--user"],
+					"effects": [
+						{ "kind": "other", "name": "shell-profile.sh", "action": "Runs it as your user with --uninstall, and with --defaults, --verbose and --no-state-file if you gave them." }
+					],
+					"manual": [
+						{
+							"note": "Run it as the user, without sudo.",
+							"runAs": "user",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/shell-profile.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\" --uninstall; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Uninstall node",
+					"what": "Starts node.sh as your user with --uninstall. This removes nvm, all its Node.js versions and global packages, PM2, and their lines in .bashrc and .zshrc. Apps that run with it stop. Its own X-ray shows the details.",
+					"when": "When you chose it.",
+					"flags": ["--user", "--delete-data"],
+					"effects": [
+						{ "kind": "other", "name": "node.sh", "action": "Runs it as your user with --uninstall, with --delete-data when its data must go, and with --defaults, --verbose and --no-state-file if you gave them." }
+					],
+					"manual": [
+						{
+							"note": "Run it as the user, without sudo. To delete the packages of pnpm too, put --delete-data behind --uninstall.",
+							"runAs": "user",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/node.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\" --uninstall; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Uninstall docker",
+					"what": "Starts docker.sh as root with --uninstall. All containers stop. Its own X-ray shows the details.",
+					"when": "When you chose it.",
+					"flags": ["--delete-data"],
+					"effects": [
+						{ "kind": "other", "name": "docker.sh", "action": "Runs it with --uninstall, with --delete-data when its data must go, and with --defaults, --verbose, --state-dir and --no-state-file if you gave them." }
+					],
+					"manual": [
+						{
+							"note": "With --delete-data behind --uninstall, all images, containers and volumes are deleted for good. A volume can hold a database.",
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/docker.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\" --uninstall; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Uninstall cloudflared",
+					"what": "Starts cloudflared.sh as root with --uninstall. Its tunnels stop, also one that you log in over. A tunnel with a token needs that token again. Its own X-ray shows the details.",
+					"when": "When you chose it.",
+					"flags": ["--delete-data"],
+					"effects": [
+						{ "kind": "other", "name": "cloudflared.sh", "action": "Runs it with --uninstall, with --delete-data when its data must go, and with --defaults, --verbose, --state-dir and --no-state-file if you gave them." }
+					],
+					"manual": [
+						{
+							"note": "Do not run this over a Cloudflare tunnel. With --delete-data behind --uninstall, the sign-in and the tunnel settings are deleted for good.",
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/cloudflared.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\" --uninstall; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Uninstall login-messages",
+					"what": "Starts login-messages.sh as root with --uninstall. The banner before an SSH login and the summary after it go. Its own X-ray shows the details.",
+					"when": "When you chose it. The list offers it only when our script set it up.",
+					"effects": [
+						{ "kind": "other", "name": "login-messages.sh", "action": "Runs it with --uninstall, and with --verbose, --state-dir and --no-state-file if you gave them." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/login-messages.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\" --uninstall; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Uninstall vscode-tunnel",
+					"what": "Starts vscode-tunnel.sh as your user with --uninstall. The tunnel stops, and its sign-in is removed. Its own X-ray shows the details.",
+					"when": "When you chose it.",
+					"flags": ["--user", "--delete-data"],
+					"effects": [
+						{ "kind": "other", "name": "vscode-tunnel.sh", "action": "Runs it as your user with --uninstall, with --delete-data when its data must go, and with --defaults, --verbose and --no-state-file if you gave them." }
+					],
+					"manual": [
+						{
+							"note": "Run it as the user, without sudo, and not over the tunnel itself. To delete its settings too, put --delete-data behind --uninstall.",
+							"runAs": "user",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/vscode-tunnel.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\" --uninstall; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Uninstall remote-desktop",
+					"what": "Starts remote-desktop.sh as root with --uninstall. Open remote sessions end. The desktop itself stays. Its own X-ray shows the details.",
+					"when": "When you chose it.",
+					"effects": [
+						{ "kind": "other", "name": "remote-desktop.sh", "action": "Runs it with --uninstall, and with --defaults, --verbose, --state-dir and --no-state-file if you gave them." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/remote-desktop.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\" --uninstall; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Uninstall quiet-messages",
+					"what": "Starts quiet-messages.sh as root with --uninstall. The welcome text of the system and the package news of Ubuntu show again. Its own X-ray shows the details.",
+					"when": "When you chose it.",
+					"effects": [
+						{ "kind": "other", "name": "quiet-messages.sh", "action": "Runs it with --uninstall, and with --verbose, --state-dir and --no-state-file if you gave them." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/quiet-messages.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\" --uninstall; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Uninstall auto-updates",
+					"what": "Starts auto-updates.sh as root with --uninstall. Security updates then do not install by themselves anymore, unless the system has its own settings for it. Its own X-ray shows the details.",
+					"when": "When you chose it. The list offers it only when our script set it up.",
+					"effects": [
+						{ "kind": "other", "name": "auto-updates.sh", "action": "Runs it with --uninstall, and with --defaults, --verbose, --state-dir and --no-state-file if you gave them." }
+					],
+					"manual": [
+						{
+							"runAs": "root",
+							"code": "script=$(mktemp) &&\n\tcurl -fsSL https://github.com/febkosq8/utils-scripts/releases/latest/download/auto-updates.sh -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\" --uninstall; rm -f \"$script\""
+						}
+					]
+				},
+				{
+					"title": "Show how each step went",
+					"what": "Shows a table with the result and the time of each step, and one command that runs only what is not done. What was removed before you stopped the script stays removed.",
+					"files": [
+						{
+							"path": "/tmp/tmp.<random>/",
+							"action": "delete",
+							"what": "Removes the work folder with the downloaded script, also after Ctrl-C."
+						}
+					]
+				}
+			]
+		}
+	]
+}

@@ -1,0 +1,392 @@
+{
+	"$schema": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
+	"schemaVersion": 1,
+	"script": "base-system",
+	"scriptVersion": "1.9.0",
+	"shared": true,
+	"runs": [
+		{
+			"id": "set-up",
+			"title": "Set up",
+			"steps": [
+				{
+					"title": "Look at the time zone and time sync",
+					"what": "Reads the time zone of now, and which program keeps the clock right, if any. It asks for the time zone. If time sync was turned off on purpose, it asks if it may go on again. Nothing changes yet.",
+					"flags": [
+						"--timezone",
+						"--defaults"
+					],
+					"manual": [
+						{
+							"note": "Shows the time zone and if time sync is on.",
+							"runAs": "user",
+							"code": "timedatectl"
+						}
+					]
+				},
+				{
+					"title": "Update every installed package",
+					"what": "Gets the newest version of all packages of this system. On apt this can also remove a package that stands in the way of an update. Services can restart.",
+					"why": "Updates close known security holes.",
+					"when": "Not with --no-system-update. On apt, the list of packages is still read then.",
+					"flags": [
+						"--no-system-update"
+					],
+					"files": [
+						{
+							"path": "/var/lib/apt/lists/",
+							"action": "modify",
+							"what": "Gets the newest list of packages."
+						},
+						{
+							"path": "/etc/<settingsFile>.dpkg-dist",
+							"action": "create",
+							"what": "The new version of a settings file from a package, on apt.",
+							"why": "A settings file that you changed stays as it is, and the new one is put next to it.",
+							"when": "When an update has a new version of a file that you changed."
+						},
+						{
+							"path": "/etc/<settingsFile>.rpmnew",
+							"action": "create",
+							"what": "The same on dnf. This is what dnf does by itself. For some files it saves yours as .rpmsave instead.",
+							"when": "When an update has a new version of a file that you changed."
+						},
+						{
+							"path": "/etc/<settingsFile>.pacnew",
+							"action": "create",
+							"what": "The same on pacman. This is what pacman does by itself.",
+							"when": "When an update has a new version of a file that you changed."
+						}
+					],
+					"effects": [
+						{
+							"kind": "package",
+							"name": "All installed packages",
+							"action": "Updates them."
+						}
+					],
+					"manual": [
+						{
+							"systems": [
+								"apt"
+							],
+							"runAs": "root",
+							"code": "apt-get update\nDEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade -y"
+						},
+						{
+							"systems": [
+								"dnf"
+							],
+							"runAs": "root",
+							"code": "dnf upgrade --refresh -y"
+						},
+						{
+							"note": "The script does this and the next step in one command.",
+							"systems": [
+								"pacman"
+							],
+							"runAs": "root",
+							"code": "pacman -Syu --noconfirm"
+						}
+					]
+				},
+				{
+					"title": "Install the basic tools",
+					"what": "Installs sudo, vim, ping, curl, wget, gnupg and the list of trusted certificates. If this fails, the script stops. On dnf systems it does not install curl. With --no-system-update it installs only what is missing, one at a time. What would update or remove another package is left out with a warning, and the script goes on. On Arch it then installs nothing.",
+					"flags": [
+						"--no-system-update"
+					],
+					"why": "The other scripts need most of these. On dnf systems curl is there already, and its package clashes with curl-minimal on RHEL-like systems.",
+					"effects": [
+						{
+							"kind": "package",
+							"name": "sudo, vim, iputils-ping, curl, wget, gnupg, ca-certificates",
+							"action": "Installs them on apt systems. On pacman, iputils-ping is called iputils."
+						},
+						{
+							"kind": "package",
+							"name": "sudo, vim-enhanced, iputils, wget, gnupg2, ca-certificates",
+							"action": "Installs them on dnf systems."
+						}
+					],
+					"manual": [
+						{
+							"systems": [
+								"apt"
+							],
+							"runAs": "root",
+							"code": "apt-get install -y sudo vim iputils-ping curl wget gnupg ca-certificates"
+						},
+						{
+							"note": "Without updates: this installs only what is missing, and leaves out what would update or remove another package. apt-get update only reads the list of packages.",
+							"flags": [
+								"--no-system-update"
+							],
+							"systems": [
+								"apt"
+							],
+							"runAs": "root",
+							"code": "apt-get update\nfor tool in sudo vim iputils-ping curl wget gnupg ca-certificates; do\n\tcase $(dpkg-query -W -f '${db:Status-Abbrev}' \"$tool\" 2>/dev/null) in ?i*) continue ;; esac\n\tif LC_ALL=C apt-get -s install \"$tool\" | grep -Eq '^Remv |^Inst [^ ]+ \\['; then\n\t\techo \"Left out, as it would update or remove another package: $tool\"\n\telse\n\t\tapt-get install -y \"$tool\"\n\tfi\ndone"
+						},
+						{
+							"systems": [
+								"dnf"
+							],
+							"runAs": "root",
+							"code": "dnf install -y sudo vim-enhanced iputils wget gnupg2 ca-certificates"
+						},
+						{
+							"note": "Without updates: this installs only what is missing, and leaves out what would update or remove another package.",
+							"flags": [
+								"--no-system-update"
+							],
+							"systems": [
+								"dnf"
+							],
+							"runAs": "root",
+							"code": "for tool in sudo vim-enhanced iputils wget gnupg2 ca-certificates; do\n\trpm -q \"$tool\" >/dev/null 2>&1 && continue\n\tif LC_ALL=C dnf install --assumeno \"$tool\" 2>/dev/null |\n\t\tgrep -Eq '^(Upgrading|Downgrading|Reinstalling|Removing).*:$|^ *replacing '; then\n\t\techo \"Left out, as it would update or remove another package: $tool\"\n\telse\n\t\tdnf install -y \"$tool\"\n\tfi\ndone"
+						},
+						{
+							"note": "Without updates, install nothing here. Arch supports a new package only together with a full update.",
+							"systems": [
+								"pacman"
+							],
+							"runAs": "root",
+							"code": "pacman -S --needed --noconfirm sudo vim iputils curl wget gnupg ca-certificates"
+						}
+					]
+				},
+				{
+					"title": "Add the package source EPEL",
+					"what": "Adds EPEL, the extra package source of the Fedora project. If that fails, you get a warning and the script goes on.",
+					"why": "RHEL-like systems have htop only there.",
+					"when": "Only on RHEL-like systems such as Rocky Linux, when EPEL is not there yet. Not on Fedora. Also with --no-system-update, unless it would update or remove another package.",
+					"flags": [
+						"--no-system-update"
+					],
+					"systems": [
+						"dnf"
+					],
+					"files": [
+						{
+							"path": "/etc/yum.repos.d/epel*.repo",
+							"action": "create",
+							"what": "The package epel-release puts its package sources here."
+						},
+						{
+							"path": "/etc/pki/rpm-gpg/RPM-GPG-KEY-EPEL-<majorVersion>",
+							"action": "create",
+							"what": "The key that the packages of EPEL are checked with. It comes with the same package."
+						}
+					],
+					"effects": [
+						{
+							"kind": "package",
+							"name": "epel-release",
+							"action": "Installs it from the system, or else from dl.fedoraproject.org."
+						}
+					],
+					"manual": [
+						{
+							"note": "The second dnf command is for a system that does not have the package itself, such as RHEL. Without updates, first look at what it would do: dnf install --assumeno epel-release",
+							"systems": [
+								"dnf"
+							],
+							"runAs": "root",
+							"code": "if grep -Eq '^ID=\"?fedora\"?$' /etc/os-release; then\n\techo 'Fedora does not need EPEL.'\nelse\n\tdnf install -y epel-release ||\n\t\tdnf install -y \"https://dl.fedoraproject.org/pub/epel/epel-release-latest-$(rpm -E %rhel).noarch.rpm\"\nfi"
+						}
+					]
+				},
+				{
+					"title": "Install more tools",
+					"what": "Installs htop, unzip, jq, rsync, tmux and dig, one at a time. If your system does not have one of them, you get a warning and the script goes on. With --no-system-update it installs only what is missing, and leaves out what would update or remove another package. On Arch it then installs nothing.",
+					"flags": [
+						"--no-system-update"
+					],
+					"effects": [
+						{
+							"kind": "package",
+							"name": "htop, unzip, jq, rsync, tmux",
+							"action": "Installs them."
+						},
+						{
+							"kind": "package",
+							"name": "bind9-dnsutils, bind-utils or bind",
+							"action": "Installs the one that has dig: the first on apt, the second on dnf, the third on pacman."
+						}
+					],
+					"manual": [
+						{
+							"systems": [
+								"apt"
+							],
+							"runAs": "root",
+							"code": "for tool in htop unzip jq rsync tmux bind9-dnsutils; do apt-get install -y \"$tool\"; done"
+						},
+						{
+							"note": "Without updates: this installs only what is missing, and leaves out what would update or remove another package. apt-get update only reads the list of packages.",
+							"flags": [
+								"--no-system-update"
+							],
+							"systems": [
+								"apt"
+							],
+							"runAs": "root",
+							"code": "apt-get update\nfor tool in htop unzip jq rsync tmux bind9-dnsutils; do\n\tcase $(dpkg-query -W -f '${db:Status-Abbrev}' \"$tool\" 2>/dev/null) in ?i*) continue ;; esac\n\tif LC_ALL=C apt-get -s install \"$tool\" | grep -Eq '^Remv |^Inst [^ ]+ \\['; then\n\t\techo \"Left out, as it would update or remove another package: $tool\"\n\telse\n\t\tapt-get install -y \"$tool\"\n\tfi\ndone"
+						},
+						{
+							"systems": [
+								"dnf"
+							],
+							"runAs": "root",
+							"code": "for tool in htop unzip jq rsync tmux bind-utils; do dnf install -y \"$tool\"; done"
+						},
+						{
+							"note": "Without updates: this installs only what is missing, and leaves out what would update or remove another package.",
+							"flags": [
+								"--no-system-update"
+							],
+							"systems": [
+								"dnf"
+							],
+							"runAs": "root",
+							"code": "for tool in htop unzip jq rsync tmux bind-utils; do\n\trpm -q \"$tool\" >/dev/null 2>&1 && continue\n\tif LC_ALL=C dnf install --assumeno \"$tool\" 2>/dev/null |\n\t\tgrep -Eq '^(Upgrading|Downgrading|Reinstalling|Removing).*:$|^ *replacing '; then\n\t\techo \"Left out, as it would update or remove another package: $tool\"\n\telse\n\t\tdnf install -y \"$tool\"\n\tfi\ndone"
+						},
+						{
+							"note": "Without updates, install nothing here. Arch supports a new package only together with a full update.",
+							"systems": [
+								"pacman"
+							],
+							"runAs": "root",
+							"code": "for tool in htop unzip jq rsync tmux bind; do pacman -S --needed --noconfirm \"$tool\"; done"
+						}
+					]
+				},
+				{
+					"title": "Turn on time sync",
+					"what": "Lets systemd keep the clock right, also after a restart. If no program for that is there, it installs one. If it still does not work after that, you get a warning and the script goes on.",
+					"flags": [
+						"--no-system-update"
+					],
+					"why": "Logs, certificates and sign-in codes need the right time.",
+					"when": "Only when it is off and you did not turn it off on purpose, or when you say yes to turning it on again. Not in a container, as its host keeps the time. Not when another program, such as chrony, does it already.",
+					"files": [
+						{
+							"path": "/etc/systemd/system/<timeService>.service",
+							"action": "delete",
+							"what": "Removes the link to /dev/null that blocks the time service.",
+							"when": "Only when the service was masked and you said yes."
+						},
+						{
+							"path": "/etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service",
+							"action": "create",
+							"what": "A link that starts time sync at boot. systemd makes it.",
+							"when": "When systemd-timesyncd is the time service."
+						},
+						{
+							"path": "/etc/systemd/system/dbus-org.freedesktop.timesync1.service",
+							"action": "create",
+							"what": "A second link of the same service. systemd makes it.",
+							"when": "When systemd-timesyncd is the time service."
+						},
+						{
+							"path": "/etc/systemd/system/multi-user.target.wants/<timeService>.service",
+							"action": "create",
+							"what": "A link that starts time sync at boot. systemd makes it.",
+							"when": "When the time service is chrony, as on dnf systems."
+						}
+					],
+					"effects": [
+						{
+							"kind": "service",
+							"name": "systemd-timesyncd or chrony",
+							"action": "Turns it on, now and at boot. The clock can jump to the right time."
+						},
+						{
+							"kind": "service",
+							"name": "systemd-timedated",
+							"action": "Stops it. It starts again by itself.",
+							"why": "It looks for time programs only when it starts, so it would not see the new one.",
+							"when": "Only when turning time sync on failed the first time."
+						},
+						{
+							"kind": "package",
+							"name": "systemd-timesyncd or chrony",
+							"action": "Installs the first on apt and the second on dnf, when turning time sync on fails without it. With --no-system-update, not when it would update or remove another package."
+						}
+					],
+					"manual": [
+						{
+							"note": "If you turned time sync off by masking its service, first run: systemctl unmask <timeService>. timedatectl remembers for a while that no time program was there, so its helper is stopped after the install. Without updates, first look at what the install would do: apt-get -s install systemd-timesyncd",
+							"systems": [
+								"apt"
+							],
+							"runAs": "root",
+							"code": "if systemd-detect-virt --container --quiet; then\n\techo 'The host of this container keeps the time.'\nelif systemctl is-active --quiet chrony ntpsec ntp openntpd; then\n\techo 'Another program keeps the time already.'\nelse\n\ttimedatectl set-ntp true || {\n\t\tapt-get install -y systemd-timesyncd\n\t\tsystemctl stop systemd-timedated\n\t\ttimedatectl set-ntp true || echo 'Time sync is still off.'\n\t}\nfi"
+						},
+						{
+							"note": "If you turned time sync off by masking its service, first run: systemctl unmask <timeService>. timedatectl remembers for a while that no time program was there, so its helper is stopped after the install. Without updates, first look at what the install would do: dnf install --assumeno chrony",
+							"systems": [
+								"dnf"
+							],
+							"runAs": "root",
+							"code": "if systemd-detect-virt --container --quiet; then\n\techo 'The host of this container keeps the time.'\nelif systemctl is-active --quiet chronyd ntpd; then\n\techo 'Another program keeps the time already.'\nelse\n\ttimedatectl set-ntp true || {\n\t\tdnf install -y chrony\n\t\tsystemctl stop systemd-timedated\n\t\ttimedatectl set-ntp true || echo 'Time sync is still off.'\n\t}\nfi"
+						},
+						{
+							"note": "If you turned time sync off by masking its service, first run: systemctl unmask <timeService>",
+							"systems": [
+								"pacman"
+							],
+							"runAs": "root",
+							"code": "if systemd-detect-virt --container --quiet; then\n\techo 'The host of this container keeps the time.'\nelif systemctl is-active --quiet chronyd ntpd openntpd; then\n\techo 'Another program keeps the time already.'\nelse\n\ttimedatectl set-ntp true\nfi"
+						}
+					]
+				},
+				{
+					"title": "Set the time zone",
+					"what": "Makes the system show the time of the zone you chose.",
+					"when": "Only when you chose another one than the one of now, or gave the option.",
+					"flags": [
+						"--timezone"
+					],
+					"files": [
+						{
+							"path": "/etc/localtime",
+							"action": "modify",
+							"what": "Points this link to the file of the time zone in /usr/share/zoneinfo. timedatectl does it."
+						},
+						{
+							"path": "/etc/timezone",
+							"action": "modify",
+							"what": "Writes the name of the zone. timedatectl does it.",
+							"when": "Only on a Debian or Ubuntu system that has this file. Debian 13 has none."
+						}
+					],
+					"effects": [
+						{
+							"kind": "setting",
+							"name": "Time zone",
+							"action": "Sets it for the whole system."
+						}
+					],
+					"manual": [
+						{
+							"note": "To see all names, run: timedatectl list-timezones",
+							"runAs": "root",
+							"code": "timedatectl set-timezone '<area>/<city>'"
+						}
+					]
+				},
+				{
+					"title": "Say that a restart can be needed",
+					"what": "Shows a warning to restart the system if a new kernel was installed. It does not restart anything itself.",
+					"why": "A new kernel is only used after a restart.",
+					"when": "Not in a container, as that uses the kernel of its host. Not with --no-system-update.",
+					"flags": [
+						"--no-system-update"
+					]
+				}
+			]
+		}
+	]
+}

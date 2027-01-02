@@ -2,7 +2,7 @@
 # Log lines, errors, run time and the state file. Also two helpers that keep files and firewall rules clean.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.16.0
+# Version: 1.17.1
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Lines look like [25-Dec-2026 17:05:04 UTC] [LEVEL] [script] message, with [core] for the shared parts. The loader block in
@@ -29,8 +29,17 @@ busy_pid=
 # The folder of the pipe and the terminal settings from before ask_open in questions.sh, until ask_restore.
 ask_dir=
 ask_tty=
+# The terminal settings from before tick_raw in questions.sh, until tick_restore.
+tick_tty=
+# The temporary folders of this file and of keys.sh, while there is one. Ctrl-C can come at any moment, so state_end removes them too.
+state_tmp=
+fetch_dir=
 state_t0=$load_t0
 verbose=0
+# 1 with --no-system-update: then nothing may update or remove a package that is installed already. setup-machine.sh and
+# proxmox-container.sh set FEBKOSQ8_NO_SYSTEM_UPDATE for their steps, as most of those do not have the option.
+no_system_update=0
+[ "${FEBKOSQ8_NO_SYSTEM_UPDATE:-}" != 1 ] || no_system_update=1
 # How a person sees an empty value, without quotes around it. Only for printing, never in a command or an option.
 none_text='<none>'
 # The scripts run on a host and in its containers, so this says which one is meant: this machine ('name').
@@ -316,6 +325,19 @@ is_managed() {
     grep -Eqs "^(#|//) ($fus_mark|Written by [a-z0-9-]+\\.sh)" "$1"
 }
 
+# Usage: save_own FILE. Saves a dated copy of a FILE that none of these scripts wrote, before it is replaced or removed.
+save_own() {
+    if [ ! -f "$1" ]; then
+        debug "There is no '$1' yet, so no copy is saved."
+    elif is_managed "$1"; then
+        debug "'$1' is from an earlier run of this script, so no copy of it is saved."
+    else
+        own_backup="$1.$(state_stamp).bak"
+        run cp -p "$1" "$own_backup" || fail "Could not save '$1' as '$own_backup', so it was not changed."
+        warn "Old '$1' saved as '$own_backup'."
+    fi
+}
+
 # Usage: took START. Prints the time since START (from date +%s), such as 1m 12s.
 took() {
     took_s=$(($(date +%s) - $1))
@@ -516,7 +538,7 @@ state_create() {
     # The umask makes a new folder 0700 and the file 0600. A folder that is already there keeps its mode.
     (umask 077 && state_as mkdir -p "$state_dir") || return 1
     while :; do
-        state_new=$state_dir/$state_script-$(state_stamp).log
+        state_new=$state_dir/$(state_stamp)-$state_script.log
         # set -C refuses a file that is already there, but still opens pipes and devices, so check for those too.
         if [ ! -e "$state_new" ] && [ ! -L "$state_new" ]; then
             state_made=0
@@ -566,10 +588,11 @@ state_open() {
         "$(uname -n)" "${state_os:-$none_text}" "$(id -un)" "$(utc_time)")
 
 ${load_lines%?}"
-    # Newest first by file time, as the names do not sort by date.
+    # Newest first by file time, as the names do not sort by date. Before version 1.17.0 the time was behind the name of the script.
+    state_time='[0-9]{2}-[A-Z][a-z]{2}-[0-9]{4}_[0-9]{2}-[0-9]{2}-[0-9]{2}_UTC'
     # In a shared folder the old files can belong to another user. That must not stop the script.
     # shellcheck disable=SC2010,SC2012 # The names are this script's own, with no odd characters.
-    ls -t "$state_dir" | grep -x "$state_script-[0-9]\{2\}-[A-Z][a-z]\{2\}-[0-9]\{4\}_[0-9]\{2\}-[0-9]\{2\}-[0-9]\{2\}_UTC\.log" | tail -n +11 |
+    ls -t "$state_dir" | grep -Ex "($state_time-$state_script|$state_script-$state_time)\.log" | tail -n +11 |
         while IFS= read -r state_old; do state_as rm -f "$state_dir/$state_old" 2>/dev/null </dev/null || :; done
     state_copy
 }
@@ -622,9 +645,33 @@ state_resume() {
     fi
 }
 
+# Usage: in_background. Succeeds when another program has the terminal, so that reading from it or changing it stops this script. Sets
+# $group_leader to the process that leads the group of this script. Without /proc, as on macOS, it never succeeds.
+in_background() {
+    { read -r process_line </proc/$$/stat; } 2>/dev/null || return 1
+    # Behind the name in brackets: state, parent, group, session, terminal, and the group that has the terminal.
+    # shellcheck disable=SC2086 # One word for each.
+    set -- ${process_line##*) }
+    group_leader=$3
+    [ "$5" -ne 0 ] && [ "$3" -ne "$6" ]
+}
+
+# Makes sure that this script can use the terminal. Returns 1 when it cannot. Call it before stty, or before anything reads from the
+# terminal. In "curl | sudo sh", sudo starts the script in the background, and gives it the terminal once it stops for that. The sudo of
+# Ubuntu 26.04 (sudo-rs before the fix of https://github.com/trifectatechfoundation/sudo-rs/issues/1527) then only wakes the script itself.
+# A stty or tee that stopped with it sleeps forever. So only the script itself stops here, before any stty.
+take_terminal() {
+    in_background || return 0
+    # Only for the leader of the group is there a sudo, or a shell of the user, that sees the stop.
+    [ "$group_leader" -ne $$ ] || kill -TTOU $$
+    ! in_background
+}
+
 # Usage: on_terminal COMMAND... Runs a command that the user works with, and returns its exit code. It gets the terminal itself, so
 # what it prints and what the user types is not in the state file. Call it only when there is a terminal, and never in $() or a pipe.
 on_terminal() {
+    # A run with --defaults asks nothing, so it can stay in the background.
+    [ "${defaults:-0}" -ne 0 ] || take_terminal || :
     on_copying=$state_copying
     state_stop
     line_before='' file_gap=''
@@ -640,6 +687,9 @@ state_end() {
     say_off=
     [ -z "$busy_pid" ] || busy_stop
     [ -z "$ask_dir" ] || ask_restore
+    [ -z "$tick_tty" ] || tick_restore
+    [ -z "$state_tmp" ] || rm -rf "$state_tmp"
+    [ -z "$fetch_dir" ] || rm -rf "$fetch_dir"
     [ -z "$state_hook" ] || "$state_hook"
     # A closed terminal takes no more text. The rest must still run.
     part_gap || :
@@ -768,8 +818,8 @@ enable_epel() {
     log "Adding EPEL, the extra package source of the Fedora project."
     epel_major=$(sed -n 's/^VERSION_ID="\{0,1\}\([0-9]*\).*/\1/p' /etc/os-release)
     # RHEL itself has no epel-release package, so that one comes from the Fedora project.
-    run dnf install -y epel-release </dev/null ||
-        run dnf install -y "https://dl.fedoraproject.org/pub/epel/epel-release-latest-$epel_major.noarch.rpm" </dev/null ||
+    install_packages epel-release ||
+        install_packages "https://dl.fedoraproject.org/pub/epel/epel-release-latest-$epel_major.noarch.rpm" ||
         case ${1:-} in
             optional) warn "Could not add EPEL. Going on without it." ;;
             *) fail "Could not add EPEL. Add it by hand first: https://docs.fedoraproject.org/en-US/epel/" ;;
@@ -810,11 +860,66 @@ update_packages() {
     return "$update_rc"
 }
 
-# Usage: install_packages PACKAGE...
+# Usage: has_package PACKAGE. Succeeds when it is installed.
+has_package() {
+    if command -v apt-get >/dev/null 2>&1; then
+        # The second letter is the state, and i is installed. Settings alone have a c there.
+        # shellcheck disable=SC2016 # dpkg-query fills this in.
+        case $(dpkg-query -W -f '${db:Status-Abbrev}' "$1" 2>/dev/null) in ?i*) return 0 ;; *) return 1 ;; esac
+    elif command -v dnf >/dev/null 2>&1; then
+        rpm -q "$1" >/dev/null 2>&1
+    else
+        pacman -Q "$1" >/dev/null 2>&1
+    fi
+}
+
+# Usage: new_packages PACKAGE... For --no-system-update. Sets $packages_new to those of them that are not installed yet. Returns 1, with
+# a warning, when they cannot be installed without an update or a removal of another package.
+new_packages() {
+    packages_new=
+    for package_name in "$@"; do
+        has_package "$package_name" || packages_new="$packages_new${packages_new:+ }$package_name"
+    done
+    [ -n "$packages_new" ] || { log "Installed already, and not updated because of --no-system-update: '$*'."; return 0; }
+    # The names are plain words, so splitting them is safe.
+    # shellcheck disable=SC2086
+    set -- $packages_new
+    # The package manager says what it would do, without doing it. When it only has an error, the real install shows that.
+    if command -v apt-get >/dev/null 2>&1; then
+        show_read apt-get -s install "$@"
+        packages_hit=$(LC_ALL=C apt-get -s install "$@" 2>/dev/null </dev/null |
+            awk '$1 == "Remv" || ($1 == "Inst" && $3 ~ /^\[/) { print $2 }' | paste -sd ' ' -)
+    elif command -v dnf >/dev/null 2>&1; then
+        set -- env LC_ALL=C dnf install --assumeno "$@"
+        [ "$(id -u)" -eq 0 ] || set -- sudo "$@"
+        show_read "$@"
+        # A package can also replace another one. The line for that is below the new package.
+        packages_hit=$("$@" 2>/dev/null </dev/null | awk '
+            /^Transaction/ || /^=/ { changes = 0 }
+            /^[A-Z].*:$/ { changes = /^(Upgrading|Downgrading|Reinstalling|Removing)/; next }
+            $1 == "replacing" { print $2; next }
+            changes && /^ / { print $1 }' | sort -u | paste -sd ' ' -)
+    else
+        warn "Not installed: '$packages_new'. Arch supports a new package only together with a full update, and --no-system-update is on."
+        return 1
+    fi
+    [ -n "$packages_hit" ] || return 0
+    warn "Not installed: '$packages_new'. That would update or remove '$packages_hit', and --no-system-update is on."
+    return 1
+}
+
+# Usage: install_packages PACKAGE... With apt and dnf, one that is installed already can get updated by this, but not with
+# --no-system-update.
 install_packages() {
+    ! command -v apt-get >/dev/null 2>&1 || update_packages || return
+    if [ "$no_system_update" -eq 1 ]; then
+        new_packages "$@" || return
+        # shellcheck disable=SC2086 # As above.
+        set -- $packages_new
+        [ $# -gt 0 ] || return 0
+    fi
     if command -v apt-get >/dev/null 2>&1; then
         debug "Package manager: apt."
-        update_packages || return
         run_as_root env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "$@" </dev/null
     elif command -v dnf >/dev/null 2>&1; then
         debug "Package manager: dnf."
@@ -840,15 +945,7 @@ stop_service() {
 remove_packages() {
     packages_here=
     for package_name in "$@"; do
-        if command -v apt-get >/dev/null 2>&1; then
-            # The second letter is the state, and i is installed. Settings alone have a c there.
-            # shellcheck disable=SC2016 # dpkg-query fills this in.
-            case $(dpkg-query -W -f '${db:Status-Abbrev}' "$package_name" 2>/dev/null) in ?i*) ;; *) continue ;; esac
-        elif command -v dnf >/dev/null 2>&1; then
-            rpm -q "$package_name" >/dev/null 2>&1 || continue
-        else
-            pacman -Q "$package_name" >/dev/null 2>&1 || continue
-        fi
+        has_package "$package_name" || continue
         packages_here="$packages_here${packages_here:+ }$package_name"
     done
     debug "Installed, of '$*': $(quoted "$packages_here")."
@@ -893,8 +990,11 @@ user_write() {
     show_write "$2" "$1"
     # shellcheck disable=SC2016 # The user's shell expands these.
     runuser -u "$1" -- sh -c 'umask 077
+new=
+trap "[ -z \"\$new\" ] || rm -f \"\$new\"" 0
+trap "exit 1" HUP INT QUIT TERM
 [ ! -d "$1" ] && new=$(mktemp "$1.XXXXXX") || exit 1
-cat >"$new" && chmod "$2" "$new" && mv -f "$new" "$1" || { rm -f "$new"; exit 1; }' sh "$2" "$3"
+cat >"$new" && chmod "$2" "$new" && mv -f "$new" "$1" || exit 1' sh "$2" "$3"
 }
 
 # Prints the block that loads nvm and pnpm in a new shell. node.sh adds it, and shell-profile.sh when an older block had those lines.

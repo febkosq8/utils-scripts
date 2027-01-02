@@ -2,7 +2,7 @@
 # Questions, lists to choose from, the status line, and the checks and lookups that two or more scripts use. Needs common.sh.
 # https://github.com/febkosq8/utils-scripts
 # The scripts in scripts/setup load this file. It does nothing on its own.
-# Version: 1.17.0
+# Version: 1.17.2
 # shellcheck disable=SC2034,SC2154 # The script and the other shared files set or read these.
 
 # Questions need a terminal. Without one, or with --defaults, the default answer is used.
@@ -123,7 +123,8 @@ find_problem() {
     case $2 in
         # Such as an arrow key, or a new line that would hide the rest from a check.
         *[[:cntrl:]]*) problem="Use plain text only, without arrow keys or new lines." ;;
-        *) problem=$("$1" "$2") ;;
+        # The exit trap of the script does not count in $(), so this removes the folder of a check that reads a file with keys.sh.
+        *) problem=$(trap '[ -z "$fetch_dir" ] || rm -rf "$fetch_dir"' 0; trap_signals; "$1" "$2") ;;
     esac
 }
 
@@ -214,8 +215,11 @@ question_text() {
 }
 
 # Prints the empty line before a question or a list, on the screen only. There is none right after an error, so that the error
-# stays next to the question that is asked again, or when the last line is empty already.
+# stays next to the question that is asked again, or when the last line is empty already. Every question calls this before it uses the
+# terminal.
 question_gap() {
+    take_terminal || fail "This script cannot get hold of this terminal, so it cannot read an answer. Start it from a shell prompt, in tmux too: \
+without '&' behind it, and without a program such as 'timeout' in front."
     state_flush
     case ${line_before:-} in ERROR|empty_line) ;; *) printf '\n' >/dev/tty ;; esac
     line_before=empty_line
@@ -413,8 +417,11 @@ save_write() {
     save_file=$state_dir/$state_script-answers.txt
     # shellcheck disable=SC2016 # The inner shell expands these.
     if printf '%s\n%s\n%s' "$(fus_tag "answers of the last run of $state_script")" "$(utc_time)" "$save_done" | state_as sh -c 'umask 077
+new=
+trap "[ -z \"\$new\" ] || rm -f \"\$new\"" 0
+trap "exit 1" HUP INT QUIT TERM
 [ ! -d "$1" ] && new=$(mktemp "$1.XXXXXX") || exit 1
-cat >"$new" && mv -f "$new" "$1" || { rm -f "$new"; exit 1; }' sh "$save_file" 2>/dev/null; then
+cat >"$new" && mv -f "$new" "$1" || exit 1' sh "$save_file" 2>/dev/null; then
         log "Your answers are saved in '$save_file'. The next run can use them as the defaults."
     else
         warn "Could not save your answers in '$save_file', so the next run cannot use them."
@@ -1187,17 +1194,15 @@ tick_undo=
 # Lets the script read single keys, until tick_end. Returns 1 when this terminal cannot do that.
 tick_raw() {
     case ${TERM:-dumb} in dumb|unknown) return 1 ;; esac
+    # When the script ends before tick_end, also through a signal, state_end calls tick_restore. So the exit trap of the script stays.
     tick_tty=$(stty -g </dev/tty 2>/dev/null) || return 1
-    # The signals end the script through this too, as set in state_start.
-    trap 'state_rc=$?; tick_restore; state_end "$state_rc"' 0
     # A read ends after a second without a key, so a signal never has to wait for one.
-    stty -icanon -echo min 0 time 10 susp undef </dev/tty 2>/dev/null || { tick_restore; trap state_end 0; return 1; }
+    stty -icanon -echo min 0 time 10 susp undef </dev/tty 2>/dev/null || { tick_restore; return 1; }
 }
 
 # Ends tick_raw.
 tick_end() {
     tick_restore
-    trap state_end 0
     line_before=
 }
 
@@ -1229,7 +1234,7 @@ tick_start() {
 # keeps text that a closed terminal did not take, and would print it later in another place.
 tick_restore() {
     (stty "$tick_tty" </dev/tty && printf '%s' "$tick_undo" >/dev/tty) 2>/dev/null || :
-    tick_undo=
+    tick_undo='' tick_tty=''
 }
 
 # Sets $tick_entries to the rows as they are now. In a table of settings, the column Now of an on/off row says Off when it is off. When it
@@ -1630,7 +1635,10 @@ data_folders() {
             set -- /etc/cloudflared "$(home_of root)/.cloudflared"
             [ -z "${SUDO_USER:-}" ] || [ "$SUDO_USER" = root ] || set -- "$@" "$(home_of "$SUDO_USER")/.cloudflared" ;;
         node) set -- "$data_home/.local/share/pnpm" ;;
-        vscode-tunnel) set -- "$data_home/.vscode/cli" ;;
+        vscode-tunnel)
+            # vscode-tunnel.sh never runs as root. setup-machine.sh does, and it runs that script without this variable.
+            [ "$(id -u)" -ne 0 ] || VSCODE_CLI_DATA_DIR=
+            set -- "${VSCODE_CLI_DATA_DIR:-$data_home/.vscode/cli}" ;;
         *) return 0 ;;
     esac
     for data_folder in "$@"; do

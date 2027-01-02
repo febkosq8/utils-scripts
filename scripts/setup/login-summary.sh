@@ -95,6 +95,19 @@ print_alert() {
     alerts=$((alerts + 1))
 }
 
+# The short commands, such as ssh-review, come from shell-profile.sh. Without them, the rows name commands that every system has.
+case ${SHELL:-} in */zsh) shell_settings=$HOME/.zshrc ;; *) shell_settings=$HOME/.bashrc ;; esac
+if grep -qs '^alias ssh-review=' "$shell_settings"; then
+    review_ssh=ssh-review review_bans=fail2ban-review review_firewall=ufw-review review_upgrades=upgrade-review
+else
+    review_ssh='sudo journalctl --since -24h -u ssh -u sshd'
+    review_bans='sudo journalctl --since -24h -u fail2ban'
+    [ ! -e /var/log/fail2ban.log ] || review_bans='sudo less /var/log/fail2ban.log'
+    review_firewall='sudo journalctl --since -24h -k -g ufw'
+    review_upgrades='sudo journalctl --since -24h -u apt-daily-upgrade -u dnf-automatic -u dnf5-automatic -u auto-updates'
+    [ ! -d /var/log/unattended-upgrades ] || review_upgrades='sudo less /var/log/unattended-upgrades/unattended-upgrades.log'
+fi
+
 loading 'Reading session...'
 user=$(id -un)
 remote_ip=${SSH_CONNECTION:-manual/local}
@@ -146,10 +159,10 @@ print_row 'Sessions' "$sessions"
 print_row 'SSH Jail Entries' "$banned"
 
 print_heading 'Alerts - Last 24 Hours'
-print_alert 'SSH' "$ssh_count" 'failed logins to review' ssh-review
-print_alert 'Fail2Ban' "$ban_count" 'ban/unban actions to review' fail2ban-review
-print_alert 'Firewall' "$firewall_count" 'blocked connections to review' ufw-review
-print_alert 'Upgrades' "$upgrade_count" 'warnings or errors to review' upgrade-review
+print_alert 'SSH' "$ssh_count" 'failed logins to review' "$review_ssh"
+print_alert 'Fail2Ban' "$ban_count" 'ban/unban actions to review' "$review_bans"
+print_alert 'Firewall' "$firewall_count" 'blocked connections to review' "$review_firewall"
+print_alert 'Upgrades' "$upgrade_count" 'warnings or errors to review' "$review_upgrades"
 if [ "$alerts" -eq 0 ]; then
     printf '  %sOK%s nothing to review\n' "$color_ok" "$color_reset"
 fi

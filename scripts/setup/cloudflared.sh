@@ -5,7 +5,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.6.0'
+version='1.6.1'
 title='Cloudflare Tunnel setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Installs cloudflared, the Cloudflare Tunnel program. It does not create or start a tunnel.'
@@ -99,6 +99,8 @@ uninstall() {
     fi
     remove_packages cloudflared
     check_gone cloudflared cloudflared
+    save_own /etc/apt/sources.list.d/cloudflared.list
+    save_own /etc/yum.repos.d/cloudflared.repo
     run rm -f /etc/apt/sources.list.d/cloudflared.list /usr/share/keyrings/cloudflare-main.gpg /etc/yum.repos.d/cloudflared.repo
     data_left=$(data_folders cloudflared "$HOME" | paste -sd ' ' -)
     if [ "$delete_data" -eq 1 ]; then
@@ -140,6 +142,7 @@ main() {
     if command -v apt-get >/dev/null 2>&1; then
         run curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg -o "$work_dir/key" || fail "Could not download the Cloudflare signing key."
         run install -D -m 644 "$work_dir/key" /usr/share/keyrings/cloudflare-main.gpg
+        save_own /etc/apt/sources.list.d/cloudflared.list
         show_write /etc/apt/sources.list.d/cloudflared.list
         cat > /etc/apt/sources.list.d/cloudflared.list <<EOF
 $(fus_header 'Cloudflare package source')
@@ -151,6 +154,7 @@ EOF
 $(fus_header 'Cloudflare package source')
 $(cat "$work_dir/repo")
 EOF
+        save_own /etc/yum.repos.d/cloudflared.repo
         run install -m 644 "$work_dir/marked" /etc/yum.repos.d/cloudflared.repo
     fi
     install_packages cloudflared

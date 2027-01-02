@@ -124,3 +124,19 @@ check removed "the service is gone" not test -e "$service_file"
 check removed "the program is gone" not test -e "$program_file"
 check removed "after a no its settings are gone" not test -e "$home_folder/.vscode/cli"
 check removed "the files of the editor stay" test -d "$home_folder/.vscode/extensions"
+
+test_case "vscode-tunnel --uninstall: the folder of VSCODE_CLI_DATA_DIR"
+data_folder=$test_folder/tunnel-data
+mkdir -p "$data_folder/servers" "$home_folder/.vscode/cli"
+touch "$data_folder/code_tunnel.json" "$data_folder/my-notes.txt"
+VSCODE_CLI_DATA_DIR=$data_folder run_script other-files vscode-tunnel.sh --uninstall --delete-data
+check other-files "with a file of your own in it, a warning names that" shows "WARN.*stays.*'my-notes.txt'"
+check other-files "and all of it stays" test -e "$data_folder/code_tunnel.json"
+rm "$data_folder/my-notes.txt"
+ln -s "$data_folder" "$test_folder/tunnel-link"
+VSCODE_CLI_DATA_DIR=$test_folder/tunnel-link/ run_script data-link vscode-tunnel.sh --uninstall --delete-data
+check data-link "a link and its folder stay" test -e "$test_folder/tunnel-link/code_tunnel.json"
+VSCODE_CLI_DATA_DIR=$data_folder answer_script data-deleted vscode-tunnel.sh 'n' --uninstall
+check data-deleted "the question names it" shows "Keep the settings of VS Code Tunnel in '$data_folder'"
+check data-deleted "after a no it is gone" not test -e "$data_folder"
+check data-deleted "the usual folder stays" test -d "$home_folder/.vscode/cli"

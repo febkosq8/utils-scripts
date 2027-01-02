@@ -21,7 +21,7 @@ This repository is a public collection of utilities and scripts for setup, maint
 - Include a brief purpose and usage section in script comments or nearby documentation.
 - Document downloading and running the script from the latest release as the default and only invocation; do not add local-checkout invocation instructions unless explicitly requested.
 - Download scripts and their public companion files from `https://github.com/febkosq8/utils-scripts/releases/latest/download/<fileName>`, never from `main`. That address redirects, so `curl` needs `-L`, and `--proto-redir '=https'` where it has `--proto '=https'`.
-- `.github/workflows/release.yml` makes a release each time the tests pass for a push to `main`. It attaches every file under `scripts/`, except `README.md` and `options.json`. A release has no folders, so give each file a name that no other file under `scripts/` has, with only letters, digits, dots, `-` and `_`.
+- `.github/workflows/release.yml` makes a release each time the tests pass for a push to `main`. It attaches every file under `scripts/`, except `README.md`, `options.json` and the `xray` folders. A release has no folders, so give each file a name that no other file under `scripts/` has, with only letters, digits, dots, `-` and `_`.
 - Validate arguments and fail with useful errors.
 - Avoid unrelated changes and side effects outside the script's stated purpose.
 - Clean up temporary files created during execution.
@@ -30,6 +30,7 @@ This repository is a public collection of utilities and scripts for setup, maint
 
 - Code that two or more scripts in `scripts/setup/` need lives once, in `scripts/setup/shared/`: `common.sh` (log lines, errors, state file), `questions.sh` (questions, checks and the status line), `keys.sh` (SSH keys and GitHub) and `gpg.sh` (GPG keys). `login-summary.sh` stands alone and loads nothing.
 - A script in `scripts/setup/` works on `apt`, `dnf` and `pacman` systems, or says in its machine checks why it cannot. Use only packages from a source the system trusts, and call `enable_epel` before you install a package that RHEL-like systems only have in EPEL.
+- Install packages with `install_packages`. With `--no-system-update`, it never updates or removes one that is installed already. Where a script must call the package manager itself, check `$no_system_update` and use `new_packages` first. A step of `setup-machine.sh` that updates packages all the same goes in `still_updates`.
 - `awk` code must run in `mawk`, `gawk` and the `awk` of macOS. Never name a variable after a `gawk` keyword, such as `include`, `load`, `func` or `namespace`.
 - Each script has the same loader block. `main` starts with `load_shared` and the files it needs, in that order. Change the block in all scripts at once.
 - A new script in `scripts/setup/` is also a step of `setup-machine.sh`: add its name to `all_steps` in the place where it must run, and to `user_steps` when it must run without root. Give it a group and a help text in `step_about`; the steps of a group stand next to each other in `all_steps`. Add its check to `look_around`, in the same order. The check only looks for a mark or a command, never for a setting. A note has at most 28 characters and a help text at most 45, so that the list and its table fit in 80 columns. When the step can never work on this machine, as `remote-desktop` without a desktop, `look_around` also puts it in `tick_blocked`, and `--steps` refuses it. That check and its reason are shared with the script of the step. Then add it to `--steps` in `options.json`. Its `usage` must have `[--defaults]` exactly when it takes that, as `setup-machine.sh` reads it there.
@@ -40,6 +41,8 @@ This repository is a public collection of utilities and scripts for setup, maint
 - Print a color only with the `$color_...` values of `common.sh`. They are empty without a terminal, and their codes never reach the state file.
 - An option that turns off what is on by default has the name of the option that turns it on, with `--no-` in front. Both together are an error.
 - State files go in the home folder of the user who ran the script, also with `sudo`. Root never writes, links or deletes there itself, as a planted link could hit any file: use `state_as`. For any other file in a user's home folder, use `user_write` or `runuser`.
+- Before a script replaces or removes a whole file of the system, it calls `save_own`, which saves a dated copy when the file is not ours. When a program must accept the new file, check it before it is in place, or put the old one back.
+- A script with a temporary folder removes it in its own exit trap, which ends with `state_end`. A question never changes that trap. A function in `keys.sh` keeps its folder in `$fetch_dir`, which `state_end` removes.
 - To save an answer for the next run, set `save_as=<name>` right before the question. Never do that for root or password login, sudo without a password, Docker without sudo, a key or its source, or a question that asks if the script may go on. For such a row in a `tick` table, use `save_without`. Do not change a name later, as old files have it.
 - Ask every yes/no question with `ask_yes`. It takes `y` or `n` without Enter, and drops an Enter that comes right behind the letter, so that it never answers the next question. Only the last question before a script changes something, right below a summary of it, is `ask_buttons`, with a verb on the first button, such as Run or Create, and Cancel on the second.
 - `state_start` prints the header of each script with `header_show`, only on a terminal and never in the state file. A script prints no title of its own.
@@ -49,6 +52,7 @@ This repository is a public collection of utilities and scripts for setup, maint
 - What the user must do on Proxmox goes in a block of its own with `block_start`, `block_command` and `block_end`, never only in a log line: first the command, then what it does. Name the machine with `$this_host`.
 - Put an empty line between two parts of the output with `gap`, never with `printf '\n'`, so there are never two in a row. After text that is printed without `say`, first set `line_before='' file_gap=''`.
 - Show an error with `error`, or with `fail` when the script must stop, never with `say ERROR`: errors take another way to the state file, and these two keep the lines in order. Never call them, or `gap`, in `$()`, in a pipe or with the output sent elsewhere.
+- Call `take_terminal` before a script reads from the terminal or changes it in a way of its own, such as `passwd </dev/tty`. Questions and `on_terminal` do that already. With `curl ... | sudo sh`, sudo starts the script in the background, and without this it can hang without a word.
 - Read the size of the terminal with `tty_size`, never with `stty size`, as that also changes the terminal on Ubuntu 26.04.
 - `proxmox-container.sh` and `setup-machine.sh` have a status line on the last row, from `status_start`. It is drawn every second, also while a question waits or a step of `setup-machine.sh` has the terminal. So never write to the last row or change which rows scroll, and draw a line that changes in one `printf`. Call `status_stop` before another script with a status line gets the terminal.
 - A warning that only helps someone who is logged in to the machine, such as to open a new terminal, uses `warn_alone`. It is left out when `proxmox-container.sh` runs the script. If it is about this SSH session or a new terminal, use `warn_session`: then `setup-machine.sh` also leaves it out, and says it once at its end. A new script that uses it goes in `warn_at_end` of `setup-machine.sh`. Use `warn` when in doubt.
@@ -96,14 +100,25 @@ Each script folder has an `options.json` that follows `options.schema.json` at t
 - `group` is the tab of an option and `section` the card inside that tab. In a tab with sections, give every option one, and keep related options next to each other with the main one first.
 - Give a value that has rules its `checks`, one for each rule, with an `error` that says exactly what is wrong. Never refuse a value that the script takes. Add an `example` too, as the builder shows it below the error.
 
+## X-ray files
+
+Each script has an `xray/<scriptId>.json` next to its `options.json`, in the form of `xray.schema.json` at the repository root. The X-ray tab of the builder shows it: each step of the script, every file it touches and why, and how to do it by hand.
+
+- Change it in the same change as the script, and set its `scriptVersion` to the new `version`. `tests/run.sh --checks` fails until the two are the same. Read what changed in the script before you raise it, also when no step changed.
+- It must show everything that the script and the shared functions it calls do, for every system and option. Take it from the code, never from a README. List every file that can be made, changed, moved or deleted, also links, folders, backups and temporary files, but not one that is only read.
+- What every setup script does at its start and end is once in `scripts/setup/xray/shared.json`. A script that loads `shared/` has `"shared": true`. Its `sharedVersions` has the `# Version:` of each file in `shared/`, and the checks fail when one is missing, gone or different. Then correct `shared.json` and the X-rays of the scripts that call what changed, and set the version last.
+- A step, file or command that is only for some systems or options has `systems` or `flags`. Say any other condition in `when`.
+- The commands in `manual` give the same result as the script and never skip one of its safety checks. Say in `note` or `what` when something can lock the user out, delete data or open a port.
+- Use plain words, `<camelCase>` for a value that differs, and no names or addresses of real machines.
+
 ## utils-scripts builder
 
 - Use the components and theme colors of `@febkosq8/arc` wherever it has them. Build a new component only for what arc lacks, out of arc parts.
 - Keep what makes the command in `builder/src/helpers/command.ts`, without React. Every value goes through its quoting. That quoting is for `sh`: the first `.ps1` script that takes options needs its own, with single quotes and `'` doubled.
 - The builder has no tests. Do not add any.
-- Never add the name of a script or an option to the builder. All of it comes from `options.json`.
-- The live site reads each `options.json` from `main` on GitHub, and uses the copies from the build for all of them when one fails. Show what comes from GitHub only as text, never as HTML, and check a new kind of link in `isUsable` of `builder/src/helpers/scripts.ts`.
-- When `options.schema.json` changes, change `builder/src/interfaces/Options.ts` too. Raise `schemaVersion` when a site that is already open or not yet rebuilt could not use the new files.
+- Never add the name of a script or an option to the builder. All of it comes from `options.json` and the X-ray files.
+- The live site reads each `options.json` from `main` on GitHub, and uses the copies from the build for all of them when one fails. It does the same for an X-ray file and `shared.json`, when the user opens the tab. Show what comes from GitHub only as text, never as HTML, and check a new kind of link in `isUsable` of `builder/src/helpers/scripts.ts`.
+- When `options.schema.json` changes, change `builder/src/interfaces/Options.ts` too, and `Xray.ts` there for `xray.schema.json`. Raise `schemaVersion` when a site that is already open or not yet rebuilt could not use the new files.
 - Run `pnpm prettier` and `pnpm build` before you finish.
 
 ## README index
@@ -127,3 +142,4 @@ Before finishing a script change:
 3. Test documented usage with safe inputs.
 4. Update `README.md` if a script was added, renamed, or removed.
 5. Update the folder's `options.json` if an option, default or run command changed.
+6. Update the X-ray file of the script, and its `scriptVersion`.
