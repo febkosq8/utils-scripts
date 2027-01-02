@@ -38,7 +38,7 @@
 				},
 				{
 					"title": "Check what would close",
-					"what": "Works out the new rules first. If UFW is not blocking yet and the new rules would close an SSH login of now, the script stops and nothing is changed. If UFW blocks already, it asks or stops. With --firewall-interface it only warns then, and you can be locked out. It also names the programs that lose their port, and firewall rules that are not from UFW. With questions it asks before it turns UFW on in that case.",
+					"what": "Works out the new rules first. If UFW is not blocking yet and the new rules would close an SSH login of now, the script stops and nothing is changed. If UFW blocks already, it asks or stops. With --firewall-interface it also asks, but without questions it only warns and goes on, and you can be locked out. It also names the programs that lose their port, and firewall rules that are not from UFW. With questions it asks before it turns UFW on in that case.",
 					"why": "UFW closes every port that has no rule. Ports that Docker opens for containers stay open.",
 					"manual": [
 						{
@@ -107,7 +107,8 @@
 						{
 							"path": "/etc/default/ufw",
 							"action": "create",
-							"what": "The default settings that come with the package."
+							"what": "The default settings that come with the package.",
+							"when": "Only when UFW is missing. Else the file is there already."
 						},
 						{
 							"path": "/var/lib/apt/lists/",
@@ -238,10 +239,12 @@
 				{
 					"title": "Open other ports",
 					"what": "Opens each extra port on the same interfaces as SSH. If you chose none for SSH, it uses the main one. Everyone who can reach that interface can then reach the program behind the port.",
-					"when": "Only when you name ports, or an earlier run opened some.",
-					"flags": [
+					"when": "Without the option, such as with --defaults, only the ports that an earlier run opened stay open. If there are none, nothing opens.",
+					"onlyWith": [
 						"--firewall-allow-ports"
 					],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"files": [
 						{
 							"path": "/etc/ufw/user.rules",
@@ -268,10 +271,11 @@
 					"title": "Let Tailscale devices through",
 					"what": "Lets your Tailscale devices reach the main network through this machine.",
 					"why": "UFW blocks that when the firewall rules of Tailscale itself are off.",
-					"when": "Only with the option, or when you say yes. It asks only when Tailscale's own rules are off and this device shares a network or is an exit node. Rules of an earlier run stay unless you say no.",
-					"flags": [
+					"when": "Without the option, it asks only when Tailscale's own rules are off and this device shares a network or is an exit node. Rules of an earlier run stay unless you say no.",
+					"onlyWith": [
 						"--firewall-forward-tailscale"
 					],
+					"otherwise": "asked",
 					"files": [
 						{
 							"path": "/etc/ufw/user.rules",
@@ -295,6 +299,7 @@
 				},
 				{
 					"title": "Remove old rules of this script",
+					"canLockOut": true,
 					"what": "Removes rules that an earlier run made and that you do not want anymore, such as for the old SSH port, an interface you unticked or a port you left out. Your own rules always stay.",
 					"when": "Only when there are such rules.",
 					"files": [
@@ -321,6 +326,7 @@
 				},
 				{
 					"title": "Block the rest and turn UFW on",
+					"canLockOut": true,
 					"what": "Blocks all incoming traffic that has no rule, and allows all outgoing traffic. If you block outgoing traffic yourself, that stays. Then UFW goes on, now and at each boot. If SSH has no right rule, this locks you out, so keep your session open and test from a new terminal.",
 					"files": [
 						{

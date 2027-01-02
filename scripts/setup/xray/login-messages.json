@@ -8,6 +8,7 @@
 		{
 			"id": "set-up",
 			"title": "Set up",
+			"notWith": ["--uninstall"],
 			"steps": [
 				{
 					"title": "Check the machine",
@@ -130,7 +131,7 @@
 		{
 			"id": "uninstall",
 			"title": "Uninstall",
-			"flags": ["--uninstall"],
+			"onlyWith": ["--uninstall"],
 			"steps": [
 				{
 					"title": "Check the machine",

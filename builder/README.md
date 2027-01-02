@@ -2,7 +2,7 @@
 
 ## What does this do?
 
-A website, [utils-scripts.febkosq8.me](https://utils-scripts.febkosq8.me), that builds the command to run a script from this repository. Pick a script and copy the command. A script that asks questions opens on **Interactive**; choose **Pick options** to set the options here. The **X-ray** tab shows what the script does in each step, which files it touches and why, and how to do it by hand. It has no server. It reads the option files from GitHub, but never sends what you pick.
+A website, [utils-scripts.febkosq8.me](https://utils-scripts.febkosq8.me), that builds the command to run a script from this repository. Pick a script and copy the command. A script that asks questions opens on **Interactive**; choose **Pick options** to set the options here. The **X-ray** tab shows what your command does in each step, which files it touches and why, and how to do it by hand. It can also show everything that the script can do. It has no server. It reads the option files from GitHub, but never sends what you pick.
 
 It is made with [arc](https://github.com/febkosq8/arc), React and Tailwind CSS.
 
@@ -36,4 +36,5 @@ pnpm build
 - `pnpm start` always uses the files on your computer, so you see your own changes.
 - The version of a script comes from its own `version='...'` line, at build time.
 - `src/helpers/command.ts` makes the command. It puts quotes around a value where the shell needs them.
+- `src/helpers/outcome.ts` decides which steps of an X-ray happen with that command, which the script asks about, and which are skipped and why.
 - An address inside the site comes after a `#`, so any static host works, also in a subfolder.

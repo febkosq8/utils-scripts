@@ -600,12 +600,16 @@ Bans an address after too many failed SSH logins. By default that is one hour, a
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `--fail2ban-never-ban <addressOrRange>` | Never ban this address or range, such as `192.168.1.0/24`. Repeat it for more. This computer and Tailscale devices are never banned. | What is set now, else `<none>` |
+| `--fail2ban-never-ban <addressOrRange>` | Never ban this address or range, such as `192.168.1.0/24`. Repeat it for more. | What is set now, else `<none>` |
+| `--fail2ban-never-ban-tailscale` | Never ban Tailscale devices: `100.64.0.0/10` and `fd7a:115c:a1e0::/48`. They can then try to log in as often as they want. The script asks about it only when Tailscale is installed. | What you chose before, else off |
+| `--no-fail2ban-never-ban-tailscale` | Tailscale devices can be banned again. | Off |
 | `--fail2ban-ban-after-failed-logins <failedLoginCount>` | Ban after this many failed logins. | What you set before, else `3` |
 | `--fail2ban-ban-duration <banDuration>` | How long a ban lasts, such as `30m`, `1h` or `7d`. | What you set before, else `1h` |
 | `--uninstall` | Removes Fail2Ban instead. See [Machine Setup](#machine-setup) for what stays. | Off |
 
 The settings start with what Fail2Ban uses now, also from your own `jail.local`, and `--defaults` keeps them. A value that the script does not take, such as a ban without an end or a host name, stays as it is.
+
+Only addresses that you choose are on the list to never ban. Logins from this computer to itself over `127.0.0.1` or `::1` are not banned either, as Fail2Ban skips those by itself. Versions before 1.11.0 always put `127.0.0.1/8`, `::1` and the Tailscale range `100.64.0.0/10` on that list. The next run takes them off, unless they are in your own Fail2Ban files. When the list is empty or the same as in your own files, the script does not write it, so your files count.
 
 > [!NOTE]
 > [Harden SSH](#harden-ssh) also makes SSH end a connection after 3 wrong tries, or the number you set there. That is a separate limit, and it bans no one.

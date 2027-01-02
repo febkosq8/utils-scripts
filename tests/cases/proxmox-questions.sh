@@ -283,10 +283,10 @@ fake ip '
     esac'
 ask_fail2ban='
     skip=" harden-ssh firewall shell-profile auto-updates" tailscale=0 docker=0 node=0 git=0
-    bridge=vmbr0 ban_after= ban_time= never_ban= never_ban_host_on=1
+    bridge=vmbr0 ban_after= ban_time= never_ban= never_ban_host_on=1 never_ban_tailscale=
     never_ban_host=$(host_addresses | paste -sd " " -)
     ask_settings
-    echo "never banned: <$never_ban_host>, on: $never_ban_host_on"'
+    echo "never banned: <$never_ban_host>, on: $never_ban_host_on, Tailscale: <$never_ban_tailscale>"'
 answer_function with-keys proxmox-container.sh $'\e[B\e[B ' "$ask_fail2ban"
 TERM=dumb answer_function with-numbers proxmox-container.sh 'all|3|' "$ask_fail2ban"
 for run_name in with-keys with-numbers; do
@@ -295,8 +295,15 @@ for run_name in with-keys with-numbers; do
         shows "\[on\]   Never ban this host  192.0.2.10, 192.0.2.140  Proxmox can"
     check $run_name "$run_name: the row can be switched off" shows "\[off\]  Never ban this host  Off  *Proxmox can"
     check $run_name "$run_name: the row for other addresses is empty" shows "\[keep\] Never ban others  *<none>"
-    check $run_name "$run_name: no address is left" shows "never banned: <>, on: 0$"
+    check $run_name "$run_name: no address is left" shows "never banned: <>, on: 0, Tailscale: <>$"
+    check $run_name "$run_name: without Tailscale there is no row for it" not shows "Never ban Tailscale"
 done
+# The Tailscale settings have a table of their own, before this one.
+with_tailscale="tailscale=1 routes= exit_node= accept_routes= interfaces= forward=
+    ${ask_fail2ban/tailscale=0/}"
+TERM=dumb answer_function tailscale-row proxmox-container.sh '4||' "$with_tailscale"
+check tailscale-row "the row for Tailscale devices starts off" shows "\[off\]  Never ban Tailscale  *Off  *No lockout"
+check tailscale-row "it can be switched on" shows "on: 1, Tailscale: <1>$"
 check with-numbers "a simple terminal takes no all for settings" \
     shows "ERROR.*Enter numbers from 1 to '4', separated by spaces, not 'all'"
 

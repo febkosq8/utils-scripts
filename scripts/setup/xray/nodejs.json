@@ -8,24 +8,28 @@
 		{
 			"id": "set-up",
 			"title": "Set up",
+			"notWith": ["--uninstall"],
 			"steps": [
 				{
 					"title": "Check the machine",
 					"what": "Looks if it runs without sudo and if bash is installed. If not, it stops and changes nothing.",
-					"why": "All of this goes into your own home folder, and nvm needs bash."
-				},
-				{
-					"title": "Ask what to install",
-					"what": "Asks for the Node.js version, if your global packages come along, and if you want pnpm and PM2. If you have a Node.js from another source, it asks first if it must add a second one. For pnpm and PM2 that are here already, it asks if they must be updated or go.",
-					"when": "Only on a terminal, without --defaults, and for what no option gave.",
-					"flags": ["--node-version", "--node-skip-global-packages", "--pnpm", "--pm2", "--defaults"],
+					"why": "All of this goes into your own home folder, and nvm needs bash.",
 					"files": [
 						{
 							"path": "/tmp/<randomName>",
 							"action": "create",
 							"temporary": true,
-							"what": "A folder for downloads and for new texts before they are put in place. It is there for the whole run."
-						},
+							"what": "A folder for downloads and for new texts before they are put in place. It is made after the checks, and is there for the whole run."
+						}
+					]
+				},
+				{
+					"title": "Ask what to install",
+					"what": "Asks for the Node.js version, if your global packages come along, and if you want pnpm and PM2. If you have a Node.js from another source, it asks first if it must add a second one. For pnpm and PM2 that are here already, it asks if they must be updated or go.",
+					"when": "Only on a terminal, and for what no option gave.",
+					"notWith": ["--defaults"],
+					"flags": ["--node-version", "--node-skip-global-packages", "--pnpm", "--pm2"],
+					"files": [
 						{
 							"path": "/tmp/<randomName>/line",
 							"action": "create",
@@ -39,8 +43,8 @@
 					"title": "Check your global packages",
 					"what": "Lists the global npm packages of your Node.js version of now. It downloads each one again and compares all files. Only those that are the same come along later. Nothing in the download is run.",
 					"why": "A package from a link, from git or from a file can have a name that belongs to someone else in the npm registry.",
-					"when": "Only when nvm is here already, and not with --node-skip-global-packages.",
-					"flags": ["--node-skip-global-packages"],
+					"when": "Only when nvm is here already.",
+					"notWith": ["--node-skip-global-packages"],
 					"files": [
 						{
 							"path": "/tmp/<randomName>/copy",
@@ -68,13 +72,15 @@
 				{
 					"title": "Ask for your sudo password",
 					"what": "Runs a sudo command that does nothing, so the password is asked for now and not at the end. Without sudo it stops here.",
-					"when": "Only when PM2 is installed or updated.",
-					"flags": ["--pm2"]
+					"onlyWith": ["--pm2"],
+					"otherwise": "asked"
 				},
 				{
 					"title": "Uninstall PM2",
 					"what": "Takes PM2 out of the start at boot, stops it with all its apps, and removes it. The folder ~/.pm2 stays.",
 					"when": "Only when PM2 started at boot, and you said no to it and then yes to removing it.",
+					"notWith": ["--pm2"],
+					"otherwise": "asked",
 					"files": [
 						{ "path": "/etc/systemd/system/pm2-<userName>.service", "action": "delete", "what": "The service that starts PM2 at boot." },
 						{ "path": "/etc/systemd/system/multi-user.target.wants/pm2-<userName>.service", "action": "delete", "what": "The link that turns the service on." },
@@ -96,6 +102,8 @@
 					"title": "Uninstall pnpm",
 					"what": "Removes the pnpm that npm installed. One from its own installer stays.",
 					"when": "Only when you said no to updating it and then yes to removing it.",
+					"notWith": ["--pnpm", "--node-skip-global-packages"],
+					"otherwise": "asked",
 					"files": [
 						{ "path": "~/.nvm/versions/node/<nodeVersion>/lib/node_modules/pnpm", "action": "delete", "what": "The package. npm removes it, with its commands in the folder bin." }
 					],
@@ -201,8 +209,10 @@
 					"title": "Install pnpm",
 					"what": "Installs the newest pnpm with npm, next to Node.js. pnpm installs packages too, faster than npm.",
 					"why": "The installer of pnpm itself would add its own lines to your shell files.",
-					"when": "Only when you want it or update it.",
-					"flags": ["--pnpm"],
+					"when": "With --defaults, only when it is one of your global packages and those come along. It does not ask when you have only the one from the installer of pnpm itself.",
+					"onlyWith": ["--pnpm"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"files": [
 						{ "path": "~/.nvm/versions/node/<nodeVersion>/lib/node_modules/pnpm", "action": "create", "what": "pnpm." },
 						{ "path": "~/.nvm/versions/node/<nodeVersion>/bin/pnpm", "action": "create", "what": "The link to run it. npm also makes one for each other command of it." }
@@ -221,18 +231,20 @@
 				{
 					"title": "Install PM2 and start it at boot",
 					"what": "Installs the newest PM2 and makes a service that starts it with the computer. PM2 keeps Node.js apps running. After you start your apps, run pm2 save, or they do not come back after a restart.",
-					"when": "Only when you want it or update it. When PM2 only comes along with your global packages and starts at boot, just the service is made again.",
-					"flags": ["--pm2"],
+					"when": "With --defaults, only when PM2 is one of your global packages that come along, and starts at boot already. Then just the service is made again.",
+					"onlyWith": ["--pm2"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"files": [
-						{ "path": "~/.nvm/versions/node/<nodeVersion>/lib/node_modules/pm2", "action": "create", "what": "PM2." },
-						{ "path": "~/.nvm/versions/node/<nodeVersion>/bin/pm2", "action": "create", "what": "The link to run it. npm also makes one for each other command of it." },
+						{ "path": "~/.nvm/versions/node/<nodeVersion>/lib/node_modules/pm2", "action": "create", "what": "PM2.", "onlyWith": ["--pm2"], "otherwise": "asked" },
+						{ "path": "~/.nvm/versions/node/<nodeVersion>/bin/pm2", "action": "create", "what": "The link to run it. npm also makes one for each other command of it.", "onlyWith": ["--pm2"], "otherwise": "asked" },
 						{ "path": "/etc/systemd/system/pm2-<userName>.service", "action": "create", "what": "The service. PM2 writes it with sudo, for the Node.js version of now." },
 						{ "path": "/etc/systemd/system/multi-user.target.wants/pm2-<userName>.service", "action": "create", "what": "The link that starts it at boot." },
 						{ "path": "/root/.pm2", "action": "create", "what": "PM2 makes this folder when sudo runs it. Where sudo keeps your home folder, it is ~/.pm2." },
 						{ "path": "~/.pm2", "action": "create", "what": "PM2 keeps its list of apps and their logs here.", "when": "Later, when you first use PM2." }
 					],
 					"effects": [
-						{ "kind": "package", "name": "pm2", "action": "npm installs it." },
+						{ "kind": "package", "name": "pm2", "action": "npm installs it.", "onlyWith": ["--pm2"], "otherwise": "asked" },
 						{ "kind": "service", "name": "pm2-<userName>", "action": "Turns it on at boot. Apps that run now go on." }
 					],
 					"manual": [
@@ -247,8 +259,10 @@
 					"title": "Bring your global packages along",
 					"what": "Installs the newest version of each package that passed the check, in the new Node.js version. Packages that did not pass are named, so you can add them yourself.",
 					"why": "Each Node.js version has its own global packages.",
-					"when": "Only when you had some and did not say no.",
-					"flags": ["--node-skip-global-packages"],
+					"when": "Only when you had some. When the script asks, you can say no.",
+					"notWith": ["--node-skip-global-packages"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"files": [
 						{ "path": "~/.nvm/versions/node/<nodeVersion>/lib/node_modules/<packageName>", "action": "create", "what": "The package, with its commands in the folder bin." },
 						{ "path": "/tmp/<randomName>/npm-messages", "action": "create", "temporary": true, "what": "What npm says, to find a blocked install script." }
@@ -267,8 +281,10 @@
 				{
 					"title": "Update the global packages of pnpm",
 					"what": "Lets pnpm update its own global packages to their newest versions.",
-					"when": "Only when pnpm has some, and your packages come along.",
-					"flags": ["--node-skip-global-packages"],
+					"when": "Only when pnpm has some, and your global packages come along.",
+					"notWith": ["--node-skip-global-packages"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"files": [
 						{ "path": "~/.local/share/pnpm", "action": "modify", "what": "pnpm keeps its global packages here, or in the folder that PNPM_HOME names." }
 					],
@@ -317,22 +333,13 @@
 		{
 			"id": "uninstall",
 			"title": "Uninstall",
-			"flags": ["--uninstall"],
+			"onlyWith": ["--uninstall"],
 			"steps": [
 				{
 					"title": "Ask if the packages of pnpm stay",
 					"what": "Asks if ~/.local/share/pnpm must stay. Yes is the default, also when the script cannot ask.",
-					"when": "Only when the folder is there, and not with --delete-data.",
-					"flags": ["--delete-data", "--defaults"],
-					"files": [
-						{
-							"path": "/tmp/<randomName>/line",
-							"action": "create",
-							"temporary": true,
-							"what": "A pipe for the keys that you press.",
-							"when": "Only when it asks."
-						}
-					]
+					"when": "Only when the folder is there.",
+					"notWith": ["--delete-data", "--defaults"]
 				},
 				{
 					"title": "Stop PM2 and remove its start at boot",
@@ -391,8 +398,8 @@
 				{
 					"title": "Delete the packages of pnpm",
 					"what": "Deletes the packages of pnpm for good, and pnpm too if it is in there. A folder that is a link or has something mounted in it stays. A folder that only PNPM_HOME names stays too.",
-					"when": "Only with --delete-data, or when you said that they must not stay.",
-					"flags": ["--delete-data"],
+					"onlyWith": ["--delete-data"],
+					"otherwise": "asked",
 					"files": [
 						{ "path": "~/.local/share/pnpm", "action": "delete", "what": "The whole folder." }
 					],

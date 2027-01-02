@@ -2,19 +2,24 @@
 	"$schema": "https://raw.githubusercontent.com/febkosq8/utils-scripts/main/xray.schema.json",
 	"schemaVersion": 1,
 	"script": "fail2ban",
-	"scriptVersion": "1.10.1",
+	"scriptVersion": "1.11.0",
 	"shared": true,
 	"runs": [
 		{
 			"id": "set-up",
 			"title": "Set up",
+			"notWith": [
+				"--uninstall"
+			],
 			"steps": [
 				{
 					"title": "Read the settings of now",
-					"what": "Reads the port from SSH, and what Fail2Ban uses now if it is there already. Those values are the defaults of the questions. A time window that you set yourself stays.",
+					"what": "Reads the port from SSH, and what Fail2Ban uses now if it is there already. Those values are the defaults of the questions. A time window that you set yourself stays. Versions before 1.11.0 always put 127.0.0.1/8, ::1 and 100.64.0.0/10 on the list to never ban. Those three go now, unless they are in your own Fail2Ban files.",
 					"why": "A rerun must not take your own numbers away. Fail2Ban must watch the port that SSH really uses.",
 					"flags": [
 						"--fail2ban-never-ban",
+						"--fail2ban-never-ban-tailscale",
+						"--no-fail2ban-never-ban-tailscale",
 						"--fail2ban-ban-after-failed-logins",
 						"--fail2ban-ban-duration",
 						"--defaults"
@@ -26,6 +31,14 @@
 							"what": "An empty folder. It is gone after a restart.",
 							"why": "sshd does not show its settings without it.",
 							"when": "When it is not there yet."
+						},
+						{
+							"path": "/tmp/<randomName>/config/",
+							"action": "create",
+							"temporary": true,
+							"what": "A copy of /etc/fail2ban, with one more file that turns SSH on. Fail2Ban reads it twice: with the file of this script, and then without it.",
+							"why": "It shows which addresses are never banned now, however they are written, and which of them are in your own files. The file of this script hides those in the real folder.",
+							"when": "When Fail2Ban is installed already."
 						}
 					],
 					"manual": [
@@ -129,9 +142,11 @@
 				{
 					"title": "Write the SSH rules of Fail2Ban",
 					"what": "Saves which SSH port to watch, how many wrong logins are allowed, how long a ban lasts and who is never banned. Then Fail2Ban checks the settings. If it does not accept them, the old file comes back and the script stops. Without an old file, the new one is deleted.",
-					"why": "By default an address is banned for 1 hour after 3 wrong logins within 10 minutes. This computer and Tailscale devices are never banned, so you have a way in.",
+					"why": "By default an address is banned for 1 hour after 3 wrong logins within 10 minutes. Only addresses that you choose are never banned. Logins from this computer to itself over 127.0.0.1 or ::1 are not banned either, as Fail2Ban skips those by itself.",
 					"flags": [
 						"--fail2ban-never-ban",
+						"--fail2ban-never-ban-tailscale",
+						"--no-fail2ban-never-ban-tailscale",
 						"--fail2ban-ban-after-failed-logins",
 						"--fail2ban-ban-duration"
 					],
@@ -140,29 +155,42 @@
 							"path": "/etc/fail2ban/jail.d/zz-sshd.local",
 							"action": "create",
 							"backup": "/etc/fail2ban/jail.d/zz-sshd.local.<utcTime>.bak",
-							"what": "Writes the whole file again, also when only the time of the run is new. A copy is saved first, only of a file that is not from these scripts.",
+							"what": "Writes the whole file again, also when only the time of the run is new. The line ignoreip has the addresses to never ban. It is left out when there are none, or when they are the same as in your own files, so that yours count. It is empty when you cleared the ones of your own files. With --fail2ban-never-ban-tailscale it also has 100.64.0.0/10 and fd7a:115c:a1e0::/48. A copy is saved first, only of a file that is not from these scripts.",
 							"why": "A file of its own leaves the files of the package and yours as they are. Its name sorts last, so it wins from them."
 						},
 						{
 							"path": "/tmp/<randomName>/previous",
 							"action": "create",
 							"temporary": true,
-							"what": "A copy of the old file, to put back when the new one is not accepted.",
+							"what": "A copy of the old file, to put back when the new one is not accepted, or when Fail2Ban does not start with it.",
 							"when": "When there is an old file."
 						}
 					],
 					"manual": [
 						{
-							"note": "Put your own address in ignoreip if you can. An address that is banned cannot log in over SSH until the ban ends. Values here that you set in another file before are replaced, so copy them from there. A file that you make this way is yours, so an uninstall with the script leaves it.",
+							"note": "To never ban an address, add a line such as ignoreip = <address> below backend. For Tailscale devices, that is ignoreip = 100.64.0.0/10 fd7a:115c:a1e0::/48, and they can then try to log in as often as they want. Such a line replaces an ignoreip in another file, so copy those addresses too. An address that is banned cannot log in over SSH until the ban ends. Other values here also replace the ones you set in another file before. A file that you make this way is yours, so an uninstall with the script leaves it.",
 							"runAs": "root",
-							"code": "file=/etc/fail2ban/jail.d/zz-sshd.local\nold=$(mktemp)\n[ ! -f \"$file\" ] || cp \"$file\" \"$old\"\n[ ! -f \"$file\" ] || grep -Eqs '^(#|//) (fus: |Written by )' \"$file\" ||\n\tcp -p \"$file\" \"$file.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\"\nmkdir -p /run/sshd\nports=$(sshd -T | awk 'tolower($1) == \"port\" { print $2 }' | sort -u | paste -sd, -)\ncat >\"$file\" <<EOF\n[sshd]\nenabled = true\nport = ${ports:-ssh}\nbackend = systemd\nignoreip = 127.0.0.1/8 ::1 100.64.0.0/10\nbantime = 1h\nfindtime = 10m\nmaxretry = 3\nbanaction = nftables-multiport\nEOF\nif fail2ban-client -t; then\n\techo 'The settings are right.'\nelif [ -s \"$old\" ]; then\n\tcp \"$old\" \"$file\"\n\techo 'Not accepted. The old settings are back.'\nelse\n\trm -f \"$file\"\n\techo 'Not accepted. The new file is deleted.'\nfi\nrm -f \"$old\""
+							"code": "file=/etc/fail2ban/jail.d/zz-sshd.local\nold=$(mktemp)\n[ ! -f \"$file\" ] || cp \"$file\" \"$old\"\n[ ! -f \"$file\" ] || grep -Eqs '^(#|//) (fus: |Written by )' \"$file\" ||\n\tcp -p \"$file\" \"$file.$(LC_ALL=C date -u +%d-%b-%Y_%H-%M-%S_UTC).bak\"\nmkdir -p /run/sshd\nports=$(sshd -T | awk 'tolower($1) == \"port\" { print $2 }' | sort -u | paste -sd, -)\ncat >\"$file\" <<EOF\n[sshd]\nenabled = true\nport = ${ports:-ssh}\nbackend = systemd\nbantime = 1h\nfindtime = 10m\nmaxretry = 3\nbanaction = nftables-multiport\nEOF\nif fail2ban-client -t; then\n\techo 'The settings are right.'\nelif [ -s \"$old\" ]; then\n\tcp \"$old\" \"$file\"\n\techo 'Not accepted. The old settings are back.'\nelse\n\trm -f \"$file\"\n\techo 'Not accepted. The new file is deleted.'\nfi\nrm -f \"$old\""
 						}
 					]
 				},
 				{
 					"title": "Start Fail2Ban",
-					"what": "Starts it with the new settings, now and at each boot. Then it waits up to 15 seconds until Fail2Ban watches SSH, and stops with an error if it does not.",
+					"canLockOut": true,
+					"what": "Starts it with the new settings, now and at each boot. Then it waits up to 15 seconds until Fail2Ban watches SSH. If it does not, the old settings file comes back, Fail2Ban starts again with that, and the script stops with an error.",
 					"files": [
+						{
+							"path": "/etc/fail2ban/jail.d/zz-sshd.local",
+							"action": "modify",
+							"what": "Puts the old file back.",
+							"when": "Only when Fail2Ban does not start with the new settings, and there was an old file."
+						},
+						{
+							"path": "/etc/fail2ban/jail.d/zz-sshd.local",
+							"action": "delete",
+							"what": "Deletes the new file, as there was none before.",
+							"when": "Only when Fail2Ban does not start with the new settings, and there was no old file."
+						},
 						{
 							"path": "/etc/systemd/system/multi-user.target.wants/fail2ban.service",
 							"action": "create",
@@ -215,7 +243,7 @@
 		{
 			"id": "uninstall",
 			"title": "Uninstall",
-			"flags": [
+			"onlyWith": [
 				"--uninstall"
 			],
 			"steps": [

@@ -8,24 +8,35 @@
 		{
 			"id": "set-up",
 			"title": "Set up",
+			"notWith": ["--uninstall"],
 			"steps": [
 				{
 					"title": "Check the machine",
 					"what": "Looks if it runs without sudo. If not, it stops and changes nothing.",
-					"why": "It changes the files of your own user."
-				},
-				{
-					"title": "Ask what to set up",
-					"what": "Asks if your own lines in the shell files stay, if you also want zsh, and if zsh must be your default shell. If you had our zsh settings and now say no to zsh, it asks if they must go.",
-					"when": "Only on a terminal, without --defaults, and for what no option gave. It asks about your own lines only the first time.",
-					"flags": ["--zsh", "--default-zsh", "--bash-clear-old-settings", "--zsh-clear-old-settings", "--defaults"],
+					"why": "It changes the files of your own user.",
 					"files": [
 						{
 							"path": "/tmp/<randomName>",
 							"action": "create",
 							"temporary": true,
-							"what": "A folder for downloads and for new texts before they are put in place. It is there for the whole run."
+							"what": "A folder for downloads and for new texts before they are put in place. It is made after the checks, and is there for the whole run."
 						},
+						{
+							"path": "/tmp/<randomName>/default",
+							"action": "create",
+							"temporary": true,
+							"what": "The file for a new user, to count the lines of your own.",
+							"when": "Only when a shell file is there without a block of ours."
+						}
+					]
+				},
+				{
+					"title": "Ask what to set up",
+					"what": "Asks if your own lines in the shell files stay, if you also want zsh, and if zsh must be your default shell. If you had our zsh settings and now say no to zsh, it asks if they must go.",
+					"when": "Only on a terminal, and for what no option gave. It asks about your own lines only the first time.",
+					"notWith": ["--defaults"],
+					"flags": ["--zsh", "--default-zsh", "--bash-clear-old-settings", "--zsh-clear-old-settings"],
+					"files": [
 						{
 							"path": "/tmp/<randomName>/line",
 							"action": "create",
@@ -40,18 +51,20 @@
 					"what": "Gets the settings for Bash, and those for zsh when you want it.",
 					"files": [
 						{ "path": "/tmp/<randomName>/bashrc.bash", "action": "create", "temporary": true, "what": "The settings for Bash." },
-						{ "path": "/tmp/<randomName>/zshrc.zsh", "action": "create", "temporary": true, "what": "The settings for zsh.", "when": "Only with zsh." }
+						{ "path": "/tmp/<randomName>/zshrc.zsh", "action": "create", "temporary": true, "what": "The settings for zsh.", "when": "With --defaults, only when an earlier run of this script set up zsh.", "onlyWith": ["--zsh", "--default-zsh", "--zsh-clear-old-settings"], "otherwise": "asked", "withDefaults": "happens" }
 					],
 					"effects": [
 						{ "kind": "download", "name": "https://github.com/febkosq8/utils-scripts/releases/latest/download/bashrc.bash", "action": "Downloads it." },
-						{ "kind": "download", "name": "https://github.com/febkosq8/utils-scripts/releases/latest/download/zshrc.zsh", "action": "Downloads it with zsh." }
+						{ "kind": "download", "name": "https://github.com/febkosq8/utils-scripts/releases/latest/download/zshrc.zsh", "action": "Downloads it.", "when": "With --defaults, only when an earlier run of this script set up zsh.", "onlyWith": ["--zsh", "--default-zsh", "--zsh-clear-old-settings"], "otherwise": "asked", "withDefaults": "happens" }
 					]
 				},
 				{
 					"title": "Install zsh and its two plugins",
 					"what": "Installs zsh, a plugin that suggests commands as you type, and one that gives commands colors. It uses sudo. When the three do not install together, it tries each one alone.",
-					"when": "Only when you want zsh.",
-					"flags": ["--zsh", "--default-zsh", "--zsh-clear-old-settings"],
+					"when": "With --defaults, only when an earlier run of this script set up zsh.",
+					"onlyWith": ["--zsh", "--default-zsh", "--zsh-clear-old-settings"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"effects": [
 						{ "kind": "package", "name": "zsh", "action": "Installs it." },
 						{ "kind": "package", "name": "zsh-autosuggestions", "action": "Installs it, when the system has it." },
@@ -79,8 +92,10 @@
 				{
 					"title": "Get a missing plugin from GitHub",
 					"what": "Downloads one fixed version of the plugin from its makers, and uses it only when its full commit number is right. Without it, zsh still works. When a later run finds a package for the plugin, the copy from GitHub is removed.",
-					"when": "Only with zsh, and only for a plugin that the system has no package for. It needs git.",
-					"flags": ["--zsh", "--default-zsh", "--zsh-clear-old-settings"],
+					"when": "Only for a plugin that the system has no package for. It needs git. With --defaults, only when an earlier run of this script set up zsh.",
+					"onlyWith": ["--zsh", "--default-zsh", "--zsh-clear-old-settings"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"files": [
 						{ "path": "/tmp/<randomName>/<pluginName>", "action": "create", "temporary": true, "what": "The download, before it is checked." },
 						{ "path": "~/.local/share/febkosq8-utils-scripts/zsh-plugins", "action": "create", "what": "The folder for the plugins.", "when": "When it is missing." },
@@ -104,22 +119,25 @@
 				{
 					"title": "Clear your own old lines",
 					"what": "Takes your own lines out of the shell file. What stays is the file that the system gives a new user, and our blocks. Your old lines are still in the saved copy.",
-					"when": "Only when you said that your lines must go, or with one of the two options. Without questions they stay.",
-					"flags": ["--bash-clear-old-settings", "--zsh-clear-old-settings"],
+					"when": "Without an option, it asks only the first time, and only when the file has lines of your own.",
+					"onlyWith": ["--bash-clear-old-settings", "--zsh-clear-old-settings"],
+					"otherwise": "asked",
 					"files": [
 						{
 							"path": "~/.bashrc",
 							"action": "modify",
 							"backup": "~/.bashrc.<utcTime>.bak",
 							"what": "Takes your own lines out.",
-							"when": "With --bash-clear-old-settings, or after a no to keeping them."
+							"onlyWith": ["--bash-clear-old-settings"],
+							"otherwise": "asked"
 						},
 						{
 							"path": "~/.zshrc",
 							"action": "modify",
 							"backup": "~/.zshrc.<utcTime>.bak",
 							"what": "Takes your own lines out.",
-							"when": "With --zsh-clear-old-settings, or after a no to keeping them."
+							"onlyWith": ["--zsh-clear-old-settings"],
+							"otherwise": "asked"
 						},
 						{ "path": "/tmp/<randomName>/default", "action": "create", "temporary": true, "what": "The file for a new user, to compare your lines with." },
 						{ "path": "/tmp/<randomName>/marked", "action": "create", "temporary": true, "what": "Your file, to check that the lines around our block match up." },
@@ -150,7 +168,10 @@
 							"action": "modify",
 							"backup": "~/.zshrc.<utcTime>.bak",
 							"what": "The same for zsh, with a prompt that shows the git branch.",
-							"when": "Only with zsh."
+							"when": "With --defaults, only when an earlier run of this script set up zsh.",
+							"onlyWith": ["--zsh", "--default-zsh", "--zsh-clear-old-settings"],
+							"otherwise": "asked",
+							"withDefaults": "happens"
 						},
 						{ "path": "/tmp/<randomName>/stamped", "action": "create", "temporary": true, "what": "Our settings with the version and the time of this run." },
 						{ "path": "/tmp/<randomName>/marked", "action": "create", "temporary": true, "what": "Your file, to check that the lines around our block match up." },
@@ -165,13 +186,19 @@
 							"path": "~/.zsh_history",
 							"action": "create",
 							"what": "zsh saves your commands here, up to 10000.",
-							"when": "Later, when you use zsh."
+							"when": "Later, when you use zsh.",
+							"onlyWith": ["--zsh", "--default-zsh", "--zsh-clear-old-settings"],
+							"otherwise": "asked",
+							"withDefaults": "happens"
 						},
 						{
 							"path": "~/.zcompdump",
 							"action": "create",
 							"what": "zsh keeps its list of completions here.",
-							"when": "Later, when you use zsh. The name can have more behind it."
+							"when": "Later, when you use zsh. The name can have more behind it.",
+							"onlyWith": ["--zsh", "--default-zsh", "--zsh-clear-old-settings"],
+							"otherwise": "asked",
+							"withDefaults": "happens"
 						}
 					],
 					"manual": [
@@ -188,7 +215,7 @@
 					"when": "Only when our old block or the lines that you cleared loaded them, or when .bashrc has that block and .zshrc does not.",
 					"files": [
 						{ "path": "~/.bashrc", "action": "modify", "what": "Adds the block at the end." },
-						{ "path": "~/.zshrc", "action": "modify", "what": "Adds the block at the end.", "when": "Only with zsh." },
+						{ "path": "~/.zshrc", "action": "modify", "what": "Adds the block at the end.", "when": "With --defaults, only when an earlier run of this script set up zsh.", "onlyWith": ["--zsh", "--default-zsh", "--zsh-clear-old-settings"], "otherwise": "asked", "withDefaults": "happens" },
 						{ "path": "/tmp/<randomName>/node-block", "action": "create", "temporary": true, "what": "The block, before it is put in place." }
 					],
 					"manual": [
@@ -203,6 +230,8 @@
 					"title": "Take the zsh settings out",
 					"what": "Removes our block from .zshrc and the plugins from GitHub. zsh itself stays. When zsh is your default shell, new logins start without our settings.",
 					"when": "Only when you said no to zsh and then yes to removing its settings.",
+					"notWith": ["--zsh", "--default-zsh", "--zsh-clear-old-settings"],
+					"otherwise": "asked",
 					"files": [
 						{ "path": "~/.zshrc", "action": "modify", "backup": "~/.zshrc.<utcTime>.bak", "what": "Takes our block out. The rest stays." },
 						{ "path": "~/.local/share/febkosq8-utils-scripts/zsh-plugins", "action": "delete", "what": "The plugins from GitHub.", "when": "When the folder is there." },
@@ -220,8 +249,9 @@
 				{
 					"title": "Make zsh your default shell",
 					"what": "A new login then starts zsh by itself. It uses sudo.",
-					"when": "Only when you said yes to it, or with the option.",
-					"flags": ["--default-zsh"],
+					"when": "Without the option, it asks only when you set up zsh and it is not your default shell yet.",
+					"onlyWith": ["--default-zsh"],
+					"otherwise": "asked",
 					"files": [
 						{ "path": "/etc/passwd", "action": "modify", "backup": "/etc/passwd-", "what": "Changes the shell in the line of your user. The system keeps the version before it as the copy." }
 					],
@@ -241,7 +271,7 @@
 		{
 			"id": "uninstall",
 			"title": "Uninstall",
-			"flags": ["--uninstall"],
+			"onlyWith": ["--uninstall"],
 			"steps": [
 				{
 					"title": "Take our settings out of the shell files",

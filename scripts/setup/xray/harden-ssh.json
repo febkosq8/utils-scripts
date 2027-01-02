@@ -12,6 +12,7 @@
 				{
 					"title": "Read the SSH settings of now",
 					"what": "Shows the port and the kinds of login that are on now, and looks for lines in your SSH settings that can get in the way. Then it asks for the new settings. The port, the users, the login tries and forwarding start with what is set now. Root logins and password logins always start at no.",
+					"when": "On each run. Without questions, such as with --defaults, it stops here and changes nothing when neither --ssh-port nor a line in your SSH settings gives the port.",
 					"flags": [
 						"--ssh-port",
 						"--user",
@@ -68,10 +69,11 @@
 				{
 					"title": "Save a copy of your main SSH file",
 					"what": "Saves your /etc/ssh/sshd_config next to it, with the date in the name. This copy stays, also after the run.",
-					"when": "Only when the default file comes back.",
-					"flags": [
+					"when": "Together with the step that puts the default file back.",
+					"onlyWith": [
 						"--ssh-reset-config"
 					],
+					"otherwise": "asked",
 					"files": [
 						{
 							"path": "/etc/ssh/sshd_config.<dateAndTime>_UTC.bak",
@@ -142,7 +144,8 @@
 							"path": "/etc/ssh/sshd_config.d/00-harden-ssh.conf",
 							"action": "create",
 							"backup": "/etc/ssh/sshd_config.d/00-harden-ssh.conf.<utcTime>.bak",
-							"what": "Writes the whole file again, also when only the time of the run is new. It has no Port line when another file sets the same port already. A copy is saved before the port is allowed in SELinux, only of a file that is not from these scripts. SSH does not read the copy."
+							"what": "Writes the whole file again, also when only the time of the run is new. It has no Port line when another file sets the same port already. A copy is saved before the port is allowed in SELinux, only of a file that is not from these scripts. SSH does not read the copy.",
+							"when": "On each run. The file is new when it is missing, such as on the first run."
 						},
 						{
 							"path": "/tmp/<randomName>/",
@@ -163,10 +166,11 @@
 					"title": "Put the default main SSH file back",
 					"what": "Replaces your /etc/ssh/sshd_config with the one that came with the system. All your own lines in it are gone, also a Match block or a ListenAddress. Without your ListenAddress, SSH may listen on every address.",
 					"why": "Lines in that file can clash with the new settings.",
-					"when": "Only with --ssh-reset-config, or when you say yes. Not on Fedora and RHEL-like systems, as they keep no default file.",
-					"flags": [
+					"when": "Without the option, it asks only when a line in your file can clash. Not when your file is the default one already. Not on Fedora and RHEL-like systems, as they keep no default file.",
+					"onlyWith": [
 						"--ssh-reset-config"
 					],
+					"otherwise": "asked",
 					"systems": [
 						"apt",
 						"pacman"
@@ -213,6 +217,7 @@
 				},
 				{
 					"title": "Restart SSH on the new port",
+					"canLockOut": true,
 					"what": "Restarts SSH and waits up to 10 seconds until SSH itself listens on the port, on IPv4 and IPv6, or on the addresses that your own settings name. If one is missing, it puts the old settings back. An address that this machine does not have now does not count. Open SSH sessions go on. On some systems systemd holds the port for SSH with a socket. If that socket does not follow the SSH settings, as on Debian, it goes off and SSH opens the port itself.",
 					"why": "SSH reads its settings only at the start.",
 					"files": [
@@ -282,7 +287,11 @@
 							"path": "/etc/ssh/sshd_config",
 							"action": "modify",
 							"what": "Gets your old text back.",
-							"when": "Only when this run put the default file in its place."
+							"when": "Only when this run put the default file in its place.",
+							"onlyWith": [
+								"--ssh-reset-config"
+							],
+							"otherwise": "asked"
 						},
 						{
 							"path": "/var/lib/selinux/<policyName>/active/",

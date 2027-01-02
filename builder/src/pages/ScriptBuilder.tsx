@@ -20,6 +20,7 @@ import type { Script, ScriptFolder } from "@builder/interfaces/Options";
 import { Button, GridLoader, Tabs, TabsList, TabsPanel, TabsTab } from "@febkosq8/arc";
 import { cx } from "@rinzai/zen";
 import { Suspense, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { FiArrowLeft, FiLink } from "react-icons/fi";
 import { Link, useSearchParams } from "react-router-dom";
 
@@ -65,6 +66,15 @@ export default function ScriptBuilder({ folder, script }: { folder: ScriptFolder
 	const emptyRequiredFlags = isInteractive ? [] : getEmptyRequiredFlags(script, activePicks);
 	const emptyGroup = isInteractive ? undefined : getEmptyGroup(script, activePicks);
 	const showOptions = !isInteractive && script.options.length > 0;
+
+	/** Opens the Command tab from a button inside the X-ray, which is gone after that, so the focus goes to the tab. */
+	const goToCommand = () => {
+		flushSync(() => {
+			setIsXrayOpen(false);
+			setIsInteractive(false);
+		});
+		document.querySelector<HTMLElement>("[role=tab][aria-selected=true]")?.focus();
+	};
 
 	const commandView = (
 		<div className="flex flex-col gap-4">
@@ -168,8 +178,10 @@ export default function ScriptBuilder({ folder, script }: { folder: ScriptFolder
 									<XrayView
 										folder={folder}
 										script={script}
-										activePicks={activePicks}
+										picks={activePicks}
+										search={picksSearch}
 										loading={getXray(folder, script)}
+										onChangeCommand={goToCommand}
 									/>
 								</XrayBoundary>
 							)}

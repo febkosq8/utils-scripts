@@ -161,6 +161,7 @@ For a new container, your answers are saved on the host as the defaults for the 
 | `--firewall-forward-tailscale` | Adds an allow rule that lets Tailscale devices through the firewall. Only needed when Tailscale's own firewall rules are off, and they are on in a new container. Needs `--tailscale`. | Off |
 | `--fail2ban-never-ban <addressOrRange>` | Fail2Ban never bans this address or range, such as `192.168.1.0/24`, on top of the Proxmox host. Repeat it for more. Needs the `fail2ban` step. | Only the Proxmox host: its addresses on the container's bridge and on its default route |
 | `--no-fail2ban-never-ban-host` | Fail2Ban can ban the Proxmox host too. | Off |
+| `--fail2ban-never-ban-tailscale` | Fail2Ban never bans Tailscale devices, so they can try to log in as often as they want. Needs `--tailscale` and the `fail2ban` step. | Off |
 | `--fail2ban-ban-after-failed-logins <failedLoginCount>` | Failed logins before a ban. Needs the `fail2ban` step. | `3` |
 | `--fail2ban-ban-duration <banDuration>` | How long a ban lasts, such as `30m`, `1h` or `7d`. Needs the `fail2ban` step. | `1h` |
 | `--auto-updates-reboot-after <minuteCount>` | The container restarts by itself this many minutes after the update has finished, from 1 to 1440, only when an update needs it. Needs the `auto-updates` step. | `20` |

@@ -8,6 +8,7 @@
 		{
 			"id": "set-up",
 			"title": "Set up",
+			"notWith": ["--uninstall"],
 			"steps": [
 				{
 					"title": "Check the machine",
@@ -24,7 +25,8 @@
 							"action": "create",
 							"temporary": true,
 							"what": "A pipe for the keys that you press.",
-							"when": "Only when it asks."
+							"when": "Only when it asks.",
+							"notWith": ["--defaults"]
 						}
 					]
 				},
@@ -263,7 +265,7 @@
 		{
 			"id": "uninstall",
 			"title": "Uninstall",
-			"flags": ["--uninstall"],
+			"onlyWith": ["--uninstall"],
 			"steps": [
 				{
 					"title": "Remove our settings on apt systems",

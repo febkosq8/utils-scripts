@@ -8,6 +8,7 @@
 		{
 			"id": "set-up",
 			"title": "Set up",
+			"notWith": ["--uninstall"],
 			"steps": [
 				{
 					"title": "Check the machine",
@@ -85,13 +86,14 @@
 				{
 					"title": "Show the commands for a later sign-in",
 					"what": "Prints the two commands that sign in and start the tunnel, and ends. They are the ones of the next two steps.",
-					"when": "With --vscode-tunnel-sign-in-later, with --defaults or without a terminal.",
-					"flags": ["--vscode-tunnel-sign-in-later", "--defaults"]
+					"when": "It also happens without a terminal. Then the next two steps do not.",
+					"onlyWith": ["--vscode-tunnel-sign-in-later", "--defaults"]
 				},
 				{
 					"title": "Sign in",
 					"what": "Lets you choose Microsoft or GitHub. Then you open a link and type a code. Whoever gets into that account can open this computer as your user.",
 					"when": "Only when you are not signed in yet.",
+					"notWith": ["--vscode-tunnel-sign-in-later", "--defaults"],
 					"files": [
 						{
 							"path": "~/.vscode/cli",
@@ -119,6 +121,7 @@
 				{
 					"title": "Start the tunnel as a service",
 					"what": "Makes a service of your user that runs the tunnel, and starts it. Microsoft may ask you to accept its licence first. From now on this computer opens from anywhere at https://vscode.dev/tunnel/<tunnelName>, for who is in your account.",
+					"notWith": ["--vscode-tunnel-sign-in-later", "--defaults"],
 					"files": [
 						{
 							"path": "~/.config/systemd/user/code-tunnel.service",
@@ -165,25 +168,17 @@
 		{
 			"id": "uninstall",
 			"title": "Uninstall",
-			"flags": ["--uninstall"],
+			"onlyWith": ["--uninstall"],
 			"steps": [
 				{
 					"title": "Ask if the settings stay",
 					"what": "Asks if the settings in ~/.vscode/cli must stay, or those in the folder that VSCODE_CLI_DATA_DIR names. Yes is the default, also when the script cannot ask.",
-					"when": "Only when the folder is there, and not with --delete-data.",
-					"flags": ["--delete-data", "--defaults"],
-					"files": [
-						{
-							"path": "/tmp/<randomName>/line",
-							"action": "create",
-							"temporary": true,
-							"what": "A pipe for the keys that you press.",
-							"when": "Only when it asks."
-						}
-					]
+					"when": "Only when the folder is there.",
+					"notWith": ["--delete-data", "--defaults"]
 				},
 				{
 					"title": "Stop the tunnel and remove its service",
+					"canLockOut": true,
 					"what": "Stops the tunnel. If you are connected through it, your connection ends here. Your other services still start with the computer, as that setting stays.",
 					"when": "Only when the service is there.",
 					"files": [
@@ -219,8 +214,8 @@
 				{
 					"title": "Delete the settings",
 					"what": "Deletes the folder with the settings of the tunnel and the parts of VS Code that it downloaded. This is for good. A folder that is a link or has something mounted in it stays. When VSCODE_CLI_DATA_DIR is set, that folder goes and ~/.vscode/cli stays. It only goes when it has nothing but files of the tunnel in it. Else you get a warning that names the other files.",
-					"when": "Only with --delete-data, or when you said that they must not stay.",
-					"flags": ["--delete-data"],
+					"onlyWith": ["--delete-data"],
+					"otherwise": "asked",
 					"files": [
 						{ "path": "~/.vscode/cli", "action": "delete", "what": "The whole folder, or the one that VSCODE_CLI_DATA_DIR names." }
 					],

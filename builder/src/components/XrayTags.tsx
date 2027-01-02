@@ -1,25 +1,27 @@
 import PopoverTag from "@builder/components/PopoverTag";
-import type { Picks, Script } from "@builder/interfaces/Options";
-import type { XrayConditions, XrayFile, XraySystem } from "@builder/interfaces/Xray";
+import { showEntry, splitEntry } from "@builder/helpers/outcome";
+import { countWords, type Deletes, type FileTag } from "@builder/helpers/xray";
+import type { Script } from "@builder/interfaces/Options";
+import type { XrayConditions, XraySystem } from "@builder/interfaces/Xray";
 import { Button, Tag, type TagProps } from "@febkosq8/arc";
 import { useState } from "react";
 import type { IconType } from "react-icons";
-import { FiArrowRight, FiEdit2, FiLock, FiPlus, FiTrash2 } from "react-icons/fi";
+import { FiAlertTriangle, FiArrowRight, FiEdit2, FiHelpCircle, FiLock, FiPlus, FiTrash2 } from "react-icons/fi";
 
 // A step can have over 20 options, which would push its text away on a phone.
-const FLAGS_AT_START = 6;
+const OPTIONS_AT_START = 6;
 
 const labelStyle = "text-xs text-muted-foreground";
 
-interface ActionLook {
+interface TagLook {
 	label: string;
 	icon: IconType;
 	variant: TagProps["variant"];
 }
 
-/** The actions in the order of the filter. */
-export const fileActions: Record<XrayFile["action"], ActionLook> = {
+export const fileTags: Record<FileTag, TagLook> = {
 	create: { label: "Created", icon: FiPlus, variant: "success" },
+	createOrModify: { label: "Created or changed", icon: FiPlus, variant: "success" },
 	modify: { label: "Changed", icon: FiEdit2, variant: "warning" },
 	delete: { label: "Deleted", icon: FiTrash2, variant: "destructive" },
 	move: { label: "Moved", icon: FiArrowRight, variant: "secondary" },
@@ -32,55 +34,105 @@ export const systemNames: Record<XraySystem, string> = {
 	pacman: "Arch",
 };
 
-/** What was done to a file, as an icon and a word. */
-export function ActionTag({ action }: { action: XrayFile["action"] }) {
-	const { label, icon: Icon, variant } = fileActions[action];
+interface StepTagProps {
+	/** For the summary: in how many steps it is so. */
+	stepCount?: number;
+}
+
+function IconTag({ label, icon: Icon, variant, stepCount }: TagLook & StepTagProps) {
 	return (
 		<Tag variant={variant} className="flex w-fit shrink-0 items-center gap-1">
 			<Icon aria-hidden="true" className="size-3" />
-			{label}
+			{stepCount === undefined ? label : `${label} in ${countWords(stepCount, "step")}`}
 		</Tag>
 	);
 }
 
-interface ConditionTagsProps {
-	script: Script;
-	/** The picks that are in the command. */
-	activePicks: Picks;
-	conditions: XrayConditions;
-	/** What the options do to it. */
-	flagsLabel?: string;
+/** What was done to a file, as an icon and a word. */
+export function ActionTag({ fileTag }: { fileTag: FileTag }) {
+	return <IconTag {...fileTags[fileTag]} />;
 }
 
-/** Tags for the systems that something is for, and the options that turn it on or change it. A click tells more. */
-export function ConditionTags({ script, activePicks, conditions, flagsLabel = "Changed by:" }: ConditionTagsProps) {
-	const { systems = [], flags = [] } = conditions;
+/** For a step that deletes something. Temporary files of the script itself stand out less. */
+export function DeletesTag({ deletes, stepCount }: StepTagProps & { deletes: Deletes }) {
+	if (deletes === "nothing") return null;
+	return deletes === "lasting" ? (
+		<IconTag label="Deletes" icon={FiTrash2} variant="destructive" stepCount={stepCount} />
+	) : (
+		<IconTag label="Deletes temporary files" icon={FiTrash2} variant="outline" />
+	);
+}
+
+/** For a step that can cost someone their login, network access or sudo. */
+export function LockOutTag({ stepCount }: StepTagProps) {
+	return <IconTag label="Can lock you out" icon={FiAlertTriangle} variant="warning" stepCount={stepCount} />;
+}
+
+/** For what depends on an answer of the user. */
+export function AskedTag({ stepCount }: StepTagProps) {
+	return <IconTag label="The script asks first" icon={FiHelpCircle} variant="secondary" stepCount={stepCount} />;
+}
+
+interface OptionTagsProps {
+	script: Script;
+	label: string;
+	/** Such as --docker or --steps=docker. */
+	entries?: string[];
+}
+
+/** Options after a label. A click on one says what it does. */
+function OptionTags({ script, label, entries = [] }: OptionTagsProps) {
 	const [showAll, setShowAll] = useState(false);
-	const shownFlags = showAll ? flags : flags.slice(0, FLAGS_AT_START);
+	// A shared step can name an option that this script does not have.
+	const options = entries.flatMap((entry) => {
+		const option = script.options.find(({ flag }) => flag === splitEntry(entry).flag);
+		return option ? [{ entry, description: option.description }] : [];
+	});
+	if (options.length === 0) return null;
+	return (
+		<div className="flex flex-wrap items-center gap-1.5">
+			<span className={labelStyle}>{label}</span>
+			{(showAll ? options : options.slice(0, OPTIONS_AT_START)).map(({ entry, description }) => (
+				<PopoverTag key={entry} variant="outline" help={description}>
+					{showEntry(entry)}
+				</PopoverTag>
+			))}
+			{options.length > OPTIONS_AT_START && (
+				<Button type="button" size="xs" variant="ghost" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
+					{showAll ? "Show fewer options" : `Show all ${options.length} options`}
+				</Button>
+			)}
+		</div>
+	);
+}
+
+const onlyWithLabels: Record<NonNullable<XrayConditions["otherwise"]>, string> = {
+	skipped: "Only with:",
+	asked: "When you say yes, or with:",
+	happens: "By default, and with:",
+};
+
+interface ConditionTagsProps {
+	script: Script;
+	conditions: XrayConditions & { isAsked?: boolean };
+}
+
+/** For which systems and options something happens, and which options change it. */
+export function ConditionTags({ script, conditions }: ConditionTagsProps) {
+	const { systems = [], flags, onlyWith, notWith, otherwise = "skipped", isAsked } = conditions;
 	return (
 		<>
+			{isAsked && <AskedTag />}
 			{systems.length > 0 && <span className={labelStyle}>Only on:</span>}
 			{systems.map((system) => (
 				<PopoverTag key={system} variant="secondary" help={`Only on ${systemNames[system]}, which use ${system}.`}>
 					{system}
 				</PopoverTag>
 			))}
-			{flags.length > 0 && <span className={labelStyle}>{flagsLabel}</span>}
-			{shownFlags.map((flag) => {
-				const isPicked = flag in activePicks;
-				const description = script.options.find((option) => option.flag === flag)?.description ?? "";
-				const state = isPicked ? "You picked this option." : "You did not pick this option.";
-				return (
-					<PopoverTag key={flag} variant={isPicked ? "primary" : "outline"} help={`${state} ${description}`}>
-						{flag}
-					</PopoverTag>
-				);
-			})}
-			{flags.length > FLAGS_AT_START && (
-				<Button type="button" size="xs" variant="ghost" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
-					{showAll ? "Show fewer options" : `Show ${flags.length - FLAGS_AT_START} more options`}
-				</Button>
-			)}
+			{otherwise === "asked" && !onlyWith && !isAsked && <span className={labelStyle}>When you say yes.</span>}
+			<OptionTags script={script} label={onlyWithLabels[otherwise]} entries={onlyWith} />
+			<OptionTags script={script} label="Not with:" entries={notWith} />
+			<OptionTags script={script} label="Options that change this:" entries={flags} />
 		</>
 	);
 }

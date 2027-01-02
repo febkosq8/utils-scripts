@@ -5,6 +5,8 @@ export interface ScriptXray {
 	scriptVersion?: string;
 	/** Whether the script also does the steps of shared.json. */
 	shared?: boolean;
+	/** The option whose value tells the system. A value belongs to the system whose start it has. */
+	systemOption?: { flag: string; values: Record<string, XraySystem> };
 	runs: XrayRun[];
 }
 
@@ -22,8 +24,17 @@ export type XraySystem = "apt" | "dnf" | "pacman";
 /** When something happens. Without any of these, it always does. */
 export interface XrayConditions {
 	when?: string;
+	/** Options that change how it is done, not if. */
 	flags?: string[];
 	systems?: XraySystem[];
+	/** It happens with one of these options. An entry is --flag, or --flag=value for one choice. */
+	onlyWith?: string[];
+	/** It does not happen with one of these options. */
+	notWith?: string[];
+	/** What happens without any option of onlyWith. Left out, it is skipped. asked can be there without onlyWith too. */
+	otherwise?: "skipped" | "happens" | "asked";
+	/** When otherwise is asked: what happens with --defaults. Left out, it is skipped. */
+	withDefaults?: "skipped" | "happens";
 }
 
 export interface XrayRun extends XrayConditions {
@@ -36,6 +47,8 @@ export interface XrayStep extends XrayConditions {
 	title: string;
 	what: string;
 	why?: string;
+	/** Whether it can end or block a login or a remote connection. */
+	canLockOut?: boolean;
 	files?: XrayFile[];
 	effects?: XrayEffect[];
 	manual?: XrayManual[];

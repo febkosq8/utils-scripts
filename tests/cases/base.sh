@@ -148,6 +148,7 @@ check_container_options() {
                 --only-public-ssh-keys) ;;  # The list of keys to tick does it.
                 --default-zsh) ;;  # --zsh does it.
                 --bash-clear-old-settings|--zsh-clear-old-settings) ;;  # A new container has no settings of your own.
+                --no-fail2ban-never-ban-tailscale) ;;  # It is off in a new container.
                 --uninstall|--delete-data) ;;  # A new container has nothing to uninstall.
                 --tailscale-sign-in-later) ;;  # The to-do script does the sign-in.
                 --vscode-tunnel-sign-in-later) ;;  # The to-do script does the sign-in.

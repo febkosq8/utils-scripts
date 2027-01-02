@@ -8,6 +8,7 @@
 		{
 			"id": "set-up",
 			"title": "Set up",
+			"notWith": ["--uninstall"],
 			"steps": [
 				{
 					"title": "Check the machine",
@@ -17,8 +18,9 @@
 				{
 					"title": "Ask what Tailscale should do",
 					"what": "Shows a list: share a network, be an exit node, and use networks that others share. What is on now starts ticked. An option on the command line answers its question.",
-					"when": "Only on a terminal, without --defaults, and for what no option gave.",
-					"flags": ["--tailscale-routes", "--tailscale-exit-node", "--tailscale-accept-routes", "--defaults"],
+					"when": "Only on a terminal, and for what no option gave. With all three options it asks nothing.",
+					"notWith": ["--defaults"],
+					"flags": ["--tailscale-routes", "--tailscale-exit-node", "--tailscale-accept-routes"],
 					"files": [
 						{
 							"path": "/tmp/<randomName>/line",
@@ -104,8 +106,8 @@
 				{
 					"title": "Sign in",
 					"what": "Shows a link. Open it and sign in to add this device to your Tailscale network. The script waits for that.",
-					"when": "Only when this device is not signed in yet, and not with --tailscale-sign-in-later.",
-					"flags": ["--tailscale-sign-in-later"],
+					"when": "Only when this device is not signed in yet.",
+					"notWith": ["--tailscale-sign-in-later"],
 					"files": [
 						{
 							"path": "/var/lib/tailscale/tailscaled.state",
@@ -127,7 +129,7 @@
 				{
 					"title": "Turn on Tailscale DNS and automatic updates",
 					"what": "Lets this device find your other devices by name, and lets Tailscale update itself. If you turned one of them off before, it stays off.",
-					"when": "Only when this device is signed in. A system where Tailscale cannot update itself gets a warning.",
+					"when": "Only when this device is signed in. With --tailscale-sign-in-later that is only when it was signed in before. A system where Tailscale cannot update itself gets a warning.",
 					"files": [
 						{
 							"path": "/var/lib/tailscale/tailscaled.state",
@@ -158,8 +160,9 @@
 				{
 					"title": "Use the networks that other devices share",
 					"what": "Lets this device reach networks behind your other Tailscale devices.",
-					"when": "Only when you ticked it or gave the option. With --tailscale-sign-in-later it waits for the sign-in.",
-					"flags": ["--tailscale-accept-routes"],
+					"when": "With --tailscale-sign-in-later it waits for the sign-in.",
+					"onlyWith": ["--tailscale-accept-routes"],
+					"otherwise": "asked",
 					"files": [
 						{
 							"path": "/var/lib/tailscale/tailscaled.state",
@@ -179,8 +182,10 @@
 				},
 				{
 					"title": "Turn off what lost its tick",
+					"canLockOut": true,
 					"what": "Turns off the shared networks, the exit node or the use of networks of others. Other devices lose what this one shared. If you are connected through that, your connection ends.",
-					"when": "Only for what was on and what you unticked in the list. A run without questions turns nothing off.",
+					"when": "Only for what was on and what you unticked in the list. What an option gave is not in the list.",
+					"otherwise": "asked",
 					"files": [
 						{
 							"path": "/var/lib/tailscale/tailscaled.state",
@@ -189,9 +194,9 @@
 						}
 					],
 					"effects": [
-						{ "kind": "setting", "name": "accept-routes", "action": "Turns it off." },
-						{ "kind": "setting", "name": "advertise-routes", "action": "Empties it." },
-						{ "kind": "setting", "name": "advertise-exit-node", "action": "Turns it off." }
+						{ "kind": "setting", "name": "accept-routes", "action": "Turns it off.", "notWith": ["--tailscale-accept-routes"] },
+						{ "kind": "setting", "name": "advertise-routes", "action": "Empties it.", "notWith": ["--tailscale-routes"] },
+						{ "kind": "setting", "name": "advertise-exit-node", "action": "Turns it off.", "notWith": ["--tailscale-exit-node"] }
 					],
 					"manual": [
 						{
@@ -205,8 +210,8 @@
 					"title": "Turn on network forwarding",
 					"what": "Lets this machine pass on traffic between networks, now and after each boot.",
 					"why": "Without it, a shared network or an exit node does not work.",
-					"when": "Only when you share a network or offer an exit node.",
-					"flags": ["--tailscale-routes", "--tailscale-exit-node"],
+					"onlyWith": ["--tailscale-routes", "--tailscale-exit-node"],
+					"otherwise": "asked",
 					"files": [
 						{
 							"path": "/etc/sysctl.d/99-tailscale.conf",
@@ -230,8 +235,9 @@
 				{
 					"title": "Offer the networks and the exit node",
 					"what": "Tells Tailscale which networks this device shares, and that others can go online through it. You must still approve it in the admin console of Tailscale. After that, your other devices reach those networks.",
-					"when": "Only when you asked for it. With --tailscale-sign-in-later it waits for the sign-in.",
-					"flags": ["--tailscale-routes", "--tailscale-exit-node"],
+					"when": "With --tailscale-sign-in-later it waits for the sign-in.",
+					"onlyWith": ["--tailscale-routes", "--tailscale-exit-node"],
+					"otherwise": "asked",
 					"files": [
 						{
 							"path": "/var/lib/tailscale/tailscaled.state",
@@ -240,17 +246,21 @@
 						}
 					],
 					"effects": [
-						{ "kind": "setting", "name": "advertise-routes", "action": "Sets it to your networks. Networks that were shared before and are not in the list are not shared anymore." },
-						{ "kind": "setting", "name": "advertise-exit-node", "action": "Turns it on." }
+						{ "kind": "setting", "name": "advertise-routes", "action": "Sets it to your networks. Networks that were shared before and are not in the list are not shared anymore.", "onlyWith": ["--tailscale-routes"], "otherwise": "asked" },
+						{ "kind": "setting", "name": "advertise-exit-node", "action": "Turns it on.", "onlyWith": ["--tailscale-exit-node"], "otherwise": "asked" }
 					],
 					"manual": [
 						{
 							"note": "Share networks. Put a comma between two of them. Then approve it at https://login.tailscale.com/admin/machines.",
+							"onlyWith": ["--tailscale-routes"],
+							"otherwise": "asked",
 							"runAs": "root",
 							"code": "networks='<networkRange>,<networkRange>'\ntailscale set \"--advertise-routes=$networks\""
 						},
 						{
-							"note": "Offer an exit node. Then approve it in the same place.",
+							"note": "Offer an exit node. Then approve it at https://login.tailscale.com/admin/machines.",
+							"onlyWith": ["--tailscale-exit-node"],
+							"otherwise": "asked",
 							"runAs": "root",
 							"code": "tailscale set --advertise-exit-node=true"
 						}
@@ -259,8 +269,8 @@
 				{
 					"title": "Show the command for a later sign-in",
 					"what": "Prints one command that signs in and then sets all that had to wait. The script does not run it.",
-					"when": "Only with --tailscale-sign-in-later, on a device that is not signed in.",
-					"flags": ["--tailscale-sign-in-later"],
+					"when": "Only on a device that is not signed in.",
+					"onlyWith": ["--tailscale-sign-in-later"],
 					"manual": [
 						{
 							"note": "Add the settings that you want before the last part, such as tailscale set --accept-routes=true.",
@@ -294,7 +304,7 @@
 		{
 			"id": "uninstall",
 			"title": "Uninstall",
-			"flags": ["--uninstall"],
+			"onlyWith": ["--uninstall"],
 			"steps": [
 				{
 					"title": "Check that SSH works without Tailscale",
@@ -312,20 +322,12 @@
 				{
 					"title": "Ask if the sign-in stays",
 					"what": "Asks if the sign-in of this device must stay. Yes is the default, also when the script cannot ask.",
-					"when": "Only when /var/lib/tailscale is there, and not with --delete-data.",
-					"flags": ["--delete-data", "--defaults"],
-					"files": [
-						{
-							"path": "/tmp/<randomName>/line",
-							"action": "create",
-							"temporary": true,
-							"what": "A pipe for the keys that you press.",
-							"when": "Only when it asks."
-						}
-					]
+					"when": "Only when /var/lib/tailscale is there.",
+					"notWith": ["--delete-data", "--defaults"]
 				},
 				{
 					"title": "Stop Tailscale",
+					"canLockOut": true,
 					"what": "Stops the service and keeps it from starting at boot. If you are connected over Tailscale, your connection ends here.",
 					"files": [
 						{
@@ -408,8 +410,8 @@
 				{
 					"title": "Delete the sign-in",
 					"what": "Deletes the sign-in and the settings of this device for good. A later install must sign in again. When the folder is a link or has something mounted in it, all of it stays.",
-					"when": "Only with --delete-data, or when you said that it must not stay.",
-					"flags": ["--delete-data"],
+					"onlyWith": ["--delete-data"],
+					"otherwise": "asked",
 					"files": [
 						{ "path": "/var/lib/tailscale", "action": "delete", "what": "The whole folder, with the sign-in." }
 					],

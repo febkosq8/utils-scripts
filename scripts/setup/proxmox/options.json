@@ -512,6 +512,7 @@
             "fail2ban": [
               "--fail2ban-never-ban",
               "--no-fail2ban-never-ban-host",
+              "--fail2ban-never-ban-tailscale",
               "--fail2ban-ban-after-failed-logins",
               "--fail2ban-ban-duration"
             ],
@@ -676,6 +677,18 @@
           "section": "Fail2Ban",
           "description": "Fail2Ban can ban the Proxmox host too.",
           "default": false
+        },
+        {
+          "flag": "--fail2ban-never-ban-tailscale",
+          "type": "boolean",
+          "group": "Setup",
+          "section": "Fail2Ban",
+          "description": "Fail2Ban never bans Tailscale devices. Needs the fail2ban step.",
+          "default": false,
+          "requires": [
+            "--tailscale"
+          ],
+          "warning": "Every device in your Tailscale network can then try to log in over SSH as often as it wants."
         },
         {
           "flag": "--fail2ban-ban-after-failed-logins",

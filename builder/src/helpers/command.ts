@@ -185,14 +185,19 @@ export function getErrors(script: Script, picks: Picks): Map<string, string> {
 	return errors;
 }
 
-/** The command for the picked options, in the order of options.json. */
-export function buildCommand(script: Script, picks: Picks): string {
-	const commandParts = script.options.flatMap((option) => {
+/** The picked options as they are in the command, in the order of options.json. */
+export function getCommandParts(script: Script, picks: Picks): string[] {
+	return script.options.flatMap((option) => {
 		if (!(option.flag in picks)) return [];
 		if (option.type === "boolean") return [option.flag];
 		const quote = option.valueName?.startsWith("<pathTo") ? quotePath : quoteValue;
 		return filledValues(picks[option.flag]).map((value) => `${option.flag} ${quote(value)}`);
 	});
+}
+
+/** The command for the picked options. */
+export function buildCommand(script: Script, picks: Picks): string {
+	const commandParts = getCommandParts(script, picks);
 	if (commandParts.length === 0) return script.baseCommand;
 	// A function, because a string would give $ in a value a special meaning.
 	return script.commandTemplate.replace("{args}", () => commandParts.join(" "));

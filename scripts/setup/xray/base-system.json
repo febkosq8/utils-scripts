@@ -28,8 +28,7 @@
 					"title": "Update every installed package",
 					"what": "Gets the newest version of all packages of this system. On apt this can also remove a package that stands in the way of an update. Services can restart.",
 					"why": "Updates close known security holes.",
-					"when": "Not with --no-system-update. On apt, the list of packages is still read then.",
-					"flags": [
+					"notWith": [
 						"--no-system-update"
 					],
 					"files": [
@@ -92,11 +91,24 @@
 				},
 				{
 					"title": "Install the basic tools",
-					"what": "Installs sudo, vim, ping, curl, wget, gnupg and the list of trusted certificates. If this fails, the script stops. On dnf systems it does not install curl. With --no-system-update it installs only what is missing, one at a time. What would update or remove another package is left out with a warning, and the script goes on. On Arch it then installs nothing.",
+					"what": "Installs sudo, vim, ping, curl, wget, gnupg and the list of trusted certificates. If this fails, the script stops. On dnf systems it does not install curl. With --no-system-update it installs only what is missing, one at a time. What would update or remove another package is left out with a warning, and the script goes on. On Arch it then installs nothing, as Arch supports a new package only together with a full update.",
 					"flags": [
 						"--no-system-update"
 					],
 					"why": "The other scripts need most of these. On dnf systems curl is there already, and its package clashes with curl-minimal on RHEL-like systems.",
+					"files": [
+						{
+							"path": "/var/lib/apt/lists/",
+							"action": "modify",
+							"what": "Gets the newest list of packages. This updates no package.",
+							"onlyWith": [
+								"--no-system-update"
+							],
+							"systems": [
+								"apt"
+							]
+						}
+					],
 					"effects": [
 						{
 							"kind": "package",
@@ -111,6 +123,9 @@
 					],
 					"manual": [
 						{
+							"notWith": [
+								"--no-system-update"
+							],
 							"systems": [
 								"apt"
 							],
@@ -118,8 +133,8 @@
 							"code": "apt-get install -y sudo vim iputils-ping curl wget gnupg ca-certificates"
 						},
 						{
-							"note": "Without updates: this installs only what is missing, and leaves out what would update or remove another package. apt-get update only reads the list of packages.",
-							"flags": [
+							"note": "This installs only what is missing, and leaves out what would update or remove another package. apt-get update only reads the list of packages.",
+							"onlyWith": [
 								"--no-system-update"
 							],
 							"systems": [
@@ -129,6 +144,9 @@
 							"code": "apt-get update\nfor tool in sudo vim iputils-ping curl wget gnupg ca-certificates; do\n\tcase $(dpkg-query -W -f '${db:Status-Abbrev}' \"$tool\" 2>/dev/null) in ?i*) continue ;; esac\n\tif LC_ALL=C apt-get -s install \"$tool\" | grep -Eq '^Remv |^Inst [^ ]+ \\['; then\n\t\techo \"Left out, as it would update or remove another package: $tool\"\n\telse\n\t\tapt-get install -y \"$tool\"\n\tfi\ndone"
 						},
 						{
+							"notWith": [
+								"--no-system-update"
+							],
 							"systems": [
 								"dnf"
 							],
@@ -136,8 +154,8 @@
 							"code": "dnf install -y sudo vim-enhanced iputils wget gnupg2 ca-certificates"
 						},
 						{
-							"note": "Without updates: this installs only what is missing, and leaves out what would update or remove another package.",
-							"flags": [
+							"note": "This installs only what is missing, and leaves out what would update or remove another package.",
+							"onlyWith": [
 								"--no-system-update"
 							],
 							"systems": [
@@ -147,7 +165,9 @@
 							"code": "for tool in sudo vim-enhanced iputils wget gnupg2 ca-certificates; do\n\trpm -q \"$tool\" >/dev/null 2>&1 && continue\n\tif LC_ALL=C dnf install --assumeno \"$tool\" 2>/dev/null |\n\t\tgrep -Eq '^(Upgrading|Downgrading|Reinstalling|Removing).*:$|^ *replacing '; then\n\t\techo \"Left out, as it would update or remove another package: $tool\"\n\telse\n\t\tdnf install -y \"$tool\"\n\tfi\ndone"
 						},
 						{
-							"note": "Without updates, install nothing here. Arch supports a new package only together with a full update.",
+							"notWith": [
+								"--no-system-update"
+							],
 							"systems": [
 								"pacman"
 							],
@@ -217,6 +237,9 @@
 					],
 					"manual": [
 						{
+							"notWith": [
+								"--no-system-update"
+							],
 							"systems": [
 								"apt"
 							],
@@ -224,8 +247,8 @@
 							"code": "for tool in htop unzip jq rsync tmux bind9-dnsutils; do apt-get install -y \"$tool\"; done"
 						},
 						{
-							"note": "Without updates: this installs only what is missing, and leaves out what would update or remove another package. apt-get update only reads the list of packages.",
-							"flags": [
+							"note": "This installs only what is missing, and leaves out what would update or remove another package. apt-get update only reads the list of packages.",
+							"onlyWith": [
 								"--no-system-update"
 							],
 							"systems": [
@@ -235,6 +258,9 @@
 							"code": "apt-get update\nfor tool in htop unzip jq rsync tmux bind9-dnsutils; do\n\tcase $(dpkg-query -W -f '${db:Status-Abbrev}' \"$tool\" 2>/dev/null) in ?i*) continue ;; esac\n\tif LC_ALL=C apt-get -s install \"$tool\" | grep -Eq '^Remv |^Inst [^ ]+ \\['; then\n\t\techo \"Left out, as it would update or remove another package: $tool\"\n\telse\n\t\tapt-get install -y \"$tool\"\n\tfi\ndone"
 						},
 						{
+							"notWith": [
+								"--no-system-update"
+							],
 							"systems": [
 								"dnf"
 							],
@@ -242,8 +268,8 @@
 							"code": "for tool in htop unzip jq rsync tmux bind-utils; do dnf install -y \"$tool\"; done"
 						},
 						{
-							"note": "Without updates: this installs only what is missing, and leaves out what would update or remove another package.",
-							"flags": [
+							"note": "This installs only what is missing, and leaves out what would update or remove another package.",
+							"onlyWith": [
 								"--no-system-update"
 							],
 							"systems": [
@@ -253,7 +279,9 @@
 							"code": "for tool in htop unzip jq rsync tmux bind-utils; do\n\trpm -q \"$tool\" >/dev/null 2>&1 && continue\n\tif LC_ALL=C dnf install --assumeno \"$tool\" 2>/dev/null |\n\t\tgrep -Eq '^(Upgrading|Downgrading|Reinstalling|Removing).*:$|^ *replacing '; then\n\t\techo \"Left out, as it would update or remove another package: $tool\"\n\telse\n\t\tdnf install -y \"$tool\"\n\tfi\ndone"
 						},
 						{
-							"note": "Without updates, install nothing here. Arch supports a new package only together with a full update.",
+							"notWith": [
+								"--no-system-update"
+							],
 							"systems": [
 								"pacman"
 							],
@@ -275,7 +303,8 @@
 							"path": "/etc/systemd/system/<timeService>.service",
 							"action": "delete",
 							"what": "Removes the link to /dev/null that blocks the time service.",
-							"when": "Only when the service was masked and you said yes."
+							"when": "Only when the service was masked and you said yes.",
+							"otherwise": "asked"
 						},
 						{
 							"path": "/etc/systemd/system/sysinit.target.wants/systemd-timesyncd.service",
@@ -345,10 +374,11 @@
 				{
 					"title": "Set the time zone",
 					"what": "Makes the system show the time of the zone you chose.",
-					"when": "Only when you chose another one than the one of now, or gave the option.",
-					"flags": [
+					"when": "Only when you choose another one than the one of now.",
+					"onlyWith": [
 						"--timezone"
 					],
+					"otherwise": "asked",
 					"files": [
 						{
 							"path": "/etc/localtime",
@@ -381,8 +411,8 @@
 					"title": "Say that a restart can be needed",
 					"what": "Shows a warning to restart the system if a new kernel was installed. It does not restart anything itself.",
 					"why": "A new kernel is only used after a restart.",
-					"when": "Not in a container, as that uses the kernel of its host. Not with --no-system-update.",
-					"flags": [
+					"when": "Not in a container, as that uses the kernel of its host.",
+					"notWith": [
 						"--no-system-update"
 					]
 				}

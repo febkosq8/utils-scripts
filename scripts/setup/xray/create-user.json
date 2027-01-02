@@ -12,13 +12,15 @@
 				{
 					"title": "Read the public SSH keys",
 					"what": "Reads the keys that may log in as the user, from the places you choose: a GitHub account, a web page, another user of this system or Febkosq8. Then it shows them in one list, where you can take a key out. With only options it shows them and does not ask. If a place cannot be read, the script stops and nothing changes. Whoever owns the GitHub account or the web page decides who can log in, so check it first.",
-					"when": "Only when you choose a place for keys.",
-					"flags": [
+					"onlyWith": [
 						"--add-github-user-public-ssh-keys",
-						"--github-user",
 						"--add-url-public-ssh-keys",
 						"--add-user-public-ssh-keys",
-						"--add-febkosq8-public-ssh-keys",
+						"--add-febkosq8-public-ssh-keys"
+					],
+					"otherwise": "asked",
+					"flags": [
+						"--github-user",
 						"--only-public-ssh-keys"
 					],
 					"files": [
@@ -33,32 +35,57 @@
 						{
 							"kind": "download",
 							"name": "https://github.com/<githubName>.keys",
-							"action": "Reads the public keys of the account."
+							"action": "Reads the public keys of the account.",
+							"onlyWith": [
+								"--add-github-user-public-ssh-keys"
+							],
+							"otherwise": "asked"
 						},
 						{
 							"kind": "download",
 							"name": "https://<webAddress>",
-							"action": "Reads the public keys on the page. Only over https, at most 64 KB."
+							"action": "Reads the public keys on the page. Only over https, at most 64 KB.",
+							"onlyWith": [
+								"--add-url-public-ssh-keys"
+							],
+							"otherwise": "asked"
 						},
 						{
 							"kind": "download",
 							"name": "https://github.com/febkosq8/utils-scripts/releases/latest/download/ssh-keys.pub",
-							"action": "Reads the public keys of Febkosq8, only when you choose that."
+							"action": "Reads the public keys of Febkosq8.",
+							"onlyWith": [
+								"--add-febkosq8-public-ssh-keys"
+							],
+							"otherwise": "asked"
 						}
 					],
 					"manual": [
 						{
 							"note": "From GitHub. Look at the list before you go on. Each key in it can log in later.",
+							"onlyWith": [
+								"--add-github-user-public-ssh-keys"
+							],
+							"otherwise": "asked",
 							"runAs": "root",
 							"code": "curl -fsS --proto '=https' 'https://github.com/<githubName>.keys' -o /root/new-keys.pub &&\n\tssh-keygen -l -f /root/new-keys.pub"
 						},
 						{
 							"note": "From a web page. To take the keys of Febkosq8, use the address of ssh-keys.pub above. That lets Febkosq8 log in.",
+							"onlyWith": [
+								"--add-url-public-ssh-keys",
+								"--add-febkosq8-public-ssh-keys"
+							],
+							"otherwise": "asked",
 							"runAs": "root",
 							"code": "curl -fsSL --proto '=https' --proto-redir '=https' --max-filesize 65536 '<urlToPublicKeys>' -o /root/new-keys.pub &&\n\tssh-keygen -l -f /root/new-keys.pub"
 						},
 						{
 							"note": "From another user of this system. Lines that start with options, such as from=, are left out here. The script copies those too, except for keys with an end date or a fixed command.",
+							"onlyWith": [
+								"--add-user-public-ssh-keys"
+							],
+							"otherwise": "asked",
 							"runAs": "root",
 							"code": "home=$(getent passwd '<existingUserName>' | cut -d: -f6)\ngrep -E '^(ssh-(ed25519|rsa)|ecdsa-|sk-)' \"$home/.ssh/authorized_keys\" >/root/new-keys.pub &&\n\tssh-keygen -l -f /root/new-keys.pub"
 						}
@@ -67,9 +94,9 @@
 				{
 					"title": "Look for private SSH keys",
 					"what": "Looks in the ~/.ssh of root and of each login user for private keys, and offers to copy them to the new user. It shows the path and the public part, never the private key. When it has to suggest a GitHub account, it also asks GitHub for each key without a passphrase whose it is, and then looks in the Git settings of root and the login users.",
-					"when": "Only when it asks questions. The check of a key also runs for each key that an option gives.",
-					"flags": [
-						"--add-private-ssh-key"
+					"when": "Only in a terminal. With --add-private-ssh-key, only when it has to suggest a GitHub account.",
+					"notWith": [
+						"--defaults"
 					],
 					"files": [
 						{
@@ -80,24 +107,25 @@
 							"why": "ssh-keygen does not read a key that others can read, and the key itself must stay as it is."
 						},
 						{
-							"path": "/tmp/<randomName>/private/<keyName>/",
-							"action": "create",
-							"temporary": true,
-							"what": "A copy of each chosen key until the end of the run. If the user has a key with that name already, a copy of it is next to it, to compare the two."
-						},
-						{
 							"path": "/tmp/<randomName>/<number>",
 							"action": "create",
 							"temporary": true,
 							"what": "The answer of GitHub for each key.",
-							"when": "Only when GitHub is asked."
+							"when": "Only when it has to suggest a GitHub account.",
+							"notWith": [
+								"--github-user"
+							]
 						}
 					],
 					"effects": [
 						{
 							"kind": "other",
 							"name": "ssh git@github.com",
-							"action": "Signs in to GitHub once with each key, only to read the account name. Nothing is added to known_hosts."
+							"action": "Signs in to GitHub once with each key, only to read the account name. Nothing is added to known_hosts.",
+							"when": "Only when it has to suggest a GitHub account.",
+							"notWith": [
+								"--github-user"
+							]
 						}
 					],
 					"manual": [
@@ -109,12 +137,35 @@
 					]
 				},
 				{
+					"title": "Check the chosen private SSH keys",
+					"what": "Looks if each chosen file is a private SSH key that can be used, and warns if that key can log in to this machine as root. If a key is wrong, the script stops or asks again. If the user has another key with that name already, it stops before any change.",
+					"onlyWith": [
+						"--add-private-ssh-key"
+					],
+					"otherwise": "asked",
+					"files": [
+						{
+							"path": "/tmp/<randomName>/new/key",
+							"action": "create",
+							"temporary": true,
+							"what": "A copy of each chosen key for the check. Only root can read it."
+						},
+						{
+							"path": "/tmp/<randomName>/private/<keyName>/",
+							"action": "create",
+							"temporary": true,
+							"what": "A copy of each chosen key until the end of the run. If the user has a key with that name already, a copy of it is next to it, to compare the two."
+						}
+					]
+				},
+				{
 					"title": "Create the user",
 					"what": "Makes the user with a home folder and bash as the shell. A user who is there already stays as it is, with the same ID, home folder and shell. The new user has no password yet.",
-					"when": "Only when the user is not there yet.",
-					"flags": [
+					"when": "Only when the user is not there yet. With --defaults and without --user, the script takes a user who is there already, or stops.",
+					"onlyWith": [
 						"--user"
 					],
+					"otherwise": "asked",
 					"files": [
 						{
 							"path": "/home/<userName>/",
@@ -181,8 +232,8 @@
 				{
 					"title": "Set the full name",
 					"what": "Saves the full name of the person with the account. A room or phone number behind the name stays.",
-					"when": "Only with --full-name, and when the name is another one.",
-					"flags": [
+					"when": "Only when the account has another name now.",
+					"onlyWith": [
 						"--full-name"
 					],
 					"files": [
@@ -242,15 +293,18 @@
 				},
 				{
 					"title": "Save the public SSH keys",
+					"canLockOut": true,
 					"what": "Writes the list of keys that can log in as the user. The keys of the script are in one block, and each has a line with the place it came from. Your other lines stay, but a key that a chosen place has too can move into the block. A key that its place no longer has goes out of the file, and so does a key that you untick. The script warns or asks before that. If no key is left, the user can be locked out.",
 					"why": "Without a key here, the user cannot log in once password logins are off.",
-					"when": "Only when you chose a place for keys. Without one, only the time of the last run in the block changes, if the block is there.",
-					"flags": [
+					"onlyWith": [
 						"--add-github-user-public-ssh-keys",
-						"--github-user",
 						"--add-url-public-ssh-keys",
 						"--add-user-public-ssh-keys",
-						"--add-febkosq8-public-ssh-keys",
+						"--add-febkosq8-public-ssh-keys"
+					],
+					"otherwise": "asked",
+					"flags": [
+						"--github-user",
 						"--only-public-ssh-keys"
 					],
 					"files": [
@@ -281,12 +335,31 @@
 					]
 				},
 				{
+					"title": "Renew the time in the list of SSH keys",
+					"what": "Writes the time of this run and the version of the script above the keys that an earlier run added. The keys stay the same.",
+					"when": "Only when this run changes no public SSH keys, and the list has a block of the script.",
+					"files": [
+						{
+							"path": "/home/<userName>/.ssh/authorized_keys",
+							"action": "modify",
+							"what": "Only the lines with the time and the version change."
+						},
+						{
+							"path": "/home/<userName>/.ssh/authorized_keys.<randomName>",
+							"action": "create",
+							"temporary": true,
+							"what": "The same list with the new time, until it is complete. Then it takes the place of the old file in one go."
+						}
+					]
+				},
+				{
 					"title": "Copy the private SSH keys",
 					"what": "Gives the user a copy of each chosen private key, so the user can sign in to other places, such as GitHub. It does not let anyone log in here. If another key has that name, the script stops before any change. Root of this system can always read the key.",
-					"when": "Only when you choose a private key.",
-					"flags": [
+					"when": "Without the option, it asks only when this machine has a private key that the user does not have yet.",
+					"onlyWith": [
 						"--add-private-ssh-key"
 					],
+					"otherwise": "asked",
 					"files": [
 						{
 							"path": "/home/<userName>/.ssh/id_<keyType>",
@@ -345,11 +418,23 @@
 					"manual": [
 						{
 							"note": "sudo asks for the password. Keep your root session open until you have tried it. The last command shows what the user can do.",
+							"notWith": [
+								"--passwordless-sudo"
+							],
 							"runAs": "root",
 							"code": "rule=$(mktemp)\necho '<userName> ALL=(ALL:ALL) ALL' >\"$rule\"\nvisudo -cf \"$rule\" && install -m 440 -o root -g root \"$rule\" '/etc/sudoers.d/90-<userName>'\nrm -f \"$rule\"\nsudo -l -U '<userName>'"
 						},
 						{
 							"note": "The same without a password. Any program of this user can then become root.",
+							"when": "With --defaults and without the option, only for a user who can use sudo without a password now.",
+							"onlyWith": [
+								"--passwordless-sudo"
+							],
+							"notWith": [
+								"--no-passwordless-sudo"
+							],
+							"otherwise": "asked",
+							"withDefaults": "happens",
 							"runAs": "root",
 							"code": "rule=$(mktemp)\necho '<userName> ALL=(ALL:ALL) NOPASSWD: ALL' >\"$rule\"\nvisudo -cf \"$rule\" && install -m 440 -o root -g root \"$rule\" '/etc/sudoers.d/90-<userName>'\nrm -f \"$rule\"\nsudo -l -U '<userName>'"
 						}
@@ -359,7 +444,10 @@
 					"title": "Choose a password",
 					"what": "Asks for a password for the user. You type it into the program passwd, and it is not in the log. Without questions you only get a warning with the command.",
 					"why": "sudo asks for it. Without one, the user cannot use sudo.",
-					"when": "Only when sudo asks for a password and the user has none.",
+					"when": "Only when this run gives the user the sudo rule, sudo asks for a password and the user has none. With --passwordless-sudo, only when another rule on this system still makes sudo ask.",
+					"notWith": [
+						"--defaults"
+					],
 					"files": [
 						{
 							"path": "/etc/shadow",

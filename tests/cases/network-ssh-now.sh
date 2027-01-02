@@ -191,7 +191,7 @@ test_case "Fail2Ban now: --defaults keeps what is in force"
 run_script running fail2ban.sh --defaults
 check running "exit code 0" has_exit_code 0
 check running "the addresses stay, also a host name" \
-    has_settings "$fail2ban_settings" 'ignoreip = 127.0.0.1/8 ::1 100.64.0.0/10 vpn.example.com 192.0.2.0/24'
+    has_settings "$fail2ban_settings" 'ignoreip = vpn.example.com 127.0.0.0/8 ::1 192.0.2.0/24'
 check running "a line names the host name" shows "INFO.*These stay.*'vpn\.example\.com'"
 check running "the rest stays, with units" has_settings "$fail2ban_settings" 'maxretry = 5' 'bantime = 2d' 'findtime = 1h'
 
@@ -199,7 +199,7 @@ test_case "Fail2Ban now: the questions start from it"
 answer_script running-asked fail2ban.sh '||'
 check running-asked "exit code 0" has_exit_code 0
 check running-asked "the ban time is shown in days" shows "Ban time.* \[2d\]: "
-check running-asked "the addresses of now are the default" shows "never ban.* \[192\.0\.2\.0/24\]: "
+check running-asked "the addresses of now are the default" shows "never ban.* \[127\.0\.0\.0/8 ::1 192\.0\.2\.0/24\]: "
 
 test_case "Fail2Ban now: a ban without an end stays"
 fake_fail2ban_get 5 -1 600
@@ -229,5 +229,74 @@ fake fail2ban-client '
     esac'
 run_script service-off fail2ban.sh --defaults
 check service-off "exit code 0" has_exit_code 0
-check service-off "all of them are kept" has_settings "$fail2ban_settings" 'maxretry = 4' 'bantime = 1w' 'findtime = 1d' \
-    'ignoreip = 127.0.0.1/8 ::1 100.64.0.0/10 192.0.2.7'
+check service-off "all of them are kept" has_settings "$fail2ban_settings" 'maxretry = 4' 'bantime = 1w' 'findtime = 1d'
+check service-off "the addresses stay in the user's own file only, so that one counts" not file_has "$fail2ban_settings" ignoreip
+check service-off "the result names them" shows "SUCCESS.*Never banned: 127\.0\.0\.1/8 192\.0\.2\.7$"
+
+#@ fail2ban
+reset_system
+fake_from_file fail2ban-client
+mkdir -p "${fail2ban_settings%/*}"
+printf '[DEFAULT]\nignoreip = 127.0.0.1/8 192.0.2.7\n' > "$jail_local"
+
+# Usage: older_settings ADDRESS... Our settings file, as version 1.10.1 wrote it.
+older_settings() {
+    printf '%s\n' '# fus: Fail2Ban settings for SSH' '# Managed by fus: https://github.com/febkosq8/utils-scripts @ v1.10.1' \
+        '[sshd]' 'enabled = true' "ignoreip = 127.0.0.1/8 ::1 100.64.0.0/10${*:+ $*}" > "$fail2ban_settings"
+}
+
+test_case "Fail2Ban now: who clears the addresses of their own file gets an empty line, which a rerun keeps"
+answer_script cleared fail2ban.sh 'none||'
+check cleared "exit code 0" has_exit_code 0
+check cleared "the line is empty" has_settings "$fail2ban_settings" 'ignoreip ='
+run_script still-cleared fail2ban.sh --defaults
+check still-cleared "it still is" has_settings "$fail2ban_settings" 'ignoreip ='
+
+test_case "Fail2Ban now: the addresses that an older version added are nobody's choice"
+older_settings 192.0.2.9
+run_script older-own-file fail2ban.sh --defaults
+check older-own-file "the one that the user's own file has too stays, and so does the one they added" \
+    has_settings "$fail2ban_settings" 'ignoreip = 192.0.2.9 127.0.0.1/8'
+older_settings
+run_script older-alone fail2ban.sh --defaults
+check older-alone "without one that they added, the user's own file counts" not file_has "$fail2ban_settings" ignoreip
+check older-alone "the result has both addresses of that file" shows "SUCCESS.*Never banned: 127\.0\.0\.1/8 192\.0\.2\.7$"
+older_settings $'\n    192.0.2.9'
+run_script older-two-lines fail2ban.sh --defaults
+check older-two-lines "one that they added on a second line stays too" \
+    has_settings "$fail2ban_settings" 'ignoreip = 192.0.2.9 127.0.0.1/8'
+
+test_case "Fail2Ban now: addresses that the user wrote in our file stay, however they are written"
+printf '[sshd]\nignoreip = 192.0.2.10\n    192.0.2.11\n' > "$fail2ban_settings"
+run_script by-hand-two-lines fail2ban.sh --defaults
+check by-hand-two-lines "both lines count" has_settings "$fail2ban_settings" 'ignoreip = 192.0.2.10 192.0.2.11'
+printf '[sshd]\nignoreip=192.0.2.10,192.0.2.11\n' > "$fail2ban_settings"
+run_script by-hand-no-spaces fail2ban.sh --defaults
+check by-hand-no-spaces "a line without spaces counts" has_settings "$fail2ban_settings" 'ignoreip = 192.0.2.10 192.0.2.11'
+printf '[sshd]\nignoreip: 192.0.2.10\n    192.0.2.11\n' > "$fail2ban_settings"
+fake fail2ban-client ''
+run_script by-hand-not-read fail2ban.sh --defaults
+check by-hand-not-read "both lines count too when Fail2Ban cannot read its files" \
+    has_settings "$fail2ban_settings" 'ignoreip = 192.0.2.10 192.0.2.11'
+
+#@ fail2ban
+reset_system
+fake tailscale ''
+mkdir -p "${fail2ban_settings%/*}"
+printf '# fus: Fail2Ban settings for SSH\nignoreip = 127.0.0.1/8 ::1 100.64.0.0/10 192.0.2.7\n' > "$fail2ban_settings"
+
+test_case "ask: Fail2Ban and Tailscale devices"
+answer_script after-older fail2ban.sh '|||'
+check after-older "exit code 0" has_exit_code 0
+check after-older "the default is no, also after an older version" shows "Never ban your Tailscale devices?.*(y/N): "
+check after-older "only the address of the user stays" has_settings "$fail2ban_settings" 'ignoreip = 192.0.2.7'
+answer_script chosen fail2ban.sh '|y||'
+check chosen "a yes adds both Tailscale ranges" \
+    has_settings "$fail2ban_settings" 'ignoreip = 100.64.0.0/10 fd7a:115c:a1e0::/48 192.0.2.7'
+answer_script chosen-again fail2ban.sh '||||'
+check chosen-again "then yes is the default" shows "Never ban your Tailscale devices?.*(Y/n): "
+check chosen-again "the address question does not show the ranges" shows "never ban.* \[192\.0\.2\.7\]: "
+answer_script range-typed fail2ban.sh '127.0.0.1/8 ::1 100.64.0.0/10|||' --no-fail2ban-never-ban-tailscale
+run_script range-kept fail2ban.sh --defaults
+check range-kept "the same three addresses stay when the user typed them" \
+    has_settings "$fail2ban_settings" 'ignoreip = 127.0.0.1/8 ::1 100.64.0.0/10'

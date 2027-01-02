@@ -8,6 +8,7 @@
 		{
 			"id": "set-up",
 			"title": "Set up",
+			"notWith": ["--uninstall"],
 			"steps": [
 				{
 					"title": "Check the machine",
@@ -16,8 +17,8 @@
 				{
 					"title": "Ask who may run Docker without sudo",
 					"what": "Shows the users of this machine. Those who can run Docker without sudo now start ticked. When you untick one, it asks if that must be taken away. Docker without sudo gives a user the same power as root.",
-					"when": "Only on a terminal, without --defaults and without --user.",
-					"flags": ["--user", "--defaults"],
+					"when": "Only on a terminal, and only when this machine has a user to choose.",
+					"notWith": ["--user", "--defaults"],
 					"files": [
 						{
 							"path": "/tmp/<randomName>/line",
@@ -145,8 +146,9 @@
 				{
 					"title": "Let users run Docker without sudo",
 					"what": "Adds the chosen users to the group docker. This gives them the same power as root. It works after they log in again.",
-					"when": "Only for users that you ticked and who do not have it yet, or for the one of --user.",
-					"flags": ["--user"],
+					"when": "Only for users that you choose and who do not have it yet.",
+					"onlyWith": ["--user"],
+					"otherwise": "asked",
 					"files": [
 						{ "path": "/etc/group", "action": "modify", "backup": "/etc/group-", "what": "Adds the user to the line of docker. The system keeps the version before it as the copy." },
 						{ "path": "/etc/gshadow", "action": "modify", "backup": "/etc/gshadow-", "what": "The same for the second file with groups.", "when": "When the system has it." }
@@ -166,6 +168,8 @@
 					"title": "Take Docker without sudo away",
 					"what": "Takes users out of the group docker. Where they are logged in now, it still works until they log out.",
 					"when": "Only for users that you unticked, after a second yes.",
+					"notWith": ["--user"],
+					"otherwise": "asked",
 					"files": [
 						{ "path": "/etc/group", "action": "modify", "backup": "/etc/group-", "what": "Takes the user out of the line of docker. Some systems keep no copy." },
 						{ "path": "/etc/gshadow", "action": "modify", "backup": "/etc/gshadow-", "what": "The same for the second file with groups.", "when": "When the system has it." }
@@ -185,22 +189,13 @@
 		{
 			"id": "uninstall",
 			"title": "Uninstall",
-			"flags": ["--uninstall"],
+			"onlyWith": ["--uninstall"],
 			"steps": [
 				{
 					"title": "Ask if the data stays",
 					"what": "Asks if your images, containers and volumes must stay. Yes is the default, also when the script cannot ask.",
-					"when": "Only when /var/lib/docker is there, and not with --delete-data.",
-					"flags": ["--delete-data", "--defaults"],
-					"files": [
-						{
-							"path": "/tmp/<randomName>/line",
-							"action": "create",
-							"temporary": true,
-							"what": "A pipe for the keys that you press.",
-							"when": "Only when it asks."
-						}
-					]
+					"when": "Only when /var/lib/docker is there.",
+					"notWith": ["--delete-data", "--defaults"]
 				},
 				{
 					"title": "Stop Docker",
@@ -274,8 +269,8 @@
 				{
 					"title": "Delete the images, containers and volumes",
 					"what": "Deletes all data of Docker for good. A volume can hold a database. A folder that is a link or has something mounted in it stays. The folder of containerd stays while containerd is installed.",
-					"when": "Only with --delete-data, or when you said that the data must not stay.",
-					"flags": ["--delete-data"],
+					"onlyWith": ["--delete-data"],
+					"otherwise": "asked",
 					"files": [
 						{ "path": "/var/lib/docker", "action": "delete", "what": "The whole folder, with the containers and volumes." },
 						{ "path": "/var/lib/containerd", "action": "delete", "what": "The whole folder, with images.", "when": "Only when containerd is not installed anymore." }

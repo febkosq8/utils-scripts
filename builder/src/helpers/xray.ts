@@ -1,5 +1,6 @@
-import type { Script, ScriptFolder } from "../interfaces/Options.ts";
+import type { Picks, Script, ScriptFolder } from "../interfaces/Options.ts";
 import type { ScriptXray, SharedXray, XrayConditions, XrayFile, XrayStep, XraySystem } from "../interfaces/Xray.ts";
+import { getOutcome, type Outcome } from "./outcome.ts";
 import { FILES_ADDRESS, LOAD_TIMEOUT_MS } from "./scripts.ts";
 
 const SCHEMA_VERSION = 1;
@@ -25,13 +26,28 @@ export interface LoadedXray {
 export interface NumberedStep {
 	/** The id of its element on the page. */
 	id: string;
+	/** Its place in the X-ray, also when some steps are not shown. */
+	number: number;
+	/** What a link to it says, such as Step 1. */
 	label: string;
 	step: XrayStep;
+	outcome: Outcome;
 }
+
+/** What the page shows things for. */
+export interface XrayChoice {
+	/** Null for all systems. */
+	system: XraySystem | null;
+	/** The options of the command. Null shows what happens with any options. */
+	picks: Picks | null;
+}
+
+/** A part of a step. isAsked says that the script asks before it happens. */
+export type ShownPart<Part extends XrayConditions> = Part & { isAsked: boolean };
 
 /** A file together with the step that touches it. */
 export interface StepFile {
-	file: XrayFile;
+	file: ShownPart<XrayFile>;
 	step: NumberedStep;
 }
 
@@ -43,6 +59,12 @@ export interface JoinedFile {
 	/** What is done to it. Entries that say the same are together, each with its own step, systems and options. */
 	changes: StepFile[][];
 }
+
+/** What a tag says about a file. createOrModify is for a file that is made when it is missing, and else changed. */
+export type FileTag = XrayFile["action"] | "createOrModify";
+
+/** What a step deletes. Lasting is anything that was not only there during the run. */
+export type Deletes = "nothing" | "temporary" | "lasting";
 
 function getXrayPath(folder: ScriptFolder, script: Script): string {
 	return `${folder.folder}/xray/${script.id}.json`;
@@ -130,14 +152,28 @@ export function hasSystems(steps: XrayStep[]): boolean {
 	);
 }
 
-export function getStepFiles(steps: NumberedStep[], system: XraySystem | null): StepFile[] {
-	return steps.flatMap((numberedStep) =>
-		getShownParts(numberedStep.step, numberedStep.step.files, system).map((file) => ({
-			// Away from its step, a file must still say that it is only for some systems.
-			file: { ...file, systems: file.systems ?? numberedStep.step.systems },
+/** The system that the command names, when it does. */
+export function getCommandSystem({ systemOption }: ScriptXray, picks: Picks): XraySystem | null {
+	const value = systemOption && picks[systemOption.flag]?.[0];
+	if (!value) return null;
+	return Object.entries(systemOption.values).find(([start]) => value.startsWith(start))?.[1] ?? null;
+}
+
+export function getStepFiles(steps: NumberedStep[], choice: XrayChoice): StepFile[] {
+	return steps.flatMap((numberedStep) => {
+		const { step, outcome } = numberedStep;
+		return getShownParts(step, step.files, choice).map((file) => ({
+			file: {
+				...file,
+				// Away from its step, a file must still say that it is only for some systems or options.
+				systems: file.systems ?? step.systems,
+				...(!file.onlyWith && { onlyWith: step.onlyWith, otherwise: step.otherwise }),
+				notWith: file.notWith ?? step.notWith,
+				isAsked: file.isAsked || outcome.state === "asked",
+			},
 			step: numberedStep,
-		})),
-	);
+		}));
+	});
 }
 
 function groupBy<Item>(items: Item[], getKey: (item: Item) => string): Item[][] {
@@ -150,9 +186,14 @@ function groupBy<Item>(items: Item[], getKey: (item: Item) => string): Item[][] 
 	return [...groups.values()];
 }
 
-/** Puts all entries of one path together. A folder is the same with and without a / at the end. */
+/** A folder is the same with and without a / at the end. */
+function getPathKey({ path }: { path: string }): string {
+	return path.replace(/[\\/]$/, "");
+}
+
+/** Puts all entries of one path together. */
 export function joinFiles(stepFiles: StepFile[]): JoinedFile[] {
-	return groupBy(stepFiles, ({ file }) => file.path.replace(/[\\/]$/, "")).map((entries) => ({
+	return groupBy(stepFiles, ({ file }) => getPathKey(file)).map((entries) => ({
 		path: entries[0].file.path,
 		isTemporary: entries.every(({ file }) => file.temporary),
 		changes: groupBy(entries, ({ file: { action, temporary, what, why, when, backup } }) =>
@@ -161,31 +202,93 @@ export function joinFiles(stepFiles: StepFile[]): JoinedFile[] {
 	}));
 }
 
+/** The tags of a file. Created and Changed are never both there: a file that the run always makes is only created. */
+export function getFileTags({ changes }: JoinedFile): FileTag[] {
+	const files = changes.map(([{ file }]) => file);
+	const actions = new Set<FileTag>(files.map(({ action }) => action));
+	if (actions.has("create") && actions.has("modify")) {
+		// The when of an entry that creates a file says that the file can be there already.
+		const isAlwaysCreated = files.some(({ action, when }) => action === "create" && !when);
+		actions.delete("modify");
+		if (!isAlwaysCreated) {
+			actions.delete("create");
+			actions.add("createOrModify");
+		}
+	}
+	const tagOrder: FileTag[] = ["create", "createOrModify", "modify", "delete", "move", "permissions"];
+	return tagOrder.filter((fileTag) => actions.has(fileTag));
+}
+
+/**
+ * The tags of a file inside one step. Created, Changed or Created or changed is the same as in the list of all files of the run.
+ * The other tags are only there in the step that does it, so a step that makes a file does not say Deleted.
+ */
+export function getStepFileTags(stepFile: JoinedFile, runFiles: JoinedFile[]): FileTag[] {
+	const isWritten = (fileTag: FileTag) => ["create", "createOrModify", "modify"].includes(fileTag);
+	const stepTags = getFileTags(stepFile);
+	const runFile = runFiles.find((file) => getPathKey(file) === getPathKey(stepFile));
+	if (!runFile || !stepTags.some(isWritten)) return stepTags;
+	return [...getFileTags(runFile).filter(isWritten), ...stepTags.filter((fileTag) => !isWritten(fileTag))];
+}
+
+/** Whether the tags of a file say that this was done to it. */
+export function hasAction(joinedFile: JoinedFile, action: XrayFile["action"]): boolean {
+	const tags = getFileTags(joinedFile);
+	return tags.includes(action) || ((action === "create" || action === "modify") && tags.includes("createOrModify"));
+}
+
+/** What a step deletes: files, or other things such as packages. */
+export function getDeletes(step: XrayStep, choice: XrayChoice): Deletes {
+	const deletedFiles = getShownParts(step, step.files, choice).filter(({ action }) => action === "delete");
+	const removesOther = getShownParts(step, step.effects, choice).some(({ action }) =>
+		/\b(removes|deletes)\b/i.test(action),
+	);
+	if (removesOther || deletedFiles.some(({ temporary }) => !temporary)) return "lasting";
+	return deletedFiles.length > 0 ? "temporary" : "nothing";
+}
+
+/** Such as 1 file, or 2 files. */
+export function countWords(count: number, name: string): string {
+	return `${count} ${name}${count === 1 ? "" : "s"}`;
+}
+
 function isSameList(first: string[] = [], second: string[] = []): boolean {
 	return first.length === second.length && first.every((value) => second.includes(value));
 }
 
-/** The files, effects or commands of a step for the chosen system, without systems and options that the step itself has. */
+/** The files, effects or commands of a step for what is chosen, without systems and options that the step itself has. */
 export function getShownParts<Part extends XrayConditions>(
 	step: XrayStep,
 	parts: Part[] = [],
-	system: XraySystem | null,
-): Part[] {
+	{ system, picks }: XrayChoice,
+): ShownPart<Part>[] {
 	return parts
 		.filter((part) => isForSystem(part, system))
-		.map((part) => ({
+		.map((part) => ({ part, state: picks ? getOutcome(part, picks).state : "happens" }))
+		.filter(({ state }) => state !== "skipped")
+		.map(({ part, state }) => ({
 			...part,
+			isAsked: state === "asked",
 			systems: isSameList(part.systems, step.systems) ? undefined : part.systems,
 			flags: isSameList(part.flags, step.flags) ? undefined : part.flags,
+			onlyWith: isSameList(part.onlyWith, step.onlyWith) ? undefined : part.onlyWith,
+			notWith: isSameList(part.notWith, step.notWith) ? undefined : part.notWith,
 		}));
 }
 
-/** Opens the step when it is folded away, and goes there. */
+/** How many files, other changes and commands of a step are for the chosen system, but not for the command. */
+export function countSkippedParts(step: XrayStep, choice: XrayChoice): number {
+	const parts: XrayConditions[] = [...(step.files ?? []), ...(step.effects ?? []), ...(step.manual ?? [])];
+	const everything = { ...choice, picks: null };
+	return getShownParts(step, parts, everything).length - getShownParts(step, parts, choice).length;
+}
+
+/** Opens a step, and the row that it is in when it has one, and goes there. */
 export function showStep(stepId: string): void {
-	const element = document.getElementById(stepId);
-	if (!element) return;
-	const fold = element.closest("details");
-	if (fold) fold.open = true;
-	element.scrollIntoView({ behavior: "instant" });
-	element.focus({ preventScroll: true });
+	const stepRow = document.getElementById(stepId);
+	if (!stepRow) return;
+	for (let row: Element | null | undefined = stepRow; row; row = row.parentElement?.closest("details"))
+		row.setAttribute("open", "");
+	stepRow.scrollIntoView({ behavior: "instant" });
+	stepRow.querySelector("summary")?.focus({ preventScroll: true });
 }

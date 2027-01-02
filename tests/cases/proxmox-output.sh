@@ -497,7 +497,7 @@ all_options="--defaults --user me --dns 1.1.1.1
     --ssh-max-login-tries 5 --ssh-allow-x11-forwarding
     --firewall-allow-ports 80,51820/udp --firewall-interface eth0 --firewall-forward-tailscale
     --fail2ban-never-ban 10.0.0.0/8 --fail2ban-never-ban fd00::1 --fail2ban-ban-after-failed-logins 5 --fail2ban-ban-duration 7d
-    --tailscale --tailscale-routes 192.0.2.0/24 --tailscale-exit-node --tailscale-accept-routes
+    --fail2ban-never-ban-tailscale --tailscale --tailscale-routes 192.0.2.0/24 --tailscale-exit-node --tailscale-accept-routes
     --auto-updates-reboot-at 04:30 --docker --docker-without-sudo --pnpm --pm2 --node-version lts/* --cloudflared --zsh
     --vscode-tunnel --git-name A --git-email a@b.c --git-use-github-ssh"
 set -f
@@ -514,12 +514,12 @@ check everything "tailscale gets its options" called_like "tailscale.sh --defaul
 check everything "firewall gets its options" called_like \
     "firewall.sh --defaults --firewall-allow-ports 80,51820/udp --firewall-interface eth0 --firewall-forward-tailscale$"
 check everything "fail2ban gets its options" called_like "fail2ban.sh --defaults --fail2ban-ban-after-failed-logins 5 \
---fail2ban-ban-duration 7d --fail2ban-never-ban 10.0.0.0/8 --fail2ban-never-ban fd00::1$"
+--fail2ban-ban-duration 7d --fail2ban-never-ban 10.0.0.0/8 --fail2ban-never-ban fd00::1 --fail2ban-never-ban-tailscale$"
 check everything "auto-updates gets its options" called_like "auto-updates.sh --defaults --auto-updates-reboot-at 04:30$"
 check everything "docker gets its options" called_like "docker.sh --defaults --user me$"
 check everything "node gets its options" called_like "node.sh --defaults --node-version lts/[*] --pnpm --pm2$"
 check everything "git gets its options" called_like "git.sh --defaults --git-name A --git-email a@b.c --git-use-github-ssh$"
-for setting in 'DNS server:1.1.1.1' 'Extra ports:80, 51820/udp' 'Never banned:10.0.0.0/8, fd00::1' 'Login tries:5' \
+for setting in 'DNS server:1.1.1.1' 'Extra ports:80, 51820/udp' 'Never banned:10.0.0.0/8, fd00::1, Tailscale devices' 'Login tries:5' \
     'Update restart:at 04:30, only when an update needs it' 'X11 forwarding:yes' 'SSH allowed on:eth0' \
     'Main network:open to Tailscale devices' 'Ban after:5 failed logins' 'Ban time:7d' 'Shared networks:192.0.2.0/24' \
     'Docker no sudo:me' 'Node.js version:lts/*' 'GitHub over SSH:yes'; do
@@ -532,7 +532,7 @@ done
 note_options everything > "$runs/everything/note-options"
 for option in --dns --firewall-allow-ports --firewall-interface --firewall-forward-tailscale --fail2ban-never-ban \
     --fail2ban-ban-after-failed-logins --fail2ban-ban-duration --ssh-max-login-tries --ssh-allow-x11-forwarding --tailscale-routes \
-    --auto-updates-reboot-at --docker-without-sudo --node-version --vscode-tunnel --git-use-github-ssh; do
+    --fail2ban-never-ban-tailscale --auto-updates-reboot-at --docker-without-sudo --node-version --vscode-tunnel --git-use-github-ssh; do
     check everything "the command in the note has $option" grep -qxF -e "<$option>" "$runs/everything/note-options"
 done
 
@@ -694,12 +694,13 @@ check_refused time-and-none "cannot be used together" --auto-updates-reboot-at 0
 run_function without-script proxmox-container.sh '
     picks_offered= skip= git=0 tailscale=0 docker=0 node=0 cloudflared=0 vscode_tunnel=0 zsh= docker_no_sudo= github_ssh=
     node_version= ssh_port= allow_root= allow_password= max_tries= block_forwarding= allow_x11= open_ports= interfaces= forward=
-    never_ban= ban_after= ban_time= routes= exit_node= accept_routes= reboot_at= reboot_after= no_reboot=
+    never_ban= never_ban_tailscale= ban_after= ban_time= routes= exit_node= accept_routes= reboot_at= reboot_after= no_reboot=
     (node_version=24; check_picks "")
     (github_ssh=1; check_picks "")
     (routes=192.0.2.0/24; check_picks "")
     (open_ports=80 skip=firewall; check_picks "")
     (never_ban=1.2.3.4 skip=fail2ban; check_picks "")
+    (never_ban_tailscale=1; check_picks "")
     (reboot_at=04:30 skip=auto-updates; check_picks "")
     (allow_password=1 skip=harden-ssh; check_picks "")
     (ssh_port=2222 skip=harden-ssh; check_picks "")'
@@ -708,6 +709,8 @@ check without-script "GitHub over SSH without Git" shows "^--git-use-github-ssh 
 check without-script "routes without Tailscale" shows "^--tailscale-routes needs Tailscale\. The option is --tailscale\.$"
 check without-script "ports without the firewall" shows "^--firewall-allow-ports needs the firewall step\.$"
 check without-script "addresses without Fail2Ban" shows "^--fail2ban-never-ban needs the fail2ban step\.$"
+check without-script "Tailscale devices without Tailscale" \
+    shows "^--fail2ban-never-ban-tailscale needs Tailscale\. The option is --tailscale\.$"
 check without-script "a time without automatic updates" shows "^--auto-updates-reboot-at needs the auto-updates step\.$"
 check without-script "password logins without harden-ssh" shows "^--ssh-allow-password-login needs the harden-ssh step\.$"
 check without-script "an SSH port without harden-ssh" shows "^--ssh-port needs the harden-ssh step\.$"

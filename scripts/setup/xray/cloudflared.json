@@ -8,6 +8,7 @@
 		{
 			"id": "set-up",
 			"title": "Set up",
+			"notWith": ["--uninstall"],
 			"steps": [
 				{
 					"title": "Check the machine",
@@ -121,25 +122,17 @@
 		{
 			"id": "uninstall",
 			"title": "Uninstall",
-			"flags": ["--uninstall"],
+			"onlyWith": ["--uninstall"],
 			"steps": [
 				{
 					"title": "Ask if the data stays",
 					"what": "Asks if the sign-in and the tunnel settings must stay. Yes is the default, also when the script cannot ask.",
-					"when": "Only when one of the folders with them is there, and not with --delete-data.",
-					"flags": ["--delete-data", "--defaults"],
-					"files": [
-						{
-							"path": "/tmp/<randomName>/line",
-							"action": "create",
-							"temporary": true,
-							"what": "A pipe for the keys that you press.",
-							"when": "Only when it asks."
-						}
-					]
+					"when": "Only when one of the folders with them is there.",
+					"notWith": ["--delete-data", "--defaults"]
 				},
 				{
 					"title": "Remove the tunnel service",
+					"canLockOut": true,
 					"what": "Stops the tunnels of this machine and removes their service. If you are connected through a tunnel, your connection ends. A tunnel with a token needs that token again later.",
 					"when": "Only when you made the service yourself with cloudflared service install. The set up never makes one.",
 					"files": [
@@ -207,8 +200,8 @@
 				{
 					"title": "Delete the sign-in and the tunnel settings",
 					"what": "Deletes them for good. A folder that is a link or has something mounted in it stays.",
-					"when": "Only with --delete-data, or when you said that they must not stay.",
-					"flags": ["--delete-data"],
+					"onlyWith": ["--delete-data"],
+					"otherwise": "asked",
 					"files": [
 						{ "path": "/etc/cloudflared", "action": "delete", "what": "The settings of the tunnel service." },
 						{ "path": "/root/.cloudflared", "action": "delete", "what": "The sign-in and the tunnels of root." },

@@ -1205,8 +1205,10 @@ reset_system
 test_case "fail2ban default"
 run_script default fail2ban.sh
 check default "exit code 0" has_exit_code 0
-check default "all 8 settings are in the file" has_settings "$fail2ban_settings" 'enabled = true' 'port = 22' 'backend = systemd' \
-    'ignoreip = 127.0.0.1/8 ::1 100.64.0.0/10' 'bantime = 1h' 'findtime = 10m' 'maxretry = 3' 'banaction = nftables-multiport'
+check default "all 7 settings are in the file" has_settings "$fail2ban_settings" 'enabled = true' 'port = 22' 'backend = systemd' \
+    'bantime = 1h' 'findtime = 10m' 'maxretry = 3' 'banaction = nftables-multiport'
+check default "no address is on the list to never ban, as nobody chose one" not file_has "$fail2ban_settings" "ignoreip"
+check default "the result says so" shows "SUCCESS.*Never banned: <none>$"
 check default "the file has our header" has_header "$fail2ban_settings" "Fail2Ban settings for SSH"
 check default "Fail2Ban starts at boot" called "systemctl enable --quiet fail2ban"
 check default "Fail2Ban starts now" called "systemctl restart fail2ban"
@@ -1215,10 +1217,24 @@ test_case "fail2ban with options"
 run_script with-options fail2ban.sh --fail2ban-never-ban 192.168.1.0/24 --fail2ban-never-ban fd00::/8 \
     --fail2ban-ban-after-failed-logins 5 --fail2ban-ban-duration 7d
 check with-options "exit code 0" has_exit_code 0
-check with-options "both ranges come after the Tailscale range" \
-    file_has "$fail2ban_settings" "100.64.0.0/10 192.168.1.0/24 fd00::/8$"
+check with-options "only the two given ranges are never banned" \
+    has_settings "$fail2ban_settings" 'ignoreip = 192.168.1.0/24 fd00::/8'
 check with-options "a ban of 7 days after 5 failed logins, still counted within 10 minutes" \
     has_settings "$fail2ban_settings" 'bantime = 7d' 'findtime = 10m' 'maxretry = 5'
+
+test_case "fail2ban and the Tailscale option"
+run_script tailscale-on fail2ban.sh --fail2ban-never-ban-tailscale
+check tailscale-on "both Tailscale ranges come on top of the addresses of before" \
+    has_settings "$fail2ban_settings" 'ignoreip = 100.64.0.0/10 fd7a:115c:a1e0::/48 192.168.1.0/24 fd00::/8'
+run_script tailscale-kept fail2ban.sh --defaults
+check tailscale-kept "a rerun keeps the choice" \
+    has_settings "$fail2ban_settings" 'ignoreip = 100.64.0.0/10 fd7a:115c:a1e0::/48 192.168.1.0/24 fd00::/8'
+run_script tailscale-off fail2ban.sh --defaults --no-fail2ban-never-ban-tailscale
+check tailscale-off "the option with no takes them off, and the others stay" \
+    has_settings "$fail2ban_settings" 'ignoreip = 192.168.1.0/24 fd00::/8'
+run_script tailscale-clash fail2ban.sh --fail2ban-never-ban-tailscale --no-fail2ban-never-ban-tailscale
+check tailscale-clash "exit code 1" has_exit_code 1
+check tailscale-clash "both together are an error" shows "ERROR.*cannot be used together"
 
 # One full run for each option shows that a bad value stops the script. The other values only need the function for them.
 test_case "fail2ban bad values"
@@ -1255,6 +1271,23 @@ run_script rejected fail2ban.sh
 check rejected "exit code 1" has_exit_code 1
 check rejected "the settings file is gone after Fail2Ban rejects it" not test -f "$fail2ban_settings"
 
+test_case "fail2ban failed restart undone"
+fake fail2ban-client ''
+mkdir -p "${fail2ban_settings%/*}"
+printf '[sshd]\nmaxretry = 4\n' > "$fail2ban_settings"
+# Fail2Ban does not start with 9 failed logins.
+fake systemctl '
+    echo "systemctl $*" >> "$TEST_FOLDER/calls"
+    [ "$*" != "restart fail2ban" ] || ! grep -q "maxretry = 9" "$TEST_FOLDER/root/etc/fail2ban/jail.d/zz-sshd.local"'
+run_script not-started fail2ban.sh --defaults --fail2ban-ban-after-failed-logins 9
+check not-started "exit code 1" has_exit_code 1
+check not-started "the old file is back" equals $'[sshd]\nmaxretry = 4' "$(cat "$fail2ban_settings")"
+check not-started "Fail2Ban starts again with it" equals 2 "$(grep -c "restart fail2ban" "$runs/not-started/calls")"
+check not-started "an error says so" shows "ERROR.*The old settings are back, and Fail2Ban runs with them"
+fake systemctl '[ "$*" != "restart fail2ban" ]'
+run_script never-started fail2ban.sh --defaults
+check never-started "an error says when it does not start with the old ones either" shows "ERROR.*not start with them either"
+
 #@ fail2ban
 reset_system
 
@@ -1272,7 +1305,7 @@ answer_script typed fail2ban.sh '192.0.2.7 192.0.2.7|0|5|2h'
 check typed "exit code 0" has_exit_code 0
 check typed "an error for 0 failed logins" shows "ERROR.*Not a number of failed logins: '0'\."
 check typed "the address that was typed twice is on the ignore line once" \
-    has_settings "$fail2ban_settings" 'ignoreip = 127.0.0.1/8 ::1 100.64.0.0/10 192.0.2.7'
+    has_settings "$fail2ban_settings" 'ignoreip = 192.0.2.7'
 check typed "the other two answers are in the settings" has_settings "$fail2ban_settings" 'maxretry = 5' 'bantime = 2h'
 
 test_case "ask: fail2ban, a rerun"
@@ -1287,14 +1320,14 @@ test_case "ask: fail2ban, going back changes an answer"
 answer_script back fail2ban.sh '192.0.2.8|4|$|6|3h'
 check back "exit code 0" has_exit_code 0
 check back "the first answer stays and the new ones count" \
-    has_settings "$fail2ban_settings" 'ignoreip = 127.0.0.1/8 ::1 100.64.0.0/10 192.0.2.8' 'maxretry = 6' 'bantime = 3h'
+    has_settings "$fail2ban_settings" 'ignoreip = 192.0.2.8' 'maxretry = 6' 'bantime = 3h'
 
 if [ "$is_bsd" = 0 ]; then
     test_case "ask: fail2ban, started in the background by sudo"
     LIKE_SUDO=1 answer_script background fail2ban.sh '192.0.2.9|$|192.0.2.10|7|4h'
     check background "exit code 0" has_exit_code 0
     check background "the answers are in the settings" \
-        has_settings "$fail2ban_settings" 'ignoreip = 127.0.0.1/8 ::1 100.64.0.0/10 192.0.2.10' 'maxretry = 7' 'bantime = 4h'
+        has_settings "$fail2ban_settings" 'ignoreip = 192.0.2.10' 'maxretry = 7' 'bantime = 4h'
     check background "the terminal is as it was" shows "^TTY SAME$"
 fi
 

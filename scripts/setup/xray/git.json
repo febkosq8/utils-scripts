@@ -13,7 +13,11 @@
 					"title": "Look for your GitHub account",
 					"what": "Looks for a GitHub name to suggest. It first looks in your Git settings. Without one there, it asks GitHub for each private SSH key in your ~/.ssh whose key it is, by signing in with it once. A key with a passphrase is left out. The keys stay on this machine.",
 					"why": "You then do not have to type your name and email.",
-					"when": "Only when it asks questions, and Git has no name or no email yet.",
+					"when": "Only when a name or an email is still missing, in the settings of Git and in the options.",
+					"notWith": [
+						"--github-user",
+						"--defaults"
+					],
 					"files": [
 						{
 							"path": "/tmp/<randomName>/new/key",
@@ -47,10 +51,11 @@
 				{
 					"title": "Read the GitHub profile",
 					"what": "Reads the public name and email of the account. When the account shows no email, it uses the private address that GitHub gives each account.",
-					"when": "With --github-user, unless you give both the name and the email. Or when you say yes to the question about your profile.",
-					"flags": [
+					"when": "Not when you give both --git-name and --git-email. It asks only when a name or an email is still missing, in the settings of Git and in the options.",
+					"onlyWith": [
 						"--github-user"
 					],
+					"otherwise": "asked",
 					"files": [
 						{
 							"path": "/tmp/<randomName>/answer",
@@ -81,7 +86,7 @@
 						"--git-gpg-signing-key",
 						"--git-delete-gpg-key"
 					],
-					"when": "When GnuPG is installed, and the run asks for a key or an option names one.",
+					"when": "Only when GnuPG is installed. Not when --git-add-private-gpg-key gives the key that signs and no option names a key to delete.",
 					"files": [
 						{
 							"path": "~/.gnupg/",
@@ -107,10 +112,14 @@
 				{
 					"title": "Install GnuPG",
 					"what": "Installs the program that reads and uses GPG keys. It uses sudo for that, which can ask for your password.",
-					"when": "Only when it is missing, and you give a file with a GPG key. That happens during the questions, as the next ones need what is in the key.",
-					"flags": [
+					"when": "Only when it is missing. It happens early, as the script needs what is in the key.",
+					"onlyWith": [
 						"--git-add-private-gpg-key"
 					],
+					"notWith": [
+						"--git-gpg-signing-key"
+					],
+					"otherwise": "asked",
 					"files": [
 						{
 							"path": "/var/lib/apt/lists/",
@@ -152,10 +161,13 @@
 				{
 					"title": "Check the GPG key in the file",
 					"what": "Looks if the file has exactly one private key, and if that key can sign. It also reads the name, the emails, the end date and if the key has a password. A key that cannot sign stops the run or is asked again. Your own keyring does not change yet.",
-					"when": "Only when you give a file with a GPG key.",
-					"flags": [
+					"onlyWith": [
 						"--git-add-private-gpg-key"
 					],
+					"notWith": [
+						"--git-gpg-signing-key"
+					],
+					"otherwise": "asked",
 					"files": [
 						{
 							"path": "/tmp/<randomName>/",
@@ -226,6 +238,7 @@
 					"title": "Set your name and email",
 					"what": "Saves the name and email that go on your commits. It also makes git pull merge instead of rebase, unless you set pull.rebase yourself.",
 					"why": "Git does not commit without a name and an email.",
+					"when": "On each run. Without questions, such as with --defaults, the script stops before this when it has no name or no email from an option, GitHub, a GPG key or your Git settings.",
 					"flags": [
 						"--git-name",
 						"--git-email",
@@ -255,10 +268,13 @@
 				{
 					"title": "Import the GPG key",
 					"what": "Puts the private key from your file into your keyring. A password on the key stays. The file itself stays where it is, so delete it yourself when you are done.",
-					"when": "Only when you give a file with a GPG key.",
-					"flags": [
+					"onlyWith": [
 						"--git-add-private-gpg-key"
 					],
+					"notWith": [
+						"--git-gpg-signing-key"
+					],
+					"otherwise": "asked",
 					"files": [
 						{
 							"path": "~/.gnupg/pubring.kbx",
@@ -296,11 +312,13 @@
 					"title": "Sign your commits",
 					"what": "Makes Git sign every commit with the chosen key. A program for signing that you set yourself stays.",
 					"why": "GitHub shows a signed commit as Verified when it knows the key, and the email of the commit is in it.",
-					"when": "Only when a key is chosen. A key that Git signs with now stays when you leave the options out.",
-					"flags": [
+					"when": "With --defaults and no key in the options, only when Git signs already and its settings name no key. Else the settings for signing stay as they are then.",
+					"onlyWith": [
 						"--git-gpg-signing-key",
 						"--git-add-private-gpg-key"
 					],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"files": [
 						{
 							"path": "~/.gitconfig",
@@ -326,7 +344,15 @@
 				{
 					"title": "Stop signing",
 					"what": "Makes Git stop signing your commits. Old commits stay signed.",
-					"when": "Only when Git signs now, and you choose no key in the list. Also when this run deletes the key that Git signs with, and you choose no other one.",
+					"when": "Only when Git signs now, and you choose no key in the list. With --git-delete-gpg-key, also without a question when that is the key that Git signs with.",
+					"onlyWith": [
+						"--git-delete-gpg-key"
+					],
+					"notWith": [
+						"--git-gpg-signing-key",
+						"--git-add-private-gpg-key"
+					],
+					"otherwise": "asked",
 					"files": [
 						{
 							"path": "~/.gitconfig",
@@ -344,10 +370,11 @@
 				{
 					"title": "Delete GPG keys",
 					"what": "Deletes the chosen keys from your keyring, the public and the private part. Without a copy, such a key is gone for good.",
-					"when": "With --git-delete-gpg-key, or when you choose no key that signs and then say yes for a key.",
-					"flags": [
+					"when": "Without the option, it asks only when you choose no key that signs. Not when --git-gpg-signing-key or --git-add-private-gpg-key gives that key.",
+					"onlyWith": [
 						"--git-delete-gpg-key"
 					],
+					"otherwise": "asked",
 					"files": [
 						{
 							"path": "~/.gnupg/private-keys-v1.d/<keygrip>.key",
@@ -382,10 +409,12 @@
 				{
 					"title": "Use SSH for GitHub addresses",
 					"what": "Git then uses your SSH key for every GitHub address, also one that starts with https://. Without an SSH key that GitHub knows, no GitHub address works anymore, not even a public one.",
-					"when": "With --git-use-github-ssh, or when you say yes. If it is on already, it stays on unless you say no.",
-					"flags": [
+					"when": "If it is on already, it stays on unless you say no. With --defaults and without the option, only then: a line of the two that is missing is added. If it is off, it stays off.",
+					"onlyWith": [
 						"--git-use-github-ssh"
 					],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"files": [
 						{
 							"path": "~/.gitconfig",
@@ -405,6 +434,10 @@
 					"title": "Stop using SSH for GitHub addresses",
 					"what": "Git then uses each GitHub address as it is written.",
 					"when": "Only when it is on, and you say no to keeping it.",
+					"notWith": [
+						"--git-use-github-ssh"
+					],
+					"otherwise": "asked",
 					"files": [
 						{
 							"path": "~/.gitconfig",

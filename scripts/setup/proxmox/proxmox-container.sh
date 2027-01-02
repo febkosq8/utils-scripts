@@ -6,7 +6,7 @@
 # shellcheck disable=SC2034,SC2154 # The shared files read or set these.
 set -eu
 
-version='1.27.0'
+version='1.28.0'
 title='Proxmox container setup'
 repo='https://github.com/febkosq8/utils-scripts'
 desc='Runs on the Proxmox host, as root. Makes a new Linux container there and sets it up, or updates an existing one.'
@@ -23,7 +23,7 @@ usage='proxmox-container.sh --user <userName> [--id <containerId>] [--hostname <
   [--ssh-block-forwarding|--ssh-allow-x11-forwarding] [--skip <stepName>]
   [--firewall-allow-ports <port>,<port>] [--firewall-interface <interfaceName>] [--firewall-forward-tailscale]
   [--fail2ban-ban-after-failed-logins <failedLoginCount>] [--fail2ban-ban-duration <banDuration>] [--fail2ban-never-ban <addressOrRange>]
-  [--no-fail2ban-never-ban-host]
+  [--no-fail2ban-never-ban-host] [--fail2ban-never-ban-tailscale]
   [--auto-updates-reboot-at <hour>:<minute>|--auto-updates-reboot-after <minuteCount>|--auto-updates-no-reboot]
   [--tailscale] [--tailscale-routes <networkRange>,<networkRange>] [--tailscale-exit-node] [--tailscale-accept-routes]
   [--docker] [--docker-without-sudo|--no-docker-without-sudo] [--node] [--node-version <nodeVersion>] [--pnpm|--no-pnpm] [--pm2]
@@ -407,6 +407,8 @@ check_picks() {
         needs_script "$tailscale" "$need" --tailscale-accept-routes "$accept_routes"
         runs=$(count_kept fail2ban) need='the fail2ban step'
         needs_script "$runs" "$need" --fail2ban-never-ban "$never_ban"
+        needs_script "$runs" "$need" --fail2ban-never-ban-tailscale "$never_ban_tailscale"
+        needs_script "$tailscale" 'Tailscale. The option is --tailscale' --fail2ban-never-ban-tailscale "$never_ban_tailscale"
         needs_script "$runs" "$need" --fail2ban-ban-after-failed-logins "$ban_after"
         needs_script "$runs" "$need" --fail2ban-ban-duration "$ban_time"
         needs_script "$(count_kept shell-profile)" 'the shell-profile step' --zsh "${zsh#0}"
@@ -695,6 +697,8 @@ settings_of() {
             elif [ -n "$never_ban_host" ]; then
                 switch 'Never ban this host' '' '' on 'Proxmox can always log in' Host "$(note_list "$never_ban_host")"
             fi
+            [ "$tailscale" -eq 0 ] ||
+                switch 'Never ban Tailscale' --fail2ban-never-ban-tailscale "${never_ban_tailscale:+yes}" off 'No lockout for your other devices' Tailscale
             setting 'Never ban others' --fail2ban-never-ban "${never_ban# }" "$none_text" 'Add your PC, in case of typos' Others ;;
         tailscale)
             [ "$tailscale" -eq 1 ] || return 0
@@ -785,6 +789,7 @@ settings_set() {
             fail2ban:Failed:1) save_as='failed-logins'; ask "Failed logins before a ban" 3 check_failed_logins; ban_after=$answer ;;
             fail2ban:Ban:1) save_as='ban-time'; ask "Ban time, such as 30m, 1h or 7d" 1h check_duration; ban_time=$answer ;;
             fail2ban:Host:) never_ban_host='' never_ban_host_on=0 ;;
+            fail2ban:Tailscale:*) never_ban_tailscale=$on ;;
             fail2ban:Others:1)
                 also=
                 [ -z "$never_ban_host" ] || also='. They come on top of this Proxmox host'
@@ -1978,6 +1983,7 @@ EOF
     for value in $interfaces; do set -- "$@" --firewall-interface "$value"; done
     set -- "$@" ${forward:+--firewall-forward-tailscale} ${ban_after:+--fail2ban-ban-after-failed-logins "$ban_after"} ${ban_time:+--fail2ban-ban-duration "$ban_time"}
     for value in $never_ban; do set -- "$@" --fail2ban-never-ban "$value"; done
+    set -- "$@" ${never_ban_tailscale:+--fail2ban-never-ban-tailscale}
     # Another run looks up the address of its own host.
     [ "$never_ban_host_on" -eq 1 ] || skipped fail2ban || set -- "$@" --no-fail2ban-never-ban-host
     set -- "$@" ${reboot_at:+--auto-updates-reboot-at "$reboot_at"} ${reboot_after:+--auto-updates-reboot-after "$reboot_after"} ${no_reboot:+--auto-updates-no-reboot}
@@ -2081,8 +2087,8 @@ given_rows() {
     [ -z "$forward" ] || "$1" 'Main network' 'open to Tailscale devices'
     [ -z "$ban_after" ] || "$1" 'Ban after' "$ban_after failed logins"
     [ -z "$ban_time" ] || "$1" 'Ban time' "$ban_time"
-    [ -z "$never_ban_host$never_ban" ] ||
-        "$1" 'Never banned' "${never_ban_host:+$(note_list "$never_ban_host") (this Proxmox host)}${never_ban_host:+${never_ban:+, }}${never_ban:+$(note_list "$never_ban")}"
+    never_banned="${never_ban_host:+, $(note_list "$never_ban_host") (this Proxmox host)}${never_ban:+, $(note_list "$never_ban")}${never_ban_tailscale:+, Tailscale devices}"
+    [ -z "$never_banned" ] || "$1" 'Never banned' "${never_banned#, }"
     [ -z "$routes" ] || "$1" 'Shared networks' "$(note_list "$(printf '%s\n' "$routes" | tr , ' ')")"
     [ -z "$exit_node" ] || "$1" 'Exit node' yes
     [ -z "$accept_routes" ] || "$1" 'Accept routes' yes
@@ -2506,7 +2512,7 @@ main() {
     dns='' docker_no_sudo='' node_version='' github_ssh='' gpg_file='' gpg_id='' gpg_name='' gpg_dir='' gpg_stop='' gpg_copied='' user_default=''
     git_flag='' node_flag=''
     max_tries='' block_forwarding='' allow_x11='' open_ports='' interfaces='' forward='' ban_after='' ban_time='' never_ban=''
-    routes='' exit_node='' accept_routes='' reboot_at='' reboot_after='' no_reboot='' never_ban_host='' never_ban_host_on=1 turned_off=''
+    routes='' exit_node='' accept_routes='' reboot_at='' reboot_after='' no_reboot='' never_ban_host='' never_ban_host_on=1 never_ban_tailscale='' turned_off=''
     # The given options that make no sense for a container that is already there.
     new_only='' setup_again=0 again=0
     while [ $# -gt 0 ]; do
@@ -2585,6 +2591,7 @@ main() {
             --zsh) zsh=1; shift ;;
             --no-passwordless-sudo|--no-docker-without-sudo|--no-pnpm|--no-zsh|--no-git|--no-git-use-github-ssh) turned_off="$turned_off $1"; shift ;;
             --no-fail2ban-never-ban-host) never_ban_host_on=0; shift ;;
+            --fail2ban-never-ban-tailscale) never_ban_tailscale=1; shift ;;
             --setup-again) setup_again=1; shift ;;
             --no-system-update) no_system_update=1; shift ;;
             --defaults) defaults=1; shift ;;
@@ -2786,7 +2793,7 @@ main() {
     back_run ask_questions 'id again system hostname template_storage storage disk cores memory swap bridge vlan mac_address ip gateway privileged onboot
         github_user profile_name profile_email github_email user_default user skip git tailscale docker node cloudflared vscode_tunnel
         key_file file_keys github github_keys github_notes url url_keys url_notes add_febkosq8_ssh_keys febkosq8_notes key_off private_keys gpg_file gpg_id gpg_name passwordless timezone
-        never_ban_host never_ban_host_on never_ban ssh_port allow_root allow_password max_tries block_forwarding allow_x11
+        never_ban_host never_ban_host_on never_ban_tailscale never_ban ssh_port allow_root allow_password max_tries block_forwarding allow_x11
         open_ports interfaces forward ban_after ban_time routes exit_node accept_routes docker_no_sudo node_version pnpm pm2
         git_name git_email github_ssh zsh no_reboot reboot_after reboot_at'
     if [ "$again" -eq 1 ]; then set_up_again; else create_container; fi
@@ -3428,7 +3435,7 @@ create_container() {
     if ! skipped fail2ban; then
         set -- --defaults ${ban_after:+--fail2ban-ban-after-failed-logins "$ban_after"} ${ban_time:+--fail2ban-ban-duration "$ban_time"}
         for value in $never_ban_host $never_ban; do set -- "$@" --fail2ban-never-ban "$value"; done
-        root_step fail2ban.sh "$@"
+        root_step fail2ban.sh "$@" ${never_ban_tailscale:+--fail2ban-never-ban-tailscale}
     fi
 
     stage_start Tools $((docker + node + cloudflared + vscode_tunnel + $(count_kept shell-profile)))

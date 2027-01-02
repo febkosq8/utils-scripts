@@ -1,27 +1,33 @@
 import CopyButton from "@builder/components/CopyButton";
-import Fold from "@builder/components/Fold";
+import FlagText from "@builder/components/FlagText";
 import Notice from "@builder/components/Notice";
 import XrayFiles from "@builder/components/XrayFiles";
-import XrayStepCard from "@builder/components/XrayStepCard";
-import XrayStepList from "@builder/components/XrayStepList";
+import XrayRow, { XrayRows } from "@builder/components/XrayRow";
+import XrayStepRow from "@builder/components/XrayStepRow";
+import XraySummary from "@builder/components/XraySummary";
 import { ConditionTags, systemNames } from "@builder/components/XrayTags";
+import { getCommandParts } from "@builder/helpers/command";
+import { canAskQuestions, getOutcome, hasDefaults, isForQuestions } from "@builder/helpers/outcome";
 import { getScriptPage } from "@builder/helpers/scripts";
 import {
 	addXrayView,
+	countWords,
+	getCommandSystem,
 	getStepFiles,
 	hasSystems,
 	isForSystem,
+	joinFiles,
+	showStep,
 	type LoadedXray,
 	type NumberedStep,
+	type XrayChoice,
 } from "@builder/helpers/xray";
 import type { Picks, Script, ScriptFolder } from "@builder/interfaces/Options";
-import type { XrayStep, XraySystem } from "@builder/interfaces/Xray";
-import { Button } from "@febkosq8/arc";
-import { use, useState } from "react";
-import { FiInfo, FiXCircle } from "react-icons/fi";
-
-// With fewer steps than this, a list of them is only in the way.
-const STEPS_FOR_LIST = 5;
+import type { XrayRun, XrayStep, XraySystem } from "@builder/interfaces/Xray";
+import { Button, Card, Tabs, TabsList, TabsPanel, TabsTab } from "@febkosq8/arc";
+import { use, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { FiAlertTriangle, FiEdit2, FiInfo, FiMaximize2, FiMinimize2, FiXCircle } from "react-icons/fi";
 
 // The group cuts off a ring around a button, so it goes inside.
 const groupButtonStyle = "focus-visible:ring-foreground! focus-visible:ring-offset-0! focus-visible:ring-inset!";
@@ -29,19 +35,83 @@ const groupButtonStyle = "focus-visible:ring-foreground! focus-visible:ring-offs
 interface XrayViewProps {
 	folder: ScriptFolder;
 	script: Script;
-	activePicks: Picks;
+	/** The options of the command on the Command tab. Empty when the script asks for everything. */
+	picks: Picks;
+	/** The part of a link after the ? that has these options. */
+	search: string;
 	loading: Promise<LoadedXray | null>;
+	/** Goes to the Command tab. */
+	onChangeCommand: () => void;
 }
 
-function numberSteps(steps: XrayStep[], idStart: string, labelStart: string): NumberedStep[] {
-	return steps.map((step, index) => ({ id: `${idStart}-${index + 1}`, label: `${labelStart} ${index + 1}`, step }));
+interface ChoiceButtonsProps<Choice> {
+	label: string;
+	choices: { value: Choice; name: string }[];
+	active: Choice;
+	onChoose: (value: Choice) => void;
 }
 
-/** What a script does in each step, which files it touches, and how to do it by hand. */
-export default function XrayView({ folder, script, activePicks, loading }: XrayViewProps) {
+/** Buttons next to each other, of which one is active. */
+function ChoiceButtons<Choice extends string | boolean | null>({
+	label,
+	choices,
+	active,
+	onChoose,
+}: ChoiceButtonsProps<Choice>) {
+	return (
+		<Button.Group aria-label={label} selectedVariant="primary">
+			{choices.map(({ value, name }) => (
+				<Button
+					key={name}
+					type="button"
+					size="sm"
+					variant="ghost"
+					className={groupButtonStyle}
+					aria-pressed={active === value}
+					onClick={() => onChoose(value)}
+				>
+					{name}
+				</Button>
+			))}
+		</Button.Group>
+	);
+}
+
+function numberSteps(steps: XrayStep[] = [], idStart: string, labelStart: string, picks: Picks | null): NumberedStep[] {
+	return steps.map((step, index) => ({
+		id: `${idStart}-${index + 1}`,
+		number: index + 1,
+		label: `${labelStart} ${index + 1}`,
+		step,
+		outcome: picks ? getOutcome(step, picks) : { state: "happens" },
+	}));
+}
+
+/** The run that the page opens with: the one that an option of the command asks for, or else the first that happens. */
+function getDefaultRun(runs: XrayRun[], picks: Picks | null): XrayRun {
+	if (!picks) return runs[0];
+	const states = runs.map((run) => getOutcome(run, picks).state);
+	const pickedRun = runs.find((run, index) => run.onlyWith && states[index] === "happens");
+	return pickedRun ?? runs.find((_run, index) => states[index] !== "skipped") ?? runs[0];
+}
+
+/** What a script does in each step, which files it touches, and how to do it by hand. It follows the command of the user. */
+export default function XrayView({
+	folder,
+	script,
+	picks: commandPicks,
+	search,
+	loading,
+	onChangeCommand,
+}: XrayViewProps) {
 	const loadedXray = use(loading);
+	const [showsEverything, setShowsEverything] = useState(false);
 	const [runId, setRunId] = useState("");
-	const [system, setSystem] = useState<XraySystem | null>(null);
+	// Undefined until the user chooses one, as the command can name the system too.
+	const [chosenSystem, setChosenSystem] = useState<XraySystem | null>();
+	const [list, setList] = useState("steps");
+	const [showsSkipped, setShowsSkipped] = useState(false);
+	const lists = useRef<HTMLDivElement>(null);
 
 	if (!loadedXray)
 		return (
@@ -51,110 +121,264 @@ export default function XrayView({ folder, script, activePicks, loading }: XrayV
 		);
 
 	const { xray, shared, isFallback } = loadedXray;
-	const run = xray.runs.find((candidate) => candidate.id === runId) ?? xray.runs[0];
-	const before = numberSteps(shared?.before ?? [], "before", "At the start");
-	const own = numberSteps(run.steps, "step", "Step");
-	const after = numberSteps(shared?.after ?? [], "after", "At the end");
+	const picks = showsEverything ? null : commandPicks;
+	const isRunSkipped = (run: XrayRun) => picks !== null && getOutcome(run, picks).state === "skipped";
+	const shownRuns = xray.runs.filter((run) => !isRunSkipped(run));
+	const skippedRuns = xray.runs.filter(isRunSkipped);
+	const run = shownRuns.find(({ id }) => id === runId) ?? getDefaultRun(xray.runs, picks);
+	const before = numberSteps(shared?.before, "before", "At the start", picks).filter(
+		({ step }) => canAskQuestions(script) || !isForQuestions(step),
+	);
+	const own = numberSteps(run.steps, "step", "Step", picks);
+	const after = numberSteps(shared?.after, "after", "At the end", picks);
 	const allSteps = [...own, ...before, ...after];
 
 	const canChooseSystem = run.systems !== undefined || hasSystems(allSteps.map(({ step }) => step));
-	const activeSystem = canChooseSystem ? system : null;
-	const isShown = ({ step }: NumberedStep) => isForSystem(run, activeSystem) && isForSystem(step, activeSystem);
-	const shownSteps = own.filter(isShown);
-	const hiddenCount = own.length - shownSteps.length;
-	const link = `${window.location.href.split("#")[0]}#${getScriptPage(folder, script)}?${addXrayView("")}`;
+	const wantedSystem = chosenSystem === undefined && picks ? getCommandSystem(xray, picks) : (chosenSystem ?? null);
+	const system = canChooseSystem ? wantedSystem : null;
+	const choice: XrayChoice = { system, picks };
+	const isForChosenSystem = ({ step }: NumberedStep) => isForSystem(run, system) && isForSystem(step, system);
+	const isSkipped = ({ outcome }: NumberedStep) => outcome.state === "skipped";
+	const isShown = (step: NumberedStep) => isForChosenSystem(step) && (showsSkipped || !isSkipped(step));
 
-	const showSteps = (steps: NumberedStep[]) => (
-		<ol className="flex list-none flex-col gap-4">
-			{steps.filter(isShown).map((numberedStep) => (
-				<li key={numberedStep.id}>
-					<XrayStepCard script={script} activePicks={activePicks} system={activeSystem} numberedStep={numberedStep} />
-				</li>
-			))}
-		</ol>
+	const stepsOfSystem = allSteps.filter(isForChosenSystem);
+	const doneSteps = stepsOfSystem.filter((step) => !isSkipped(step));
+	const skippedCount = stepsOfSystem.length - doneSteps.length;
+	const doneCount = own.filter((step) => doneSteps.includes(step)).length;
+	const otherSystemCount = own.filter((step) => !isForChosenSystem(step)).length;
+	const joinedFiles = joinFiles(getStepFiles(doneSteps, choice));
+	const everyFile = joinFiles(getStepFiles(stepsOfSystem, { system, picks: null }));
+	const link = `${window.location.href.split("#")[0]}#${getScriptPage(folder, script)}?${addXrayView(search)}`;
+
+	const commandParts = getCommandParts(script, commandPicks);
+	// A script that asks when it has no options also asks for settings that no step depends on, such as a port. It does that
+	// only in the run that it then does. Another run, such as the uninstall, asks only when one of its steps says so.
+	const asksForSettings = script.interactive && getOutcome(run, {}).state !== "skipped";
+	const hasQuestionStep = own.some(
+		(step) => doneSteps.includes(step) && (step.outcome.state === "asked" || isForQuestions(step.step)),
 	);
+	const canAsk = shownRuns.length > 0 && !hasDefaults(commandPicks) && (asksForSettings || hasQuestionStep);
+
+	/** Goes back to the start of the lists when the page is past it, as another list or closed rows can be much shorter. */
+	const goToListStart = () => {
+		if (lists.current && lists.current.getBoundingClientRect().top < 0)
+			lists.current.scrollIntoView({ behavior: "instant" });
+	};
+
+	const changeList = (newList: string) => {
+		flushSync(() => setList(newList));
+		goToListStart();
+	};
+
+	const openRows = (isOpen: boolean) => {
+		// Without :scope, the panel of the X-ray tab itself would count, and the rows of both lists would open.
+		const rows = lists.current?.querySelectorAll<HTMLDetailsElement>(
+			":scope [role=tabpanel]:not([hidden]) details[data-xray-row]",
+		);
+		for (const row of rows ?? []) row.open = isOpen;
+		goToListStart();
+	};
+
+	const goToStep = (stepId: string) => {
+		flushSync(() => setList("steps"));
+		showStep(stepId);
+	};
+
+	const showSteps = (steps: NumberedStep[]) =>
+		steps
+			.filter(isShown)
+			.map((numberedStep) => (
+				<XrayStepRow
+					key={numberedStep.id}
+					script={script}
+					choice={choice}
+					numberedStep={numberedStep}
+					runFiles={isSkipped(numberedStep) ? everyFile : joinedFiles}
+				/>
+			));
 
 	const showSharedSteps = (title: string, steps: NumberedStep[]) =>
-		steps.some(isShown) && <Fold title={`${title} (${steps.filter(isShown).length})`}>{showSteps(steps)}</Fold>;
+		steps.some(isShown) && (
+			<XrayRow title={title} note={countWords(steps.filter(isShown).length, "step")}>
+				<XrayRows>{showSteps(steps)}</XrayRows>
+			</XrayRow>
+		);
 
 	return (
-		<div className="flex min-w-0 flex-col gap-4">
+		<div className="flex min-w-0 flex-col gap-3">
 			{isFallback && (
 				<Notice variant="info" icon={FiInfo} title="The newest X-ray could not be loaded">
 					<p>GitHub gave no usable answer. You see the one from the last update of this site.</p>
 				</Notice>
 			)}
-			<div className="flex flex-wrap items-center justify-between gap-2">
-				<p className="text-muted-foreground">
-					All that {xray.scriptVersion ? `version ${xray.scriptVersion} of this script` : "this script"} does, step by
-					step.
-				</p>
-				<CopyButton text={link} label="Copy link to X-ray" variant="outline-primary" />
-			</div>
-			<div className="flex flex-wrap items-start gap-x-6 gap-y-4 empty:hidden">
-				{xray.runs.length > 1 && (
-					<Button.Group aria-label="What the script is run for" selectedVariant="primary">
-						{xray.runs.map(({ id, title }) => (
-							<Button
-								key={id}
-								type="button"
-								variant="ghost"
-								className={groupButtonStyle}
-								aria-pressed={run.id === id}
-								onClick={() => setRunId(id)}
-							>
-								{title}
+			<Card hoverable={false} role="region" aria-label="What you see" className="flex min-w-0 flex-col gap-3 p-3!">
+				<div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+					<ChoiceButtons
+						label="What to show"
+						choices={[
+							{ value: false, name: "Your command" },
+							{ value: true, name: "Everything it can do" },
+						]}
+						active={showsEverything}
+						onChoose={setShowsEverything}
+					/>
+					{/* On a phone the buttons go below the text, as there is no room next to the choice. */}
+					<div className="flex flex-wrap gap-2 max-sm:order-last sm:ml-auto">
+						{script.options.length > 0 && !showsEverything && (
+							<Button type="button" size="sm" variant="outline-primary" className="gap-2" onClick={onChangeCommand}>
+								<FiEdit2 aria-hidden="true" />
+								{commandParts.length > 0 ? "Change options" : "Pick options"}
 							</Button>
+						)}
+						<CopyButton text={link} label="Copy link" variant="ghost" />
+					</div>
+					<p className="w-full text-sm wrap-anywhere">
+						{showsEverything ? (
+							"Every step that this script has, for all options and all answers."
+						) : commandParts.length > 0 ? (
+							<>
+								This is what happens with{" "}
+								<code className="font-medium">
+									<FlagText text={commandParts.join(" ")} />
+								</code>
+								.{canAsk && " For the rest, the script asks you."}
+							</>
+						) : script.interactive ? (
+							"You picked no options, so the script asks you what to do."
+						) : (
+							"This is what happens when you run it without options."
+						)}
+					</p>
+				</div>
+				{shownRuns.length > 0 && (
+					<XraySummary stepCount={doneCount} fileCount={joinedFiles.length} steps={doneSteps} choice={choice} />
+				)}
+			</Card>
+			{picks && shownRuns.length === 0 && (
+				<Notice variant="warning" icon={FiAlertTriangle} title="These options do not go together">
+					<p>So nothing of this happens, until you take one of them out of the command:</p>
+					<ul className="list-disc space-y-1 pl-4">
+						{skippedRuns.map((skippedRun) => (
+							<li key={skippedRun.id}>
+								{skippedRun.title}. {getOutcome(skippedRun, picks).reason}
+							</li>
 						))}
-					</Button.Group>
+					</ul>
+				</Notice>
+			)}
+			<div className="flex flex-wrap items-center gap-x-4 gap-y-2 empty:hidden">
+				{shownRuns.length > 1 && (
+					<ChoiceButtons
+						label="What the script is run for"
+						choices={shownRuns.map(({ id, title }) => ({ value: id, name: title }))}
+						active={run.id}
+						onChoose={setRunId}
+					/>
 				)}
 				{canChooseSystem && (
-					<div className="flex flex-col gap-1">
-						<Button.Group aria-label="System" selectedVariant="primary">
-							{[null, ...(Object.keys(systemNames) as XraySystem[])].map((choice) => (
-								<Button
-									key={choice ?? "all"}
-									type="button"
-									variant="ghost"
-									className={groupButtonStyle}
-									aria-pressed={activeSystem === choice}
-									onClick={() => setSystem(choice)}
-								>
-									{choice ?? "All"}
-								</Button>
-							))}
-						</Button.Group>
-						<p role="status" className="text-sm text-muted-foreground">
-							{activeSystem ? `Only what happens on ${systemNames[activeSystem]}.` : "For all systems."}
-						</p>
-					</div>
+					<ChoiceButtons
+						label="System"
+						choices={[
+							{ value: null, name: "All systems" },
+							...(Object.keys(systemNames) as XraySystem[]).map((name) => ({ value: name, name })),
+						]}
+						active={system}
+						onChoose={setChosenSystem}
+					/>
 				)}
+				{system && <p className="text-sm text-muted-foreground">{systemNames[system]}</p>}
+				{/* That a run does not go with the option of another run is clear from the buttons. */}
+				<ConditionTags script={script} conditions={{ ...run, notWith: undefined }} />
+				{run.when && <p className="text-sm text-muted-foreground">{run.when}</p>}
 			</div>
-			{(run.flags || run.systems || run.when) && (
-				<div className="flex flex-wrap items-center gap-1.5 text-sm">
-					<ConditionTags script={script} activePicks={activePicks} conditions={run} flagsLabel="Needs:" />
-					{run.when && <span>{run.when}</span>}
-				</div>
-			)}
-			{shownSteps.length >= STEPS_FOR_LIST && <XrayStepList steps={shownSteps} />}
-			{/* The keys give every run a list and steps of its own, with no filter or open part left from the one before. */}
-			<XrayFiles
-				key={run.id}
-				script={script}
-				activePicks={activePicks}
-				stepFiles={getStepFiles(allSteps.filter(isShown), activeSystem)}
-			/>
-			<section key={`steps of ${run.id}`} aria-label="Steps" className="flex min-w-0 flex-col gap-4">
-				<h2 className="text-xl font-bold">Steps</h2>
-				{showSharedSteps("At the start of every setup script", before)}
-				{showSteps(own)}
-				{hiddenCount > 0 && (
-					<p className="text-sm text-muted-foreground">
-						Steps that are only for other systems and not shown: {hiddenCount}.
-					</p>
-				)}
-				{showSharedSteps("At the end of every setup script", after)}
-			</section>
+			<div ref={lists} hidden={shownRuns.length === 0} className="min-w-0 scroll-mt-16">
+				<Tabs value={list} onValueChange={changeList} className="min-w-0 gap-2!">
+					{/* It stays below the header, so the other list and the buttons are always near. */}
+					<div className="sticky top-16 z-30 flex items-center justify-between gap-2 bg-background py-2">
+						<TabsList aria-label="Lists of the X-ray">
+							<TabsTab value="steps" size="sm">
+								Steps ({doneCount})
+							</TabsTab>
+							<TabsTab value="files" size="sm">
+								Files ({joinedFiles.length})
+							</TabsTab>
+						</TabsList>
+						<div className="flex shrink-0 gap-1">
+							<Button type="button" size="sm" variant="ghost" className="gap-2" onClick={() => openRows(true)}>
+								<FiMaximize2 aria-hidden="true" />
+								<span className="max-sm:sr-only">Open all</span>
+							</Button>
+							<Button type="button" size="sm" variant="ghost" className="gap-2" onClick={() => openRows(false)}>
+								<FiMinimize2 aria-hidden="true" />
+								<span className="max-sm:sr-only">Close all</span>
+							</Button>
+						</div>
+					</div>
+					{/* Both lists stay on the page, so open rows and filters are still there after a look at the other list.
+					The keys give every run lists of its own, with nothing left from the run before. */}
+					<TabsPanel value="steps" keepMounted>
+						<div key={run.id} className="flex min-w-0 flex-col gap-3">
+							{skippedCount > 0 && (
+								<div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+									Your command skips {countWords(skippedCount, "step")}.
+									<Button
+										type="button"
+										size="xs"
+										variant="outline-primary"
+										aria-expanded={showsSkipped}
+										onClick={() => setShowsSkipped(!showsSkipped)}
+									>
+										{showsSkipped ? "Hide them" : "Show them and why"}
+									</Button>
+								</div>
+							)}
+							<XrayRows>
+								{showSharedSteps("At the start of every setup script", before)}
+								{showSteps(own)}
+								{showSharedSteps("At the end of every setup script", after)}
+							</XrayRows>
+							{otherSystemCount > 0 && (
+								<p className="text-sm text-muted-foreground">
+									Not shown, as they are only for other systems: {countWords(otherSystemCount, "step")}.
+								</p>
+							)}
+							{skippedRuns.map(({ id, title, onlyWith = [] }) => (
+								<div key={id} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+									The script can also do this: {title}.
+									<ConditionTags script={script} conditions={{ onlyWith }} />
+									<Button
+										type="button"
+										size="xs"
+										variant="outline-primary"
+										onClick={() => {
+											flushSync(() => {
+												setShowsEverything(true);
+												setRunId(id);
+											});
+											goToListStart();
+										}}
+									>
+										Show its steps
+									</Button>
+								</div>
+							))}
+						</div>
+					</TabsPanel>
+					<TabsPanel value="files" keepMounted>
+						<div key={run.id} className="flex min-w-0 flex-col gap-3">
+							{everyFile.length > joinedFiles.length && (
+								<div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+									With other options it also touches {countWords(everyFile.length - joinedFiles.length, "file")}.
+									<Button type="button" size="xs" variant="outline-primary" onClick={() => setShowsEverything(true)}>
+										Show every file
+									</Button>
+								</div>
+							)}
+							<XrayFiles script={script} joinedFiles={joinedFiles} onStep={goToStep} />
+						</div>
+					</TabsPanel>
+				</Tabs>
+			</div>
 		</div>
 	);
 }

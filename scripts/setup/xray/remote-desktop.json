@@ -8,10 +8,11 @@
 		{
 			"id": "set-up",
 			"title": "Set up",
+			"notWith": ["--uninstall"],
 			"steps": [
 				{
 					"title": "Check the machine",
-					"what": "Looks if it runs as root, if the UFW firewall is on and blocks incoming traffic, if there is a desktop that xRDP can open, and if the system has apt or dnf. If not, it stops and changes nothing. It always stops on Arch.",
+					"what": "Looks if it runs as root, if the UFW firewall is on and blocks incoming traffic, if there is a desktop that xRDP can open, and if the system has apt or dnf. If not, it stops and changes nothing. It always stops on Arch. With --defaults it also stops here when --user is missing, or when no option gives the desktop or the network and it cannot read that from this machine.",
 					"why": "xRDP listens on every network, so only the firewall keeps others out. Arch has xRDP only in a place whose packages it does not check.",
 					"manual": [
 						{
@@ -26,8 +27,9 @@
 					"title": "Ask for the user, the desktop and the network",
 					"systems": ["apt", "dnf"],
 					"what": "Asks who opens the desktop, which desktop, and from which network interface others may connect. What is set now is the default. tailscale0 is the safest network.",
-					"when": "Only on a terminal, without --defaults, and for what no option gave. Without questions it stops when one is missing and it cannot read it from this machine.",
-					"flags": ["--user", "--remote-desktop-session", "--remote-desktop-interface", "--defaults"],
+					"when": "Only on a terminal, and for what no option gave. With an option for all three it asks nothing.",
+					"notWith": ["--defaults"],
+					"flags": ["--user", "--remote-desktop-session", "--remote-desktop-interface"],
 					"files": [
 						{
 							"path": "/tmp/<randomName>/line",
@@ -222,7 +224,7 @@
 		{
 			"id": "uninstall",
 			"title": "Uninstall",
-			"flags": ["--uninstall"],
+			"onlyWith": ["--uninstall"],
 			"steps": [
 				{
 					"title": "Stop xRDP",

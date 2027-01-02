@@ -1,0 +1,28 @@
+# Fail2Ban with the service off. With -d it reads the settings files as the real one does: jail.local, and then each .local file in
+# jail.d by name. A later file wins, and a value can go on in lines with spaces in front. It shows only the addresses to never ban.
+echo "fail2ban-client $*" >> "$TEST_FOLDER/calls"
+[ "$1" = -d ] || exit 0
+settings_folder=$TEST_FOLDER/root/etc/fail2ban
+[ "${2-}" != -c ] || settings_folder=$3
+settings_files=()
+for settings_file in "$settings_folder/jail.local" "$settings_folder"/jail.d/*.local; do
+    [ ! -f "$settings_file" ] || settings_files+=("$settings_file")
+done
+awk '
+    FNR == 1 { section = ""; inside = 0 }
+    /^[ \t]*[#;]/ { next }
+    /^ignoreip[ \t]*[=:]/ { sub(/^ignoreip[ \t]*[=:]/, ""); addresses[section] = $0; inside = 1; next }
+    inside && /^[ \t]+[^ \t]/ { addresses[section] = addresses[section] " " $0; next }
+    { inside = 0 }
+    /^\[/ { section = $0 }
+    section == "[sshd]" && /^enabled = true/ { enabled = 1 }
+    END {
+        if (!enabled) exit
+        print "[\047add\047, \047sshd\047, \047systemd\047]"
+        shown = ("[sshd]" in addresses) ? addresses["[sshd]"] : addresses["[DEFAULT]"]
+        gsub(/[, \t]+/, " ", shown)
+        sub(/^ /, "", shown)
+        sub(/ $/, "", shown)
+        gsub(/ /, "\047, \047", shown)
+        if (shown != "") print "[\047set\047, \047sshd\047, \047addignoreip\047, \047" shown "\047]"
+    }' "${settings_files[@]}"

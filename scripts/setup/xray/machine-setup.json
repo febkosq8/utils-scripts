@@ -8,28 +8,32 @@
 		{
 			"id": "set-up",
 			"title": "Set up",
+			"notWith": ["--uninstall"],
 			"steps": [
 				{
 					"title": "Check the machine and the options",
 					"what": "Looks if it runs as root, if apt, dnf or pacman is there, and that this is no Proxmox host. Then it checks the step names and the user that you gave. When something is wrong, it stops and nothing is changed.",
 					"why": "On a Proxmox host, these scripts would close its dashboard and could restart it with all its guests.",
-					"flags": ["--steps", "--uninstall", "--delete-data", "--user"]
+					"flags": ["--steps", "--user"]
 				},
 				{
 					"title": "Choose the user for the steps without root",
-					"what": "The steps git, shell-profile, node and vscode-tunnel run as a normal user. That is the user of --user, or the one who called sudo, or the only normal user. With more than one, it asks. Without a normal user, they run as root. Nothing is changed.",
-					"flags": ["--user"],
-					"when": "When the list of steps is shown, or when one of these four steps runs."
+					"onlyWith": ["--steps=git", "--steps=shell-profile", "--steps=node", "--steps=vscode-tunnel"],
+					"otherwise": "happens",
+					"what": "The steps git, shell-profile, node and vscode-tunnel run as a normal user. That is the user of --user, or the one who called sudo, or the only normal user. With more than one, it asks. With --defaults or without a terminal, it stops then. Without a normal user, they run as root. Nothing is changed.",
+					"flags": ["--user", "--defaults"]
 				},
 				{
 					"title": "Look at what is set up here",
-					"what": "Reads which programs, services, settings files and firewall rules are there, and shows a list with the state of each step. What is set up starts with a tick. It only reads.",
-					"when": "Not with --steps or --uninstall, as there is no list then."
+					"notWith": ["--steps"],
+					"what": "Reads which programs, services, settings files and firewall rules are there, and makes a list with the state of each step. What is set up starts with a tick. With --defaults or without a terminal, it asks nothing, runs what starts with a tick and uninstalls nothing. It only reads.",
+					"flags": ["--defaults"]
 				},
 				{
 					"title": "Ask what to run",
-					"what": "Shows the list, and can use the ticks of your last run. For a step that is set up but has no tick, it asks if it must be uninstalled, and then if its data stays. Then a review page shows all that will happen. With Cancel, nothing is changed. With --defaults or without a terminal, it asks nothing, runs what starts with a tick and uninstalls nothing. With --no-system-update, the page also says that the system update is skipped, and which of your steps can still update packages: latest-git, tailscale, docker and auto-updates.",
-					"flags": ["--defaults", "--no-system-update"],
+					"notWith": ["--steps", "--defaults"],
+					"what": "Shows the list, and can use the ticks of your last run. For a step that is set up but has no tick, it asks if it must be uninstalled, and then if its data stays.",
+					"when": "Only in a terminal.",
 					"files": [
 						{
 							"path": "/tmp/tmp.<random>/",
@@ -42,10 +46,18 @@
 					]
 				},
 				{
+					"title": "Show the review page",
+					"notWith": ["--defaults"],
+					"what": "Shows all that will happen, and you choose Run or Cancel. With Cancel, nothing is changed. With --no-system-update, the page also says that the system update is skipped, and which of your steps can still update packages: latest-git, tailscale, docker and auto-updates.",
+					"when": "Only in a terminal.",
+					"flags": ["--steps", "--no-system-update"]
+				},
+				{
 					"title": "Save your ticks for the next run",
+					"notWith": ["--steps", "--defaults", "--no-state-file"],
 					"what": "Saves which steps had a tick, so that the next run can offer the same ones.",
-					"when": "Only after you choose Run on the review page of a list that you ticked yourself. Not with --defaults, --steps, --uninstall or --no-state-file.",
-					"flags": ["--state-dir", "--no-state-file"],
+					"when": "Only after you choose Run on the review page.",
+					"flags": ["--state-dir"],
 					"files": [
 						{
 							"path": "~/.local/state/febkosq8-utils-scripts/setup-machine-answers.txt",
@@ -66,11 +78,10 @@
 					"what": "Gets the newest version of each script right before it runs, and checks that it is complete. When that fails, the step counts as failed and the next one goes on.",
 					"why": "A script that was cut off halfway must never run.",
 					"when": "Before each step below.",
-					"flags": ["--no-system-update"],
 					"manual": [
 						{
-							"note": "Only when no installed package may be updated. Run this first, in the same terminal as the commands of the steps below. Run it again after you change to another user. The script does the same: with --no-system-update, each step gets this variable. latest-git, tailscale, docker and auto-updates can still update packages.",
-							"flags": ["--no-system-update"],
+							"onlyWith": ["--no-system-update"],
+							"note": "Run this first, in the same terminal as the commands of the steps below. Run it again after you change to another user. The script does the same: each step gets this variable. latest-git, tailscale, docker and auto-updates can still update packages.",
 							"runAs": "root",
 							"code": "export FEBKOSQ8_NO_SYSTEM_UPDATE=1"
 						}
@@ -92,8 +103,11 @@
 							"path": "/tmp/tmp.<random>/<stepName>.sh",
 							"action": "permissions",
 							"temporary": true,
+							"onlyWith": ["--steps=git", "--steps=shell-profile", "--steps=node", "--steps=vscode-tunnel"],
+							"otherwise": "asked",
+							"withDefaults": "happens",
 							"what": "Sets the mode to 0644, so that your user can read it.",
-							"when": "Only for git, shell-profile, node and vscode-tunnel."
+							"when": "Only for a script that runs as your user. With --defaults, only when one of them is on by default."
 						}
 					],
 					"effects": [
@@ -102,9 +116,12 @@
 				},
 				{
 					"title": "Run base-system",
+					"onlyWith": ["--steps=base-system"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"what": "Starts base-system.sh as root. It updates the system and adds basic tools. With --no-system-update it only adds the tools that are missing. Its own X-ray shows the details.",
-					"when": "When it has a tick or is in --steps. It always starts with a tick.",
-					"flags": ["--steps", "--no-system-update", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
+					"when": "It runs unless you leave it out.",
+					"flags": ["--no-system-update", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
 					"effects": [
 						{ "kind": "other", "name": "base-system.sh", "action": "Runs it, with the options of this step that you gave: --no-system-update, --defaults, --verbose, --state-dir and --no-state-file." }
 					],
@@ -118,9 +135,13 @@
 				},
 				{
 					"title": "Run create-user",
+					"canLockOut": true,
+					"onlyWith": ["--steps=create-user"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"what": "Starts create-user.sh as root. It makes or changes a user with sudo and SSH keys. Its own X-ray shows the details.",
-					"when": "When it has a tick or is in --steps. It starts with a tick only when it made a user here before.",
-					"flags": ["--steps", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
+					"when": "Without --steps, it is on by default only when it made a user here before.",
+					"flags": ["--defaults", "--verbose", "--state-dir", "--no-state-file"],
 					"effects": [
 						{ "kind": "other", "name": "create-user.sh", "action": "Runs it, with --defaults, --verbose, --state-dir and --no-state-file if you gave them. It does not get --user, so it asks for the name itself." }
 					],
@@ -133,9 +154,12 @@
 				},
 				{
 					"title": "Run latest-git",
+					"onlyWith": ["--steps=latest-git"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"what": "Starts latest-git.sh as root. It installs the newest Git from a trusted source. With --no-system-update it still updates Git and what Git needs, except on Arch, where it stops with an error. Its own X-ray shows the details.",
-					"when": "When it has a tick or is in --steps.",
-					"flags": ["--steps", "--no-system-update", "--verbose", "--state-dir", "--no-state-file"],
+					"when": "Without --steps, it is on by default only when it is set up here already.",
+					"flags": ["--no-system-update", "--verbose", "--state-dir", "--no-state-file"],
 					"effects": [
 						{ "kind": "other", "name": "latest-git.sh", "action": "Runs it, with --verbose, --state-dir and --no-state-file if you gave them. It asks nothing, so it has no --defaults." }
 					],
@@ -148,9 +172,12 @@
 				},
 				{
 					"title": "Run git",
+					"onlyWith": ["--steps=git"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"what": "Starts git.sh as your user. It sets your name, email and signing for commits. Its own X-ray shows the details.",
-					"when": "When it has a tick or is in --steps.",
-					"flags": ["--steps", "--user", "--defaults", "--verbose", "--no-state-file"],
+					"when": "Without --steps, it is on by default only when it is set up here already.",
+					"flags": ["--user", "--defaults", "--verbose", "--no-state-file"],
 					"effects": [
 						{ "kind": "other", "name": "git.sh", "action": "Runs it as your user, with --defaults, --verbose and --no-state-file if you gave them. It never gets --state-dir, as that folder can belong to root." }
 					],
@@ -164,9 +191,12 @@
 				},
 				{
 					"title": "Run tailscale",
+					"onlyWith": ["--steps=tailscale"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"what": "Starts tailscale.sh as root. It installs Tailscale for private access from anywhere. Its own X-ray shows the details.",
-					"when": "When it has a tick or is in --steps.",
-					"flags": ["--steps", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
+					"when": "Without --steps, it is on by default only when it is set up here already.",
+					"flags": ["--defaults", "--verbose", "--state-dir", "--no-state-file"],
 					"effects": [
 						{ "kind": "other", "name": "tailscale.sh", "action": "Runs it, with --defaults, --verbose, --state-dir and --no-state-file if you gave them. When nobody can be asked, it also gets --tailscale-sign-in-later, as a sign-in needs a person." }
 					],
@@ -179,10 +209,14 @@
 				},
 				{
 					"title": "Run harden-ssh",
+					"canLockOut": true,
+					"onlyWith": ["--steps=harden-ssh"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"what": "Starts harden-ssh.sh as root. It can change the SSH port, and turns root login and password login off unless you say yes to them. You can lock yourself out, so first make sure that you can log in with an SSH key. Its own X-ray shows the details.",
 					"why": "It runs before the firewall and Fail2Ban, as those read the SSH port.",
-					"when": "When it has a tick or is in --steps. Without an SSH server it starts without a tick.",
-					"flags": ["--steps", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
+					"when": "Without --steps, it is on by default only when it is set up here already. Without an SSH server it is off by default.",
+					"flags": ["--defaults", "--verbose", "--state-dir", "--no-state-file"],
 					"effects": [
 						{ "kind": "other", "name": "harden-ssh.sh", "action": "Runs it, with --defaults, --verbose, --state-dir and --no-state-file if you gave them. It does not get --user." }
 					],
@@ -196,9 +230,13 @@
 				},
 				{
 					"title": "Run firewall",
+					"canLockOut": true,
+					"onlyWith": ["--steps=firewall"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"what": "Starts firewall.sh as root. It blocks what comes in, except SSH. Apps that others reach over the network stop being reachable until you open their port. Its own X-ray shows the details.",
-					"when": "When it has a tick or is in --steps. Without an SSH server, or when UFW is off, it starts without a tick.",
-					"flags": ["--steps", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
+					"when": "Without --steps, it is on by default only when it is set up here already. Without an SSH server, or when UFW is off, it is off by default.",
+					"flags": ["--defaults", "--verbose", "--state-dir", "--no-state-file"],
 					"effects": [
 						{ "kind": "other", "name": "firewall.sh", "action": "Runs it, with --defaults, --verbose, --state-dir and --no-state-file if you gave them." }
 					],
@@ -212,9 +250,13 @@
 				},
 				{
 					"title": "Run fail2ban",
-					"what": "Starts fail2ban.sh as root. It bans addresses with many failed SSH logins. Its own X-ray shows the details.",
-					"when": "When it has a tick or is in --steps. Without an SSH server it starts without a tick.",
-					"flags": ["--steps", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
+					"canLockOut": true,
+					"onlyWith": ["--steps=fail2ban"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
+					"what": "Starts fail2ban.sh as root. It bans addresses with many failed SSH logins. When Tailscale is installed, it asks if Tailscale devices are never banned, with no as the default. Its own X-ray shows the details.",
+					"when": "Without --steps, it is on by default only when it is set up here already. Without an SSH server it is off by default.",
+					"flags": ["--defaults", "--verbose", "--state-dir", "--no-state-file"],
 					"effects": [
 						{ "kind": "other", "name": "fail2ban.sh", "action": "Runs it, with --defaults, --verbose, --state-dir and --no-state-file if you gave them." }
 					],
@@ -227,10 +269,13 @@
 				},
 				{
 					"title": "Run shell-profile",
+					"onlyWith": ["--steps=shell-profile"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"what": "Starts shell-profile.sh as your user. It adds handy settings for Bash and zsh. Its own X-ray shows the details.",
 					"why": "It runs before node, as both write to the same files.",
-					"when": "When it has a tick or is in --steps.",
-					"flags": ["--steps", "--user", "--defaults", "--verbose", "--no-state-file"],
+					"when": "Without --steps, it is on by default only when it is set up here already.",
+					"flags": ["--user", "--defaults", "--verbose", "--no-state-file"],
 					"effects": [
 						{ "kind": "other", "name": "shell-profile.sh", "action": "Runs it as your user, with --defaults, --verbose and --no-state-file if you gave them. It never gets --state-dir." }
 					],
@@ -244,9 +289,12 @@
 				},
 				{
 					"title": "Run node",
+					"onlyWith": ["--steps=node"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"what": "Starts node.sh as your user. It installs Node.js with nvm, and pnpm or PM2 if you want them. Its own X-ray shows the details.",
-					"when": "When it has a tick or is in --steps. When Node.js is here from another source than nvm, it starts without a tick.",
-					"flags": ["--steps", "--user", "--defaults", "--verbose", "--no-state-file"],
+					"when": "Without --steps, it is on by default only when it is set up here already. When Node.js is here from another source than nvm, it is off by default.",
+					"flags": ["--user", "--defaults", "--verbose", "--no-state-file"],
 					"effects": [
 						{ "kind": "other", "name": "node.sh", "action": "Runs it as your user, with --defaults, --verbose and --no-state-file if you gave them. It never gets --state-dir." }
 					],
@@ -260,9 +308,12 @@
 				},
 				{
 					"title": "Run docker",
+					"onlyWith": ["--steps=docker"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"what": "Starts docker.sh as root. It installs Docker, to run apps in containers. Its own X-ray shows the details.",
-					"when": "When it has a tick or is in --steps.",
-					"flags": ["--steps", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
+					"when": "Without --steps, it is on by default only when it is set up here already.",
+					"flags": ["--defaults", "--verbose", "--state-dir", "--no-state-file"],
 					"effects": [
 						{ "kind": "other", "name": "docker.sh", "action": "Runs it, with --defaults, --verbose, --state-dir and --no-state-file if you gave them. It does not get --user." }
 					],
@@ -275,9 +326,12 @@
 				},
 				{
 					"title": "Run cloudflared",
+					"onlyWith": ["--steps=cloudflared"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"what": "Starts cloudflared.sh as root. It installs the program that puts apps online with Cloudflare Tunnel. Its own X-ray shows the details.",
-					"when": "When it has a tick or is in --steps.",
-					"flags": ["--steps", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
+					"when": "Without --steps, it is on by default only when it is set up here already.",
+					"flags": ["--defaults", "--verbose", "--state-dir", "--no-state-file"],
 					"effects": [
 						{ "kind": "other", "name": "cloudflared.sh", "action": "Runs it, with --defaults, --verbose, --state-dir and --no-state-file if you gave them." }
 					],
@@ -290,9 +344,12 @@
 				},
 				{
 					"title": "Run login-messages",
+					"onlyWith": ["--steps=login-messages"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"what": "Starts login-messages.sh as root. It shows a banner before an SSH login and a summary after it. Its own X-ray shows the details.",
-					"when": "When it has a tick or is in --steps. Without an SSH server it starts without a tick.",
-					"flags": ["--steps", "--verbose", "--state-dir", "--no-state-file"],
+					"when": "Without --steps, it is on by default only when it is set up here already. Without an SSH server it is off by default.",
+					"flags": ["--verbose", "--state-dir", "--no-state-file"],
 					"effects": [
 						{ "kind": "other", "name": "login-messages.sh", "action": "Runs it, with --verbose, --state-dir and --no-state-file if you gave them. It asks nothing, so it has no --defaults." }
 					],
@@ -305,9 +362,12 @@
 				},
 				{
 					"title": "Run vscode-tunnel",
+					"onlyWith": ["--steps=vscode-tunnel"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"what": "Starts vscode-tunnel.sh as your user. It opens this machine in VS Code or a browser. Whoever gets into the account that you sign in with can then open this machine. Its own X-ray shows the details.",
-					"when": "When it has a tick or is in --steps. Without a normal user it starts without a tick.",
-					"flags": ["--steps", "--user", "--defaults", "--verbose", "--no-state-file"],
+					"when": "Without --steps, it is on by default only when it is set up here already. Without a normal user it is off by default.",
+					"flags": ["--user", "--defaults", "--verbose", "--no-state-file"],
 					"effects": [
 						{ "kind": "other", "name": "vscode-tunnel.sh", "action": "Runs it as your user, with --defaults, --verbose and --no-state-file if you gave them. When nobody can be asked, it also gets --vscode-tunnel-sign-in-later. It never gets --state-dir." }
 					],
@@ -321,9 +381,12 @@
 				},
 				{
 					"title": "Run remote-desktop",
+					"onlyWith": ["--steps=remote-desktop"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"what": "Starts remote-desktop.sh as root. It opens the desktop of this machine from another computer. Its own X-ray shows the details.",
-					"when": "When it has a tick or is in --steps. It needs a desktop that xRDP can open: xfce, kde, or GNOME up to version 48. Without one it cannot get a tick, and --steps stops with an error.",
-					"flags": ["--steps", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
+					"when": "Without --steps, it is on by default only when it is set up here already. It needs a desktop that xRDP can open: xfce, kde, or GNOME up to version 48. Without one you cannot choose it, and --steps stops with an error.",
+					"flags": ["--defaults", "--verbose", "--state-dir", "--no-state-file"],
 					"effects": [
 						{ "kind": "other", "name": "remote-desktop.sh", "action": "Runs it, with --defaults, --verbose, --state-dir and --no-state-file if you gave them. It does not get --user." }
 					],
@@ -336,9 +399,12 @@
 				},
 				{
 					"title": "Run quiet-messages",
+					"onlyWith": ["--steps=quiet-messages"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"what": "Starts quiet-messages.sh as root. It hides the welcome text and the package news at login. Its own X-ray shows the details.",
-					"when": "When it has a tick or is in --steps.",
-					"flags": ["--steps", "--verbose", "--state-dir", "--no-state-file"],
+					"when": "Without --steps, it is on by default only when it is set up here already.",
+					"flags": ["--verbose", "--state-dir", "--no-state-file"],
 					"effects": [
 						{ "kind": "other", "name": "quiet-messages.sh", "action": "Runs it, with --verbose, --state-dir and --no-state-file if you gave them. It asks nothing, so it has no --defaults." }
 					],
@@ -351,9 +417,12 @@
 				},
 				{
 					"title": "Run auto-updates",
+					"onlyWith": ["--steps=auto-updates"],
+					"otherwise": "asked",
+					"withDefaults": "happens",
 					"what": "Starts auto-updates.sh as root. It installs updates every day, and can restart this machine when an update needs it. It asks about that. Its own X-ray shows the details.",
-					"when": "When it has a tick or is in --steps.",
-					"flags": ["--steps", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
+					"when": "Without --steps, it is on by default only when it is set up here already.",
+					"flags": ["--defaults", "--verbose", "--state-dir", "--no-state-file"],
 					"effects": [
 						{ "kind": "other", "name": "auto-updates.sh", "action": "Runs it, with --defaults, --verbose, --state-dir and --no-state-file if you gave them." }
 					],
@@ -366,10 +435,12 @@
 				},
 				{
 					"title": "Uninstall what lost its tick",
+					"canLockOut": true,
+					"notWith": ["--steps", "--uninstall"],
+					"otherwise": "asked",
 					"what": "Runs the script of each of these steps with --uninstall, in the order of the steps above. With your yes it also deletes the data of the step, and that cannot be undone. The Uninstall part of this X-ray shows each one.",
 					"why": "It goes last, so that a step such as firewall can first open another way in.",
-					"when": "Only for a step that is set up here, has no tick, and where you said yes to the question. Also with --uninstall next to --steps.",
-					"flags": ["--uninstall", "--delete-data"]
+					"when": "Only for a step that is set up here, has no tick, and where you said yes to the question. login-messages and auto-updates are offered only when our script set them up."
 				},
 				{
 					"title": "Show how each step went",
@@ -408,7 +479,7 @@
 		{
 			"id": "uninstall",
 			"title": "Uninstall",
-			"flags": ["--uninstall"],
+			"onlyWith": ["--uninstall"],
 			"steps": [
 				{
 					"title": "Check the machine and the options",
@@ -416,13 +487,29 @@
 					"flags": ["--uninstall", "--delete-data", "--steps"]
 				},
 				{
+					"title": "Choose the user for the steps without root",
+					"onlyWith": ["--uninstall=shell-profile", "--uninstall=node", "--uninstall=vscode-tunnel", "--steps=git", "--steps=shell-profile", "--steps=node", "--steps=vscode-tunnel"],
+					"what": "The scripts of git, shell-profile, node and vscode-tunnel run as a normal user. That is the user of --user, or the one who called sudo, or the only normal user. With more than one, it asks. With --defaults or without a terminal, it stops then. Without a normal user, they run as root. Nothing is changed.",
+					"flags": ["--user", "--defaults"]
+				},
+				{
 					"title": "Ask about the data",
-					"what": "For tailscale, node, docker, cloudflared and vscode-tunnel, it asks if the data stays. Enter keeps it. It asks only when there is data here. Then the review page shows what goes away, and you choose Run or Cancel. With --defaults or without a terminal it asks nothing and keeps the data.",
-					"flags": ["--delete-data", "--user", "--defaults"]
+					"onlyWith": ["--uninstall=tailscale", "--uninstall=node", "--uninstall=docker", "--uninstall=cloudflared", "--uninstall=vscode-tunnel"],
+					"notWith": ["--defaults"],
+					"what": "Asks for each of these steps if its data stays. Enter keeps it. Without a terminal it asks nothing and keeps the data.",
+					"when": "Only when there is data here, and not for a step that is in --delete-data.",
+					"flags": ["--delete-data", "--user"]
+				},
+				{
+					"title": "Show the review page",
+					"notWith": ["--defaults"],
+					"what": "Shows what goes away and what the steps of --steps do, and you choose Run or Cancel. With Cancel, nothing is changed.",
+					"when": "Only in a terminal.",
+					"flags": ["--steps", "--delete-data", "--no-system-update"]
 				},
 				{
 					"title": "Download the script of a step",
-					"what": "Gets the newest version of each script right before it runs, and checks that it is complete. The script itself does the uninstall.",
+					"what": "Gets the newest version of each script right before it runs, and checks that it is complete. When that fails, the step counts as failed and the next one goes on. The script itself does the uninstall.",
 					"when": "Before each step below.",
 					"files": [
 						{
@@ -441,8 +528,9 @@
 							"path": "/tmp/tmp.<random>/<stepName>.sh",
 							"action": "permissions",
 							"temporary": true,
+							"onlyWith": ["--uninstall=shell-profile", "--uninstall=node", "--uninstall=vscode-tunnel", "--steps=git", "--steps=shell-profile", "--steps=node", "--steps=vscode-tunnel"],
 							"what": "Sets the mode to 0644, so that your user can read it.",
-							"when": "Only for shell-profile, node and vscode-tunnel."
+							"when": "Only for a script that runs as your user."
 						}
 					],
 					"effects": [
@@ -450,9 +538,49 @@
 					]
 				},
 				{
+					"title": "Run the steps of --steps first",
+					"canLockOut": true,
+					"onlyWith": ["--steps"],
+					"what": "Runs the script of each step in --steps, in the order below. The X-ray of each script shows the details.",
+					"why": "What is uninstalled goes last, so that a step such as firewall can first open another way in.",
+					"flags": ["--user", "--no-system-update", "--defaults", "--verbose", "--state-dir", "--no-state-file"],
+					"effects": [
+						{ "kind": "other", "name": "base-system.sh", "onlyWith": ["--steps=base-system"], "action": "Runs it as root. It updates the system and adds basic tools. With --no-system-update it only adds the tools that are missing." },
+						{ "kind": "other", "name": "create-user.sh", "onlyWith": ["--steps=create-user"], "action": "Runs it as root. It makes or changes a user with sudo and SSH keys." },
+						{ "kind": "other", "name": "latest-git.sh", "onlyWith": ["--steps=latest-git"], "action": "Runs it as root. It installs the newest Git from a trusted source." },
+						{ "kind": "other", "name": "git.sh", "onlyWith": ["--steps=git"], "action": "Runs it as your user. It sets your name, email and signing for commits." },
+						{ "kind": "other", "name": "tailscale.sh", "onlyWith": ["--steps=tailscale"], "action": "Runs it as root. It installs Tailscale. When nobody can be asked, the sign-in is left for later." },
+						{ "kind": "other", "name": "harden-ssh.sh", "onlyWith": ["--steps=harden-ssh"], "action": "Runs it as root. It turns root login and password login off unless you say yes to them. You can lock yourself out, so first make sure that you can log in with an SSH key." },
+						{ "kind": "other", "name": "firewall.sh", "onlyWith": ["--steps=firewall"], "action": "Runs it as root. It blocks what comes in, except SSH." },
+						{ "kind": "other", "name": "fail2ban.sh", "onlyWith": ["--steps=fail2ban"], "action": "Runs it as root. It bans addresses with many failed SSH logins." },
+						{ "kind": "other", "name": "shell-profile.sh", "onlyWith": ["--steps=shell-profile"], "action": "Runs it as your user. It adds handy settings for Bash and zsh." },
+						{ "kind": "other", "name": "node.sh", "onlyWith": ["--steps=node"], "action": "Runs it as your user. It installs Node.js with nvm." },
+						{ "kind": "other", "name": "docker.sh", "onlyWith": ["--steps=docker"], "action": "Runs it as root. It installs Docker." },
+						{ "kind": "other", "name": "cloudflared.sh", "onlyWith": ["--steps=cloudflared"], "action": "Runs it as root. It installs the program for Cloudflare Tunnel." },
+						{ "kind": "other", "name": "login-messages.sh", "onlyWith": ["--steps=login-messages"], "action": "Runs it as root. It shows a banner before an SSH login and a summary after it." },
+						{ "kind": "other", "name": "vscode-tunnel.sh", "onlyWith": ["--steps=vscode-tunnel"], "action": "Runs it as your user. It opens this machine in VS Code or a browser. When nobody can be asked, the sign-in is left for later." },
+						{ "kind": "other", "name": "remote-desktop.sh", "onlyWith": ["--steps=remote-desktop"], "action": "Runs it as root. It opens the desktop from another computer. Without a desktop that xRDP can open, the whole run stops before it starts." },
+						{ "kind": "other", "name": "quiet-messages.sh", "onlyWith": ["--steps=quiet-messages"], "action": "Runs it as root. It hides the welcome text and the package news at login." },
+						{ "kind": "other", "name": "auto-updates.sh", "onlyWith": ["--steps=auto-updates"], "action": "Runs it as root. It installs updates every day, and can restart this machine." }
+					],
+					"manual": [
+						{
+							"onlyWith": ["--no-system-update"],
+							"note": "Run this first, in the same terminal as the commands below. Run it again after you change to another user.",
+							"runAs": "root",
+							"code": "export FEBKOSQ8_NO_SYSTEM_UPDATE=1"
+						},
+						{
+							"note": "Do this for each step, with its name in the first line. Run git, shell-profile, node and vscode-tunnel as the user, without sudo. For harden-ssh and firewall, keep this session open until a login from a second terminal works.",
+							"runAs": "root",
+							"code": "step='<stepName>'\nscript=$(mktemp) &&\n\tcurl -fsSL \"https://github.com/febkosq8/utils-scripts/releases/latest/download/$step.sh\" -o \"$script\" &&\n\t[ \"$(tail -n 1 \"$script\")\" = 'main \"$@\"' ] &&\n\tsh \"$script\"; rm -f \"$script\""
+						}
+					]
+				},
+				{
 					"title": "Uninstall latest-git",
+					"onlyWith": ["--uninstall=latest-git"],
 					"what": "Starts latest-git.sh as root with --uninstall. Its package source goes. Git itself stays, but gets only the updates of the system. Its own X-ray shows the details.",
-					"when": "When you chose it.",
 					"effects": [
 						{ "kind": "other", "name": "latest-git.sh", "action": "Runs it with --uninstall, and with --verbose, --state-dir and --no-state-file if you gave them." }
 					],
@@ -465,11 +593,13 @@
 				},
 				{
 					"title": "Uninstall tailscale",
+					"canLockOut": true,
+					"onlyWith": ["--uninstall=tailscale"],
 					"what": "Starts tailscale.sh as root with --uninstall. Connections over Tailscale end, also yours if you are connected over it. Its own X-ray shows the details.",
-					"when": "When you chose it.",
-					"flags": ["--delete-data"],
 					"effects": [
-						{ "kind": "other", "name": "tailscale.sh", "action": "Runs it with --uninstall, with --delete-data when its data must go, and with --defaults, --verbose, --state-dir and --no-state-file if you gave them." }
+						{ "kind": "other", "name": "tailscale.sh", "action": "Runs it with --uninstall, with --delete-data when its data must go, and with --defaults, --verbose, --state-dir and --no-state-file if you gave them." },
+						{ "kind": "other", "name": "Data of tailscale", "onlyWith": ["--delete-data=tailscale"], "otherwise": "asked", "action": "Deletes the sign-in of this device. A later install must sign in again.", "when": "Only when there is data here." },
+						{ "kind": "other", "name": "Question about the data of tailscale", "onlyWith": ["--delete-data=node", "--delete-data=docker", "--delete-data=cloudflared", "--delete-data=vscode-tunnel"], "notWith": ["--delete-data=tailscale", "--defaults"], "action": "Asks if the data stays, as --delete-data names only other steps. Enter keeps it, and a no deletes it.", "when": "Only when there is data here." }
 					],
 					"manual": [
 						{
@@ -481,8 +611,8 @@
 				},
 				{
 					"title": "Uninstall fail2ban",
+					"onlyWith": ["--uninstall=fail2ban"],
 					"what": "Starts fail2ban.sh as root with --uninstall. Failed logins are then not banned anymore. Its own X-ray shows the details.",
-					"when": "When you chose it.",
 					"effects": [
 						{ "kind": "other", "name": "fail2ban.sh", "action": "Runs it with --uninstall, and with --defaults, --verbose, --state-dir and --no-state-file if you gave them." }
 					],
@@ -495,8 +625,8 @@
 				},
 				{
 					"title": "Uninstall shell-profile",
+					"onlyWith": ["--uninstall=shell-profile"],
 					"what": "Starts shell-profile.sh as your user with --uninstall. Our settings leave .bashrc and .zshrc. Your own lines and zsh stay. Its own X-ray shows the details.",
-					"when": "When you chose it.",
 					"flags": ["--user"],
 					"effects": [
 						{ "kind": "other", "name": "shell-profile.sh", "action": "Runs it as your user with --uninstall, and with --defaults, --verbose and --no-state-file if you gave them." }
@@ -511,11 +641,13 @@
 				},
 				{
 					"title": "Uninstall node",
+					"onlyWith": ["--uninstall=node"],
 					"what": "Starts node.sh as your user with --uninstall. This removes nvm, all its Node.js versions and global packages, PM2, and their lines in .bashrc and .zshrc. Apps that run with it stop. Its own X-ray shows the details.",
-					"when": "When you chose it.",
-					"flags": ["--user", "--delete-data"],
+					"flags": ["--user"],
 					"effects": [
-						{ "kind": "other", "name": "node.sh", "action": "Runs it as your user with --uninstall, with --delete-data when its data must go, and with --defaults, --verbose and --no-state-file if you gave them." }
+						{ "kind": "other", "name": "node.sh", "action": "Runs it as your user with --uninstall, with --delete-data when its data must go, and with --defaults, --verbose and --no-state-file if you gave them." },
+						{ "kind": "other", "name": "Data of node", "onlyWith": ["--delete-data=node"], "otherwise": "asked", "action": "Deletes the packages of pnpm, and pnpm too if it is in there.", "when": "Only when there is data here." },
+						{ "kind": "other", "name": "Question about the data of node", "onlyWith": ["--delete-data=tailscale", "--delete-data=docker", "--delete-data=cloudflared", "--delete-data=vscode-tunnel"], "notWith": ["--delete-data=node", "--defaults"], "action": "Asks if the data stays, as --delete-data names only other steps. Enter keeps it, and a no deletes it.", "when": "Only when there is data here." }
 					],
 					"manual": [
 						{
@@ -527,11 +659,12 @@
 				},
 				{
 					"title": "Uninstall docker",
+					"onlyWith": ["--uninstall=docker"],
 					"what": "Starts docker.sh as root with --uninstall. All containers stop. Its own X-ray shows the details.",
-					"when": "When you chose it.",
-					"flags": ["--delete-data"],
 					"effects": [
-						{ "kind": "other", "name": "docker.sh", "action": "Runs it with --uninstall, with --delete-data when its data must go, and with --defaults, --verbose, --state-dir and --no-state-file if you gave them." }
+						{ "kind": "other", "name": "docker.sh", "action": "Runs it with --uninstall, with --delete-data when its data must go, and with --defaults, --verbose, --state-dir and --no-state-file if you gave them." },
+						{ "kind": "other", "name": "Data of docker", "onlyWith": ["--delete-data=docker"], "otherwise": "asked", "action": "Deletes all images, containers and volumes for good. A volume can hold a database.", "when": "Only when there is data here." },
+						{ "kind": "other", "name": "Question about the data of docker", "onlyWith": ["--delete-data=tailscale", "--delete-data=node", "--delete-data=cloudflared", "--delete-data=vscode-tunnel"], "notWith": ["--delete-data=docker", "--defaults"], "action": "Asks if the data stays, as --delete-data names only other steps. Enter keeps it, and a no deletes it.", "when": "Only when there is data here." }
 					],
 					"manual": [
 						{
@@ -543,11 +676,13 @@
 				},
 				{
 					"title": "Uninstall cloudflared",
+					"canLockOut": true,
+					"onlyWith": ["--uninstall=cloudflared"],
 					"what": "Starts cloudflared.sh as root with --uninstall. Its tunnels stop, also one that you log in over. A tunnel with a token needs that token again. Its own X-ray shows the details.",
-					"when": "When you chose it.",
-					"flags": ["--delete-data"],
 					"effects": [
-						{ "kind": "other", "name": "cloudflared.sh", "action": "Runs it with --uninstall, with --delete-data when its data must go, and with --defaults, --verbose, --state-dir and --no-state-file if you gave them." }
+						{ "kind": "other", "name": "cloudflared.sh", "action": "Runs it with --uninstall, with --delete-data when its data must go, and with --defaults, --verbose, --state-dir and --no-state-file if you gave them." },
+						{ "kind": "other", "name": "Data of cloudflared", "onlyWith": ["--delete-data=cloudflared"], "otherwise": "asked", "action": "Deletes the sign-in and the tunnel settings for good.", "when": "Only when there is data here." },
+						{ "kind": "other", "name": "Question about the data of cloudflared", "onlyWith": ["--delete-data=tailscale", "--delete-data=node", "--delete-data=docker", "--delete-data=vscode-tunnel"], "notWith": ["--delete-data=cloudflared", "--defaults"], "action": "Asks if the data stays, as --delete-data names only other steps. Enter keeps it, and a no deletes it.", "when": "Only when there is data here." }
 					],
 					"manual": [
 						{
@@ -559,8 +694,8 @@
 				},
 				{
 					"title": "Uninstall login-messages",
+					"onlyWith": ["--uninstall=login-messages"],
 					"what": "Starts login-messages.sh as root with --uninstall. The banner before an SSH login and the summary after it go. Its own X-ray shows the details.",
-					"when": "When you chose it. The list offers it only when our script set it up.",
 					"effects": [
 						{ "kind": "other", "name": "login-messages.sh", "action": "Runs it with --uninstall, and with --verbose, --state-dir and --no-state-file if you gave them." }
 					],
@@ -573,11 +708,14 @@
 				},
 				{
 					"title": "Uninstall vscode-tunnel",
+					"canLockOut": true,
+					"onlyWith": ["--uninstall=vscode-tunnel"],
 					"what": "Starts vscode-tunnel.sh as your user with --uninstall. The tunnel stops, and its sign-in is removed. Its own X-ray shows the details.",
-					"when": "When you chose it.",
-					"flags": ["--user", "--delete-data"],
+					"flags": ["--user"],
 					"effects": [
-						{ "kind": "other", "name": "vscode-tunnel.sh", "action": "Runs it as your user with --uninstall, with --delete-data when its data must go, and with --defaults, --verbose and --no-state-file if you gave them." }
+						{ "kind": "other", "name": "vscode-tunnel.sh", "action": "Runs it as your user with --uninstall, with --delete-data when its data must go, and with --defaults, --verbose and --no-state-file if you gave them." },
+						{ "kind": "other", "name": "Data of vscode-tunnel", "onlyWith": ["--delete-data=vscode-tunnel"], "otherwise": "asked", "action": "Deletes the settings of VS Code Tunnel.", "when": "Only when there is data here." },
+						{ "kind": "other", "name": "Question about the data of vscode-tunnel", "onlyWith": ["--delete-data=tailscale", "--delete-data=node", "--delete-data=docker", "--delete-data=cloudflared"], "notWith": ["--delete-data=vscode-tunnel", "--defaults"], "action": "Asks if the data stays, as --delete-data names only other steps. Enter keeps it, and a no deletes it.", "when": "Only when there is data here." }
 					],
 					"manual": [
 						{
@@ -589,8 +727,8 @@
 				},
 				{
 					"title": "Uninstall remote-desktop",
+					"onlyWith": ["--uninstall=remote-desktop"],
 					"what": "Starts remote-desktop.sh as root with --uninstall. Open remote sessions end. The desktop itself stays. Its own X-ray shows the details.",
-					"when": "When you chose it.",
 					"effects": [
 						{ "kind": "other", "name": "remote-desktop.sh", "action": "Runs it with --uninstall, and with --defaults, --verbose, --state-dir and --no-state-file if you gave them." }
 					],
@@ -603,8 +741,8 @@
 				},
 				{
 					"title": "Uninstall quiet-messages",
+					"onlyWith": ["--uninstall=quiet-messages"],
 					"what": "Starts quiet-messages.sh as root with --uninstall. The welcome text of the system and the package news of Ubuntu show again. Its own X-ray shows the details.",
-					"when": "When you chose it.",
 					"effects": [
 						{ "kind": "other", "name": "quiet-messages.sh", "action": "Runs it with --uninstall, and with --verbose, --state-dir and --no-state-file if you gave them." }
 					],
@@ -617,8 +755,8 @@
 				},
 				{
 					"title": "Uninstall auto-updates",
+					"onlyWith": ["--uninstall=auto-updates"],
 					"what": "Starts auto-updates.sh as root with --uninstall. Security updates then do not install by themselves anymore, unless the system has its own settings for it. Its own X-ray shows the details.",
-					"when": "When you chose it. The list offers it only when our script set it up.",
 					"effects": [
 						{ "kind": "other", "name": "auto-updates.sh", "action": "Runs it with --uninstall, and with --defaults, --verbose, --state-dir and --no-state-file if you gave them." }
 					],
@@ -631,7 +769,7 @@
 				},
 				{
 					"title": "Show how each step went",
-					"what": "Shows a table with the result and the time of each step, and one command that runs only what is not done. What was removed before you stopped the script stays removed.",
+					"what": "Shows a table with the result and the time of each step, and one command that runs only what is not done. After harden-ssh or firewall in --steps, it also reads the SSH port and shows a command to test the login. What was removed before you stopped the script stays removed.",
 					"files": [
 						{
 							"path": "/tmp/tmp.<random>/",

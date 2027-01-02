@@ -15,6 +15,20 @@
         "script": { "type": "string", "pattern": "^[a-z0-9-]+$", "description": "The id of the script in options.json. The file has the same name." },
         "scriptVersion": { "type": "string", "description": "The version of the script that was read. Only left out when the script has none." },
         "shared": { "type": "boolean", "description": "Whether the script uses scripts/setup/shared/. The builder then adds the steps of shared.json." },
+        "systemOption": {
+          "type": "object",
+          "required": ["flag", "values"],
+          "additionalProperties": false,
+          "properties": {
+            "flag": { "type": "string" },
+            "values": {
+              "type": "object",
+              "additionalProperties": { "enum": ["apt", "dnf", "pacman"] },
+              "description": "The start of each value, without a version, and its system."
+            }
+          },
+          "description": "The option whose value tells the system, so the builder can choose it."
+        },
         "runs": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/run" }, "description": "The ways to run it: set-up, then uninstall when the script has it." }
       }
     },
@@ -43,6 +57,10 @@
         "title": { "type": "string" },
         "when": { "$ref": "#/$defs/when" },
         "flags": { "$ref": "#/$defs/flags" },
+        "onlyWith": { "$ref": "#/$defs/onlyWith" },
+        "notWith": { "$ref": "#/$defs/notWith" },
+        "otherwise": { "$ref": "#/$defs/otherwise" },
+        "withDefaults": { "$ref": "#/$defs/withDefaults" },
         "systems": { "$ref": "#/$defs/systems" },
         "steps": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/step" }, "description": "In the order in which the script does them." }
       }
@@ -55,8 +73,13 @@
         "title": { "type": "string", "description": "Short, and starts with a verb." },
         "what": { "type": "string", "description": "What the step does for the user." },
         "why": { "type": "string" },
+        "canLockOut": { "type": "boolean", "description": "The step can really cost someone their login, network access or sudo when something goes wrong. Not for a step that only checks this." },
         "when": { "$ref": "#/$defs/when" },
         "flags": { "$ref": "#/$defs/flags" },
+        "onlyWith": { "$ref": "#/$defs/onlyWith" },
+        "notWith": { "$ref": "#/$defs/notWith" },
+        "otherwise": { "$ref": "#/$defs/otherwise" },
+        "withDefaults": { "$ref": "#/$defs/withDefaults" },
         "systems": { "$ref": "#/$defs/systems" },
         "files": { "type": "array", "items": { "$ref": "#/$defs/file" }, "description": "Each file or folder that the step touches. Not one that is only read." },
         "effects": { "type": "array", "items": { "$ref": "#/$defs/effect" }, "description": "Everything else that it changes." },
@@ -71,12 +94,16 @@
         "path": { "type": "string", "description": "The full path. ~ is the home folder of the user, and a part that differs is in angle brackets, such as <userName>." },
         "action": {
           "enum": ["create", "modify", "delete", "move", "permissions"],
-          "description": "create: the script writes the whole file. modify: other text in it stays."
+          "description": "create: the script writes the whole file. modify: other text in it stays. A create entry with its own when is for a file that can be there already: with a modify entry next to it, the builder calls the file Created or changed, and without that when only Created."
         },
         "what": { "type": "string", "description": "What is done to the file." },
         "why": { "type": "string" },
         "when": { "$ref": "#/$defs/when" },
         "flags": { "$ref": "#/$defs/flags" },
+        "onlyWith": { "$ref": "#/$defs/onlyWith" },
+        "notWith": { "$ref": "#/$defs/notWith" },
+        "otherwise": { "$ref": "#/$defs/otherwise" },
+        "withDefaults": { "$ref": "#/$defs/withDefaults" },
         "systems": { "$ref": "#/$defs/systems" },
         "temporary": { "type": "boolean", "description": "The file is there only during the run. Every entry of such a file has it, also the one that deletes it." },
         "backup": { "type": "string", "description": "The path of the copy that the script saves first. For move, the new name of the file." }
@@ -93,6 +120,10 @@
         "why": { "type": "string" },
         "when": { "$ref": "#/$defs/when" },
         "flags": { "$ref": "#/$defs/flags" },
+        "onlyWith": { "$ref": "#/$defs/onlyWith" },
+        "notWith": { "$ref": "#/$defs/notWith" },
+        "otherwise": { "$ref": "#/$defs/otherwise" },
+        "withDefaults": { "$ref": "#/$defs/withDefaults" },
         "systems": { "$ref": "#/$defs/systems" }
       }
     },
@@ -104,18 +135,32 @@
         "note": { "type": "string", "description": "What to know before these commands." },
         "when": { "$ref": "#/$defs/when" },
         "flags": { "$ref": "#/$defs/flags" },
+        "onlyWith": { "$ref": "#/$defs/onlyWith" },
+        "notWith": { "$ref": "#/$defs/notWith" },
+        "otherwise": { "$ref": "#/$defs/otherwise" },
+        "withDefaults": { "$ref": "#/$defs/withDefaults" },
         "systems": { "$ref": "#/$defs/systems" },
         "runAs": { "enum": ["root", "user"] },
         "shell": { "enum": ["sh", "powershell"], "default": "sh" },
         "code": { "type": "string", "description": "Commands that give the same result as the script, with its safety checks." }
       }
     },
-    "when": { "type": "string", "description": "In words, when it does not always happen." },
+    "when": { "type": "string", "description": "In words, when it does not always happen. For what depends on the machine, not for what the options below say already." },
     "flags": {
       "type": "array",
       "minItems": 1,
       "items": { "type": "string", "pattern": "^-{1,2}[A-Za-z0-9][A-Za-z0-9-]*$" },
-      "description": "The options that turn it on or change it, as in options.json."
+      "description": "The options that change how it is done, as in options.json. One that decides if it is done is in onlyWith or notWith, and not here too."
+    },
+    "onlyWith": { "$ref": "#/$defs/optionEntries", "description": "It happens when at least one of these options is in the command." },
+    "notWith": { "$ref": "#/$defs/optionEntries", "description": "It does not happen when one of these options is in the command. This goes before onlyWith." },
+    "otherwise": { "enum": ["skipped", "happens", "asked"], "default": "skipped", "description": "What happens when no option of onlyWith is in the command. asked: the script asks, and an answer can lead to it. That one can be there without onlyWith, for a question that no option answers." },
+    "withDefaults": { "enum": ["skipped", "happens"], "default": "skipped", "description": "Only with otherwise asked: what the script does with --defaults." },
+    "optionEntries": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "pattern": "^-{1,2}[A-Za-z0-9][A-Za-z0-9-]*(=.+)?$" },
+      "description": "Each is --flag, or --flag=value for one value of an option with choices."
     },
     "systems": {
       "type": "array",
