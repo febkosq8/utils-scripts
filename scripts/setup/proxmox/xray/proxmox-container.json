@@ -560,6 +560,7 @@
 						{
 							"path": "/tmp/tmp.<random>/private/",
 							"action": "delete",
+							"temporary": true,
 							"what": "On the host: removes the copies of the private keys from the work folder."
 						}
 					],
@@ -599,6 +600,7 @@
 						{
 							"path": "/root/99-proxmox-container-setup-key/",
 							"action": "delete",
+							"temporary": true,
 							"what": "In the container: removes the folder and all keys in it."
 						}
 					],
@@ -646,11 +648,13 @@
 						{
 							"path": "/var/lib/99-proxmox-container-setup-gpg-key/",
 							"action": "permissions",
+							"temporary": true,
 							"what": "In the container: makes the user the owner of the folder and the key."
 						},
 						{
 							"path": "/tmp/tmp.<random>/key",
 							"action": "delete",
+							"temporary": true,
 							"what": "On the host: removes the copy of the GPG key and its folder."
 						}
 					],
@@ -707,11 +711,13 @@
 						{
 							"path": "/var/lib/99-proxmox-container-setup-gpg-key/",
 							"action": "delete",
+							"temporary": true,
 							"what": "In the container: removes the folder and the GPG key in it. The key is in the keyring of the user by now."
 						},
 						{
 							"path": "/etc/sudoers.d/99-proxmox-container-setup",
 							"action": "delete",
+							"temporary": true,
 							"what": "In the container: sudo asks for a password again."
 						}
 					],
@@ -958,11 +964,13 @@
 						{
 							"path": "/root/.febkosq8-script-versions",
 							"action": "delete",
+							"temporary": true,
 							"what": "In the container: removes the list of versions."
 						},
 						{
 							"path": "/home/<userName>/.febkosq8-script-versions",
 							"action": "delete",
+							"temporary": true,
 							"what": "In the container: removes the same list of the user."
 						}
 					],
@@ -1028,6 +1036,7 @@
 						{
 							"path": "/tmp/tmp.<random>/",
 							"action": "delete",
+							"temporary": true,
 							"what": "On the host: removes the work folder."
 						}
 					],
@@ -1047,26 +1056,31 @@
 						{
 							"path": "/root/99-proxmox-container-setup-key/",
 							"action": "delete",
+							"temporary": true,
 							"what": "In the container: removes the SSH keys, if they are there. After a power cut, a kill -9 or when the container does not answer, they stay."
 						},
 						{
 							"path": "/var/lib/99-proxmox-container-setup-gpg-key/",
 							"action": "delete",
+							"temporary": true,
 							"what": "In the container: removes the GPG key, if it is there. It can stay for the same reasons."
 						},
 						{
 							"path": "/etc/sudoers.d/99-proxmox-container-setup",
 							"action": "delete",
+							"temporary": true,
 							"what": "In the container: removes the sudo rule, if it is there. It can stay for the same reasons, and then the user needs no password for sudo."
 						},
 						{
 							"path": "/root/.febkosq8-script-versions",
 							"action": "delete",
+							"temporary": true,
 							"what": "In the container: removes the list of versions."
 						},
 						{
 							"path": "/home/<userName>/.febkosq8-script-versions",
 							"action": "delete",
+							"temporary": true,
 							"what": "In the container: removes the same list of the user, if it is there."
 						},
 						{
@@ -1077,6 +1091,7 @@
 						{
 							"path": "/tmp/tmp.<random>/",
 							"action": "delete",
+							"temporary": true,
 							"what": "On the host: removes the work folder and the copies of the keys. After a power cut or a kill -9 they stay until the host cleans /tmp."
 						}
 					],

@@ -78,7 +78,7 @@
         "when": { "$ref": "#/$defs/when" },
         "flags": { "$ref": "#/$defs/flags" },
         "systems": { "$ref": "#/$defs/systems" },
-        "temporary": { "type": "boolean", "description": "The file is there only during the run." },
+        "temporary": { "type": "boolean", "description": "The file is there only during the run. Every entry of such a file has it, also the one that deletes it." },
         "backup": { "type": "string", "description": "The path of the copy that the script saves first. For move, the new name of the file." }
       }
     },

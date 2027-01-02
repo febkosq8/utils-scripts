@@ -2,7 +2,7 @@ import CopyButton from "@builder/components/CopyButton";
 import Fold from "@builder/components/Fold";
 import { FileDetails } from "@builder/components/XrayFiles";
 import { ConditionTags } from "@builder/components/XrayTags";
-import { getShownParts, type NumberedStep } from "@builder/helpers/xray";
+import { getShownParts, joinFiles, type NumberedStep } from "@builder/helpers/xray";
 import type { Picks, Script } from "@builder/interfaces/Options";
 import type { XrayEffect, XrayManual, XraySystem } from "@builder/interfaces/Xray";
 import { Card, Tag } from "@febkosq8/arc";
@@ -61,7 +61,7 @@ function ManualBlock({ script, activePicks, manual }: ManualBlockProps) {
 /** One step: what it does, what it touches and how to do it by hand. */
 export default function XrayStepCard({ script, activePicks, system, numberedStep }: XrayStepCardProps) {
 	const { id, label, step } = numberedStep;
-	const files = getShownParts(step, step.files, system);
+	const files = joinFiles(getShownParts(step, step.files, system).map((file) => ({ file, step: numberedStep })));
 	const effects = getShownParts(step, step.effects, system);
 	const manuals = getShownParts(step, step.manual, system);
 	const shared = { script, activePicks };
@@ -93,9 +93,9 @@ export default function XrayStepCard({ script, activePicks, system, numberedStep
 				<div className="flex flex-col gap-2">
 					<h4 className="text-sm font-bold">Files</h4>
 					<ul className="flex flex-col gap-3 border-l-2 border-border pl-3">
-						{files.map((file, index) => (
-							<li key={index}>
-								<FileDetails {...shared} file={file} />
+						{files.map((joinedFile) => (
+							<li key={joinedFile.path}>
+								<FileDetails {...shared} joinedFile={joinedFile} />
 							</li>
 						))}
 					</ul>

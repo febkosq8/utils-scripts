@@ -91,6 +91,7 @@
 						{
 							"path": "/tmp/tmp.<random>/<stepName>.sh",
 							"action": "permissions",
+							"temporary": true,
 							"what": "Sets the mode to 0644, so that your user can read it.",
 							"when": "Only for git, shell-profile, node and vscode-tunnel."
 						}
@@ -377,6 +378,7 @@
 						{
 							"path": "/tmp/tmp.<random>/",
 							"action": "delete",
+							"temporary": true,
 							"what": "Removes the work folder with the downloaded script."
 						}
 					],
@@ -396,6 +398,7 @@
 						{
 							"path": "/tmp/tmp.<random>/",
 							"action": "delete",
+							"temporary": true,
 							"what": "Removes the work folder. Only after a power cut or a kill -9 it stays. It has only a public script in it, so you can delete it."
 						}
 					]
@@ -437,6 +440,7 @@
 						{
 							"path": "/tmp/tmp.<random>/<stepName>.sh",
 							"action": "permissions",
+							"temporary": true,
 							"what": "Sets the mode to 0644, so that your user can read it.",
 							"when": "Only for shell-profile, node and vscode-tunnel."
 						}
@@ -632,6 +636,7 @@
 						{
 							"path": "/tmp/tmp.<random>/",
 							"action": "delete",
+							"temporary": true,
 							"what": "Removes the work folder with the downloaded script, also after Ctrl-C."
 						}
 					]

@@ -118,11 +118,13 @@
 						{
 							"path": "%TEMP%\\tmp<random>.tmp",
 							"action": "delete",
+							"temporary": true,
 							"what": "Removes the downloaded keys."
 						},
 						{
 							"path": "~\\.ssh\\.authorized_keys.<random>.bak",
 							"action": "delete",
+							"temporary": true,
 							"what": "Removes the old version of your file. So the script leaves no copy of it."
 						}
 					],

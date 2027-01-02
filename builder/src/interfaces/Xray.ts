@@ -46,7 +46,7 @@ export interface XrayFile extends XrayConditions {
 	action: "create" | "modify" | "delete" | "move" | "permissions";
 	what: string;
 	why?: string;
-	/** Whether the file is there only during the run. */
+	/** Whether the file is there only during the run. Every entry of such a file has it, also the one that deletes it. */
 	temporary?: boolean;
 	/** The path of the copy that the script saves first. For a move, the new name of the file. */
 	backup?: string;

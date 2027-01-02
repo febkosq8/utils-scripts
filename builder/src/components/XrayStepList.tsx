@@ -38,7 +38,9 @@ export default function XrayStepList({ steps }: { steps: NumberedStep[] }) {
 									className="flex w-full cursor-pointer gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
 									onClick={() => goToStep(id)}
 								>
-									<span className="w-5 shrink-0 text-right text-muted-foreground">{id.replace("step-", "")}</span>
+									<span className="w-6 shrink-0 text-right text-muted-foreground tabular-nums">
+										{id.replace("step-", "")}.
+									</span>
 									<span className="min-w-0 wrap-break-word">{step.title}</span>
 								</button>
 							</li>

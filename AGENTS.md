@@ -106,6 +106,7 @@ Each script has an `xray/<scriptId>.json` next to its `options.json`, in the for
 
 - Change it in the same change as the script, and set its `scriptVersion` to the new `version`. `tests/run.sh --checks` fails until the two are the same. Read what changed in the script before you raise it, also when no step changed.
 - It must show everything that the script and the shared functions it calls do, for every system and option. Take it from the code, never from a README. List every file that can be made, changed, moved or deleted, also links, folders, backups and temporary files, but not one that is only read.
+- A file that is there only during the run has `"temporary": true` in every entry, also in the one that deletes it. Write one entry for each thing that is done to a file, in its own step. The builder shows all entries of a path as one.
 - What every setup script does at its start and end is once in `scripts/setup/xray/shared.json`. A script that loads `shared/` has `"shared": true`. Its `sharedVersions` has the `# Version:` of each file in `shared/`, and the checks fail when one is missing, gone or different. Then correct `shared.json` and the X-rays of the scripts that call what changed, and set the version last.
 - A step, file or command that is only for some systems or options has `systems` or `flags`. Say any other condition in `when`.
 - The commands in `manual` give the same result as the script and never skip one of its safety checks. Say in `note` or `what` when something can lock the user out, delete data or open a port.

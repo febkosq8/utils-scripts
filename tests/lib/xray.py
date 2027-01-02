@@ -61,6 +61,21 @@ def used_flags(value):
     return set()
 
 
+def temporary_faults(steps):
+    """Which files in the steps of one run are there only during the run, but have an entry that does not say so."""
+    files = [file for step in steps for file in step.get("files", [])]
+    marked, kept = set(), set()
+    for file in files:
+        path = file["path"].rstrip("/\\")
+        if file.get("temporary"):
+            marked.add(path)
+        elif file["action"] == "create":
+            kept.add(path)
+    return [f"{file['path']} has an entry ({file['action']}) without \"temporary\": true, but it is there only during the run"
+            for file in files if not file.get("temporary")
+            and (file["path"].startswith(("/tmp/", "%TEMP%")) or file["path"].rstrip("/\\") in marked - kept)]
+
+
 def script_faults(xray, script, script_file):
     """What in an X-ray does not fit its script and the entry of that in options.json."""
     faults = []
@@ -73,6 +88,8 @@ def script_faults(xray, script, script_file):
     if xray.get("scriptVersion") != version:
         faults.append(f"scriptVersion is {xray.get('scriptVersion')}, but the script has {version}. "
                       "Look at what changed in the script, correct the X-ray, and then set the version")
+    for run in xray["runs"]:
+        faults += temporary_faults(run["steps"])
     return faults
 
 
@@ -125,6 +142,7 @@ def find_faults(root):
     shared_file = "scripts/setup/xray/shared.json"
     if needs_shared and (shared := read(shared_file, "shared")):
         faults += [f"{shared_file}: {flag} is not an option of any script" for flag in sorted(used_flags(shared) - flags)]
+        faults += [f"{shared_file}: {text}" for text in temporary_faults(shared["before"] + shared["after"])]
         faults += [f"{shared_file}: {text}" for text in shared_faults(shared, os.path.join(root, "scripts/setup/shared"))]
     left = set(glob.glob("scripts/**/xray/*", root_dir=root, recursive=True)) - files
     faults += [f"{path} belongs to no script in the options.json of its folder. Remove it" for path in sorted(left)]

@@ -35,6 +35,15 @@ export interface StepFile {
 	step: NumberedStep;
 }
 
+/** A path with everything that is done to it. */
+export interface JoinedFile {
+	path: string;
+	/** Whether it is there only during the run, whatever is done to it. */
+	isTemporary: boolean;
+	/** What is done to it. Entries that say the same are together, each with its own step, systems and options. */
+	changes: StepFile[][];
+}
+
 function getXrayPath(folder: ScriptFolder, script: Script): string {
 	return `${folder.folder}/xray/${script.id}.json`;
 }
@@ -129,6 +138,27 @@ export function getStepFiles(steps: NumberedStep[], system: XraySystem | null): 
 			step: numberedStep,
 		})),
 	);
+}
+
+function groupBy<Item>(items: Item[], getKey: (item: Item) => string): Item[][] {
+	const groups = new Map<string, Item[]>();
+	for (const item of items) {
+		const group = groups.get(getKey(item));
+		if (group) group.push(item);
+		else groups.set(getKey(item), [item]);
+	}
+	return [...groups.values()];
+}
+
+/** Puts all entries of one path together. A folder is the same with and without a / at the end. */
+export function joinFiles(stepFiles: StepFile[]): JoinedFile[] {
+	return groupBy(stepFiles, ({ file }) => file.path.replace(/[\\/]$/, "")).map((entries) => ({
+		path: entries[0].file.path,
+		isTemporary: entries.every(({ file }) => file.temporary),
+		changes: groupBy(entries, ({ file: { action, temporary, what, why, when, backup } }) =>
+			JSON.stringify([action, temporary, what, why, when, backup]),
+		),
+	}));
 }
 
 function isSameList(first: string[] = [], second: string[] = []): boolean {

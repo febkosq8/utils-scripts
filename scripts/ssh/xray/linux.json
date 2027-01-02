@@ -147,6 +147,7 @@
 						{
 							"path": "/tmp/tmp.<random>",
 							"action": "delete",
+							"temporary": true,
 							"what": "Removes the temporary files of this run."
 						}
 					],
